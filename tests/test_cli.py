@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from counterarc.cli import main
+
+
+def _json_output(capsys) -> dict:
+    captured = capsys.readouterr()
+    return json.loads(captured.out)
+
+
+def test_cli_crossplay_evolve_and_inspect(tmp_path: Path, capsys) -> None:
+    assert (
+        main(
+            [
+                "crossplay",
+                "--env",
+                "avalon",
+                "--opponent",
+                "naive",
+                "--presets",
+                "5p_standard",
+                "--max-presets",
+                "1",
+                "--genome",
+                "gen0",
+                "--run-id",
+                "smoke",
+                "--runs-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    crossplay = _json_output(capsys)
+    assert crossplay["command"] == "crossplay"
+    assert crossplay["candidate"]["games"] == 2
+    assert "mcnemar_p" in crossplay
+
+    assert (
+        main(
+            [
+                "evolve",
+                "--env",
+                "avalon",
+                "--backend",
+                "local",
+                "--mode",
+                "crossplay",
+                "--opponent",
+                "naive",
+                "--presets",
+                "5p_standard",
+                "--max-presets",
+                "1",
+                "--genome",
+                "gen0",
+                "--generations",
+                "1",
+                "--seed",
+                "3",
+                "--run-id",
+                "evo",
+                "--runs-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    evolve = _json_output(capsys)
+    assert evolve["command"] == "evolve"
+    assert evolve["generations"] == 1
+    assert evolve["pareto_size"] >= 1
+    assert Path(evolve["champion_path"]).is_file()
+    assert (Path(evolve["archive"]) / "ledger.jsonl").is_file()
+
+    assert main(["inspect-archive", "--run", str(tmp_path / "evo")]) == 0
+    inspected = _json_output(capsys)
+    assert inspected["command"] == "inspect-archive"
+    assert len(inspected["ledger"]) == evolve["history_size"]
+    assert len(inspected["pareto_elites"]) >= 1
+
+
+def test_cli_exploit_reports_approx_nash_conv(tmp_path: Path, capsys) -> None:
+    assert (
+        main(
+            [
+                "exploit",
+                "--env",
+                "avalon",
+                "--target",
+                "gen0",
+                "--presets",
+                "5p_standard",
+                "--max-presets",
+                "1",
+                "--steps",
+                "1",
+                "--seed",
+                "4",
+                "--run-id",
+                "exploit",
+                "--runs-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    report = _json_output(capsys)
+    assert report["command"] == "exploit"
+    assert report["steps"] == 1
+    assert report["approx_nash_conv"] >= 0.0
+    assert report["best_candidate"]["slots"]

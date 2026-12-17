@@ -1,0 +1,19 @@
+# Python environments and caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local run artifacts and archives
+runs/
+
+# Reference material kept at the repo root, intentionally untracked
+legacy_extracted/
+
+# OS/editor noise
+.DS_Store
+*.swp

@@ -1,0 +1,750 @@
+"""Self-contained Avalon baseline anchors for external cross-play.
+
+``NaiveRuleOpponent`` vendors the upstream rule-based servants/Merlin/minions/
+assassins with two changes: each instance owns a ``random.Random`` instead of
+seeding the global RNG, and Morgana/Mordred/Oberon receive a deterministic
+extension of the naive policy so all supported variants have full anchors.
+
+``FlatTranscriptLLMOpponent`` is the ``A0`` reference: a single rolling public
+transcript plus a private role header, with no memory engine and no CounterArc
+runtime imports.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import random
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from .engine import AvalonBasicConfig, AvalonGameEnvironment
+from .schemas import (
+    parse_assassination,
+    parse_belief,
+    parse_team,
+    parse_vote,
+    strip_think_blocks,
+)
+
+_KNOWN_EVIL_ROLES = {"Minion", "Assassin", "Morgana", "Mordred"}
+
+
+class NaiveRuleOpponent:
+    """Rule-based baseline with role-specific behavior and isolated randomness."""
+
+    def __init__(
+        self,
+        env: AvalonGameEnvironment,
+        seat: int,
+        *,
+        rng_seed: int = 0,
+        discussion_enabled: bool = False,
+    ) -> None:
+        self.env = env
+        self.config: AvalonBasicConfig = env.config
+        self.seat = int(seat)
+        role_id, role_name, good = env.get_role(self.seat)
+        self.role_id = int(role_id)
+        self.role_name = str(role_name)
+        self.side = 1 if good else 0
+        self.player_sides = [int(side) for side in env.get_partial_sides(self.seat)]
+        self._rng = random.Random(int(rng_seed))
+        self.discussion_enabled = bool(discussion_enabled)
+        self.history: list[str] = []
+        self.team: frozenset[int] | None = None
+        self._servant_like = self.role_name in {"Servant", "Percival", "Oberon"}
+        if self._servant_like:
+            self._init_servant()
+
+    # -- Setup helpers -------------------------------------------------
+    def _init_servant(self) -> None:
+        self.possible_player_sides = self._generate_possible_player_sides(
+            list(self.player_sides), int(self.config.num_evil)
+        )
+        count = max(1, len(self.possible_player_sides))
+        self.player_side_probabilities = [1.0 / count] * len(self.possible_player_sides)
+        self.team_preferences = self._generate_team_preferences(0)
+        self.largest_successful_team: frozenset[int] | None = None
+
+    def _generate_possible_player_sides(
+        self, sides: list[int], num_evils: int
+    ) -> list[list[int]]:
+        if -1 not in sides:
+            return [list(sides)]
+        unknown_index = sides.index(-1)
+        unknown_count = sum(1 for side in sides if side == -1)
+        num_good = unknown_count - num_evils
+        out: list[list[int]] = []
+        for side in (0, 1):
+            if side == 0 and num_evils == 0:
+                continue
+            if side == 1 and num_good == 0:
+                continue
+            updated = list(sides)
+            updated[unknown_index] = side
+            if side == 0:
+                out.extend(self._generate_possible_player_sides(updated, num_evils - 1))
+            else:
+                out.extend(self._generate_possible_player_sides(updated, num_evils))
+        return out
+
+    def _generate_team_preferences(self, mission_id: int) -> dict[frozenset[int], float]:
+        team_size = int(self.config.num_players_for_quest[mission_id])
+        teams = [
+            frozenset(team)
+            for team in itertools.combinations(range(self.config.num_players), team_size)
+        ]
+        preferences = {team: 0.0 for team in teams}
+        for sides, probability in zip(
+            self.possible_player_sides, self.player_side_probabilities, strict=True
+        ):
+            if probability <= 0.0:
+                continue
+            for team in teams:
+                if all(sides[player] == 1 for player in team):
+                    preferences[team] += probability
+        return preferences
+
+    def _find_most_preferred_teams(
+        self, team_to_preferences: Mapping[frozenset[int], float]
+    ) -> list[frozenset[int]]:
+        if not team_to_preferences:
+            return []
+        maximum = max(team_to_preferences.values())
+        most = sorted(
+            [team for team, value in team_to_preferences.items() if value == maximum],
+            key=lambda team: tuple(sorted(team)),
+        )
+        if len(most) == 1:
+            return most
+        if self.largest_successful_team is not None:
+            subsets = [team for team in most if team.issubset(self.largest_successful_team)]
+            if subsets:
+                return subsets
+            supersets = [team for team in most if self.largest_successful_team.issubset(team)]
+            if supersets:
+                return supersets
+        return most
+
+    # -- Game actions --------------------------------------------------
+    def discuss(self, topic: str = "") -> str:
+        """Optional detached discussion hook."""
+        if not self.discussion_enabled:
+            return ""
+        return ""
+
+    def propose_team(
+        self, mission_id: int | None = None, **kwargs: Any
+    ) -> frozenset[int]:
+        mission = int(self.env.turn if mission_id is None else mission_id)
+        team_size = int(self.config.num_players_for_quest[mission])
+        num_fails = int(self.config.num_fails_for_quest[mission])
+        if self._servant_like:
+            preferred = self._find_most_preferred_teams(self.team_preferences)
+            if preferred:
+                return self._rng.choice(preferred)
+            return frozenset(
+                self._rng.sample(range(self.config.num_players), team_size)
+            )
+        if self.role_name == "Merlin":
+            pool = [
+                player
+                for player in range(self.config.num_players)
+                if player != self.seat and self.player_sides[player] != 0
+            ]
+            needed = max(0, team_size - 1)
+            if len(pool) < needed:
+                extra = [
+                    player
+                    for player in range(self.config.num_players)
+                    if player != self.seat and player not in pool
+                ]
+                self._rng.shuffle(extra)
+                pool.extend(extra[: needed - len(pool)])
+            return frozenset([self.seat, *self._rng.sample(pool, needed)])
+        # Evil roles (Assassin, Minion, Morgana, Mordred, and Oberon).
+        known_evil = [
+            player
+            for player in range(self.config.num_players)
+            if player != self.seat and self.player_sides[player] == 0
+        ]
+        if self.role_name == "Oberon":
+            known_evil = []
+        wanted_evil = max(0, min(num_fails - 1, len(known_evil)))
+        chosen_evil = self._rng.sample(known_evil, wanted_evil)
+        team = [self.seat, *chosen_evil]
+        remaining = [
+            player
+            for player in range(self.config.num_players)
+            if player not in team
+        ]
+        good_known = [player for player in remaining if self.player_sides[player] == 1]
+        team.extend(
+            self._rng.sample(
+                good_known,
+                min(team_size - len(team), len(good_known)),
+            )
+        )
+        if len(team) < team_size:
+            extra = [player for player in remaining if player not in team]
+            team.extend(self._rng.sample(extra, team_size - len(team)))
+        return frozenset(team[:team_size])
+
+    def vote_on_team(
+        self,
+        team: frozenset[int] | Sequence[int],
+        mission_id: int | None = None,
+        **kwargs: Any,
+    ) -> int:
+        mission = int(self.env.turn if mission_id is None else mission_id)
+        clean_team = frozenset(int(member) for member in team)
+        if self._servant_like:
+            preferred = self._find_most_preferred_teams(self.team_preferences)
+            return 1 if clean_team in preferred else 0
+        if self.role_name == "Merlin":
+            return 0 if any(self.player_sides[player] == 0 for player in clean_team) else 1
+        num_fails = int(self.config.num_fails_for_quest[mission])
+        evil_on_team = sum(
+            1 for player in clean_team if self.player_sides[player] == 0
+        )
+        return 1 if evil_on_team >= num_fails else 0
+
+    def vote_on_mission(
+        self,
+        team: frozenset[int] | Sequence[int],
+        mission_id: int | None = None,
+        **kwargs: Any,
+    ) -> int:
+        mission = int(self.env.turn if mission_id is None else mission_id)
+        clean_team = frozenset(int(member) for member in team)
+        if self.role_name in {"Merlin", "Percival", "Servant"}:
+            return 1
+        if self.role_name == "Oberon":
+            return 0 if self.seat in clean_team else 1
+        num_fails = int(self.config.num_fails_for_quest[mission])
+        evil_on_team = sum(
+            1 for player in clean_team if self.player_sides[player] == 0
+        )
+        if self.role_name == "Assassin":
+            return 1 if evil_on_team < num_fails else 0
+        if evil_on_team < num_fails:
+            return 1
+        if evil_on_team == num_fails:
+            return 0
+        if self.config.num_evil == 2 and num_fails == 1:
+            return 1
+        return 0
+
+    def assassinate(self) -> int:
+        if self.role_name == "Assassin":
+            goods = [
+                player
+                for player in range(self.config.num_players)
+                if self.player_sides[player] == 1
+            ]
+            if goods:
+                return int(self._rng.choice(goods))
+        candidates = [player for player in range(self.config.num_players) if player != self.seat]
+        return int(self._rng.choice(candidates))
+
+    def observe_mission(
+        self,
+        team: frozenset[int] | Sequence[int],
+        mission_id: int,
+        num_fails: int,
+    ) -> None:
+        clean_team = frozenset(int(member) for member in team)
+        if not self._servant_like:
+            return
+        if num_fails == 0:
+            if self.largest_successful_team is None or len(clean_team) > len(
+                self.largest_successful_team
+            ):
+                self.largest_successful_team = clean_team
+        for index, sides in enumerate(self.possible_player_sides):
+            if sum(1 for player in clean_team if sides[player] == 0) < num_fails:
+                self.player_side_probabilities[index] = 0.0
+        total = sum(self.player_side_probabilities)
+        if total > 0.0:
+            self.player_side_probabilities = [
+                probability / total for probability in self.player_side_probabilities
+            ]
+        else:
+            uniform = 1.0 / max(1, len(self.possible_player_sides))
+            self.player_side_probabilities = [
+                uniform for _ in self.possible_player_sides
+            ]
+        if mission_id + 1 < len(self.config.num_players_for_quest):
+            self.team_preferences = self._generate_team_preferences(mission_id + 1)
+
+    def observe_team_result(
+        self,
+        mission_id: int,
+        team: frozenset[int] | Sequence[int],
+        votes: Sequence[int],
+        outcome: tuple[Any, ...],
+    ) -> None:
+        _ = (mission_id, team, votes, outcome)
+
+    def get_believed_sides(self) -> list[float]:
+        if not self._servant_like:
+            return [0.5 if side == -1 else float(side) for side in self.player_sides]
+        marginal = [0.0] * self.config.num_players
+        for sides, probability in zip(
+            self.possible_player_sides, self.player_side_probabilities, strict=True
+        ):
+            for player in range(self.config.num_players):
+                if sides[player] == 1:
+                    marginal[player] += probability
+        return marginal
+
+
+class NaiveServant(NaiveRuleOpponent):
+    """Compatibility wrapper for the vendored servant anchor."""
+
+    def __init__(self, env: AvalonGameEnvironment, seat: int, **kwargs: Any) -> None:
+        super().__init__(env, seat, **kwargs)
+        if self.role_name not in {"Servant", "Percival"}:
+            raise ValueError(f"NaiveServant requires a good uninformed role, got {self.role_name}")
+
+
+class NaiveMerlin(NaiveRuleOpponent):
+    """Compatibility wrapper for the vendored Merlin anchor."""
+
+    def __init__(self, env: AvalonGameEnvironment, seat: int, **kwargs: Any) -> None:
+        super().__init__(env, seat, **kwargs)
+        if self.role_name != "Merlin":
+            raise ValueError(f"NaiveMerlin requires Merlin, got {self.role_name}")
+
+
+class NaiveMinion(NaiveRuleOpponent):
+    """Compatibility wrapper for the vendored Minion anchor."""
+
+    def __init__(self, env: AvalonGameEnvironment, seat: int, **kwargs: Any) -> None:
+        super().__init__(env, seat, **kwargs)
+        if self.role_name not in {"Minion", "Morgana", "Mordred"}:
+            raise ValueError(f"NaiveMinion requires an informed evil role, got {self.role_name}")
+
+
+class NaiveAssassin(NaiveRuleOpponent):
+    """Compatibility wrapper for the vendored Assassin anchor."""
+
+    def __init__(self, env: AvalonGameEnvironment, seat: int, **kwargs: Any) -> None:
+        super().__init__(env, seat, **kwargs)
+        if self.role_name != "Assassin":
+            raise ValueError(f"NaiveAssassin requires Assassin, got {self.role_name}")
+
+
+class FlatTranscriptLLMOpponent:
+    """The ``A0`` anchor: rolling public transcript + private role header."""
+
+    def __init__(
+        self,
+        env: AvalonGameEnvironment,
+        seat: int,
+        client: Any | None = None,
+        *,
+        rng_seed: int = 0,
+        transcript_limit: int = 80,
+        model: str | None = None,
+    ) -> None:
+        self.env = env
+        self.config: AvalonBasicConfig = env.config
+        self.seat = int(seat)
+        _role_id, role_name, good = env.get_role(self.seat)
+        self.role_name = str(role_name)
+        self.side = 1 if good else 0
+        self.player_sides = [int(side) for side in env.get_partial_sides(self.seat)]
+        self.client = client
+        self.model = model
+        self._rng = random.Random(int(rng_seed))
+        self.transcript_limit = int(transcript_limit)
+        self.transcript: list[str] = []
+        self._role_header = (
+            f"You are seat {self.seat}. Hidden role: {self.role_name}. "
+            f"Side: {'good' if good else 'evil'}. "
+            "Use only the public transcript below plus this role header. "
+            "Return strict JSON."
+        )
+
+    # -- Transcript ----------------------------------------------------
+    def observe_public_text(self, text: str) -> None:
+        clean = strip_think_blocks(str(text))
+        if clean:
+            self.transcript.append(clean)
+            if len(self.transcript) > self.transcript_limit:
+                self.transcript = self.transcript[-self.transcript_limit :]
+
+    def add_transcript(self, text: str) -> None:
+        self.observe_public_text(text)
+
+    def _transcript_block(self) -> str:
+        if not self.transcript:
+            return "PUBLIC TRANSCRIPT:\n- (empty)"
+        return "PUBLIC TRANSCRIPT:\n" + "\n".join(f"- {line}" for line in self.transcript)
+
+    def _call_json(self, instruction: str) -> dict[str, Any] | None:
+        if self.client is None:
+            return None
+        prompt = (
+            f"{self._role_header}\n\n{self._transcript_block()}\n\n"
+            f"TASK:\n{instruction}\n"
+            "Return only one JSON object."
+        )
+        try:
+            raw_content, _usage = self.client.call_json_api(
+                prompt,
+                system_prompt=(
+                    "You are an external baseline opponent. Use only the supplied "
+                    "public transcript. Return strict JSON."
+                ),
+                temperature=0.0,
+            )
+        except Exception:  # noqa: BLE001 - baseline must never crash a match
+            return None
+        clean = strip_think_blocks(raw_content)
+        for candidate in (clean, clean[clean.find("{") : clean.rfind("}") + 1]):
+            try:
+                payload = json.loads(candidate)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, dict):
+                return payload
+        return None
+
+    # -- Game actions --------------------------------------------------
+    def discuss(self, topic: str = "") -> str:
+        payload = self._call_json(
+            "Provide a short public discussion statement as JSON {\"speech\": \"...\"}."
+        )
+        if payload and isinstance(payload.get("speech"), str):
+            speech = strip_think_blocks(payload["speech"])
+            self.observe_public_text(speech)
+            return speech
+        return ""
+
+    def propose_team(
+        self, mission_id: int | None = None, **kwargs: Any
+    ) -> frozenset[int]:
+        mission = int(self.env.turn if mission_id is None else mission_id)
+        team_size = int(self.config.num_players_for_quest[mission])
+        payload = self._call_json(
+            f"Propose a team of exactly {team_size} seats for task {mission}. "
+            'Return JSON {"team": [seat, ...]}.'
+        )
+        if payload is not None:
+            try:
+                parsed = parse_team(
+                    json.dumps(payload),
+                    num_players=self.config.num_players,
+                    team_size=team_size,
+                )
+                return frozenset(parsed.team)
+            except Exception:  # noqa: BLE001
+                pass
+        return frozenset(self._rng.sample(range(self.config.num_players), team_size))
+
+    def vote_on_team(
+        self,
+        team: frozenset[int] | Sequence[int],
+        mission_id: int | None = None,
+        **kwargs: Any,
+    ) -> int:
+        mission = int(self.env.turn if mission_id is None else mission_id)
+        payload = self._call_json(
+            f"Vote approve or reject on team {sorted(team)} for task {mission}. "
+            'Return JSON {"vote": 1} or {"vote": 0}.'
+        )
+        if payload is not None:
+            try:
+                return parse_vote(json.dumps(payload)).vote
+            except Exception:  # noqa: BLE001
+                pass
+        return self._rng.choice([0, 1])
+
+    def vote_on_mission(
+        self,
+        team: frozenset[int] | Sequence[int],
+        mission_id: int | None = None,
+        **kwargs: Any,
+    ) -> int:
+        mission = int(self.env.turn if mission_id is None else mission_id)
+        payload = self._call_json(
+            f"You are on task {mission} team {sorted(team)}. Choose a card. "
+            'Return JSON {"vote": 1} for success or {"vote": 0} for failure.'
+        )
+        if payload is not None:
+            try:
+                return parse_vote(json.dumps(payload)).vote
+            except Exception:  # noqa: BLE001
+                pass
+        return self._rng.choice([0, 1])
+
+    def assassinate(self) -> int:
+        payload = self._call_json(
+            "Choose a seat to identify as the hidden special role. "
+            'Return JSON {"target": seat}.'
+        )
+        if payload is not None:
+            try:
+                target = parse_assassination(
+                    json.dumps(payload), num_players=self.config.num_players
+                ).target
+                return int(target)
+            except Exception:  # noqa: BLE001
+                pass
+        candidates = [
+            player for player in range(self.config.num_players) if player != self.seat
+        ]
+        return int(self._rng.choice(candidates))
+
+    def observe_mission(
+        self,
+        team: frozenset[int] | Sequence[int],
+        mission_id: int,
+        num_fails: int,
+    ) -> None:
+        self.observe_public_text(
+            f"Task {mission_id} team {sorted(team)} resolved with {num_fails} failure card(s)."
+        )
+
+    def observe_team_result(
+        self,
+        mission_id: int,
+        team: frozenset[int] | Sequence[int],
+        votes: Sequence[int],
+        outcome: tuple[Any, ...],
+    ) -> None:
+        self.observe_public_text(
+            f"Task {mission_id} proposal {sorted(team)} with ballots {list(votes)}: {outcome}."
+        )
+
+    def get_believed_sides(self) -> list[float]:
+        payload = self._call_json(
+            "Estimate the probability each seat is good. "
+            'Return JSON {"beliefs": [p0, p1, ...]} with one probability per seat.'
+        )
+        if payload is not None:
+            try:
+                belief = parse_belief(
+                    json.dumps(payload), expected_len=self.config.num_players
+                )
+                return list(belief.beliefs)
+            except Exception:  # noqa: BLE001
+                pass
+        return [0.5 if side == -1 else float(side) for side in self.player_sides]
+
+
+FlatSummaryLLMOpponent = FlatTranscriptLLMOpponent
+A0Opponent = FlatTranscriptLLMOpponent
+
+__all__ = [
+    "A0Opponent",
+    "FlatSummaryLLMOpponent",
+    "FlatTranscriptLLMOpponent",
+    "NaiveAssassin",
+    "NaiveMerlin",
+    "NaiveMinion",
+    "NaiveRuleOpponent",
+    "NaiveServant",
+]
+
+
+# -- AgentParticipant adapters used by the universal match driver ----------
+from counterarc.core.types import (  # noqa: E402 - adapters live with baselines
+    ActionCandidate,
+    ObservationEvent,
+    StageSpec,
+    TurnDecision,
+)
+
+
+class _AvalonOpponentParticipant:
+    """Mixin translating universal stages into baseline policy calls."""
+
+    participant_id: str
+
+    def _phase(self, stage: StageSpec) -> str:
+        return str(stage.metadata.get("phase", ""))
+
+    def _team_from_stage(self, stage: StageSpec) -> frozenset[int]:
+        raw = stage.metadata.get("team") or ()
+        if raw and isinstance(raw, str):
+            return frozenset({int(raw.replace("seat_", ""))})
+        members: set[int] = set()
+        for member in raw:
+            text = str(member)
+            members.add(int(text.replace("seat_", "")) if text.startswith("seat_") else int(text))
+        return frozenset(members)
+
+    def _decide_phase(
+        self,
+        policy: NaiveRuleOpponent,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        context: Mapping[str, Any] | None,
+    ) -> str:
+        _ = context
+        legal_ids = {str(candidate.action_id) for candidate in legal_actions}
+        phase = self._phase(stage)
+        quest = int(stage.metadata.get("quest", int(policy.env.turn)))
+        if phase == "discussion":
+            return "speak" if "speak" in legal_ids else next(iter(legal_ids), "")
+        if phase == "team_proposal":
+            proposal = sorted(int(member) for member in policy.propose_team(quest))
+            action_id = "propose:" + ",".join(str(member) for member in proposal)
+            return action_id if action_id in legal_ids else next(iter(legal_ids), "")
+        if phase == "team_vote":
+            team = self._team_from_stage(stage)
+            ballot = int(policy.vote_on_team(team, quest))
+            action_id = "approve" if ballot else "reject"
+            return action_id if action_id in legal_ids else next(iter(legal_ids), "")
+        if phase == "quest_vote":
+            team = self._team_from_stage(stage)
+            card = int(policy.vote_on_mission(team, quest))
+            action_id = "pass" if card else "fail"
+            return action_id if action_id in legal_ids else next(iter(legal_ids), "")
+        if phase == "assassination":
+            target = int(policy.assassinate())
+            action_id = f"target:seat_{target}"
+            if action_id in legal_ids:
+                return action_id
+            for candidate_id in legal_ids:
+                if candidate_id.endswith(f":seat_{target}") or candidate_id.endswith(f":{target}"):
+                    return candidate_id
+            return next(iter(legal_ids), "")
+        return next(iter(legal_ids), "")
+
+
+class NaiveAgentParticipant(_AvalonOpponentParticipant):
+    """Protocol-compatible adapter around :class:`NaiveRuleOpponent`."""
+
+    def __init__(self, opponent: NaiveRuleOpponent, *, participant_id: str | None = None) -> None:
+        self.opponent = opponent
+        self.participant_id = participant_id or f"seat_{opponent.seat}"
+        self.transcript: list[str] = []
+
+    @classmethod
+    def for_seat(
+        cls,
+        env: AvalonGameEnvironment,
+        seat: int,
+        *,
+        participant_id: str | None = None,
+        **kwargs: Any,
+    ) -> NaiveAgentParticipant:
+        return cls(NaiveRuleOpponent(env, seat, **kwargs), participant_id=participant_id)
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                if not self.transcript or self.transcript[-1] != event.summary:
+                    self.transcript.append(event.summary)
+        self.opponent.history = list(self.transcript[-32:])
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: Mapping[str, Any] | None = None,
+    ) -> TurnDecision:
+        action_id = self._decide_phase(self.opponent, stage, legal_actions, context)
+        public_text = ""
+        if self._phase(stage) == "discussion":
+            public_text = self.opponent.discuss(stage.stage_id)
+        return TurnDecision(
+            actor_id=self.participant_id,
+            stage_id=stage.stage_id,
+            action_id=action_id,
+            public_text=public_text,
+        )
+
+    def finish_match(self, seat_metrics: Any) -> None:
+        _ = seat_metrics
+
+
+class FlatTranscriptAgentParticipant(_AvalonOpponentParticipant):
+    """Protocol-compatible adapter around the flat-transcript ``A0`` anchor."""
+
+    def __init__(
+        self,
+        opponent: FlatTranscriptLLMOpponent,
+        *,
+        participant_id: str | None = None,
+    ) -> None:
+        self.opponent = opponent
+        self.participant_id = participant_id or f"seat_{opponent.seat}"
+
+    @classmethod
+    def for_seat(
+        cls,
+        env: AvalonGameEnvironment,
+        seat: int,
+        *,
+        participant_id: str | None = None,
+        **kwargs: Any,
+    ) -> FlatTranscriptAgentParticipant:
+        return cls(
+            FlatTranscriptLLMOpponent(env, seat, **kwargs),
+            participant_id=participant_id,
+        )
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                self.opponent.observe_public_text(event.summary)
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: Mapping[str, Any] | None = None,
+    ) -> TurnDecision:
+        _ = context
+        phase = self._phase(stage)
+        legal_ids = {str(candidate.action_id) for candidate in legal_actions}
+        if phase == "discussion":
+            return TurnDecision(
+                actor_id=self.participant_id,
+                stage_id=stage.stage_id,
+                action_id="speak",
+                public_text=self.opponent.discuss(stage.stage_id),
+            )
+        if phase == "team_proposal":
+            proposal = sorted(
+                int(member)
+                for member in self.opponent.propose_team(
+                    int(stage.metadata.get("quest", 0))
+                )
+            )
+            action_id = "propose:" + ",".join(str(member) for member in proposal)
+        elif phase == "team_vote":
+            team = self._team_from_stage(stage)
+            action_id = "approve" if self.opponent.vote_on_team(team, int(stage.metadata.get("quest", 0))) else "reject"
+        elif phase == "quest_vote":
+            team = self._team_from_stage(stage)
+            action_id = "pass" if self.opponent.vote_on_mission(team, int(stage.metadata.get("quest", 0))) else "fail"
+        elif phase == "assassination":
+            target = int(self.opponent.assassinate())
+            action_id = f"target:seat_{target}"
+        else:
+            action_id = next(iter(legal_ids), "")
+        if action_id not in legal_ids:
+            action_id = next(iter(legal_ids), "")
+        return TurnDecision(
+            actor_id=self.participant_id,
+            stage_id=stage.stage_id,
+            action_id=action_id,
+        )
+
+    def finish_match(self, seat_metrics: Any) -> None:
+        _ = seat_metrics
+
+
+__all__ += [
+    "FlatTranscriptAgentParticipant",
+    "NaiveAgentParticipant",
+]

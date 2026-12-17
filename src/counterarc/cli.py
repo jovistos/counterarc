@@ -1,0 +1,394 @@
+"""Command-line entrypoints for CounterArc."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from counterarc.archive.proposer import MetaHarnessProposer
+from counterarc.archive.store import TraceArchive
+from counterarc.core.llm_client import LLMClient
+from counterarc.optimizers.local_pareto import LocalParetoBackend
+from counterarc.optimizers.protocol import OptimizationConfig, OptimizationResult
+from counterarc.plugins.avalon.experiment import AvalonBenchmark
+from counterarc.plugins.avalon.presets import (
+    SPLIT_NAMES,
+    VARIANT_NAMES,
+    generate_presets,
+    load_crossplay_15_presets,
+    load_preset_file,
+    split_deck,
+)
+from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
+
+_JSON = json.dumps
+
+
+# -- Input loaders ------------------------------------------------------
+def _build_client(provider: str, model: str | None) -> LLMClient:
+    return LLMClient(provider=provider, model=model)
+
+
+def load_genome(source: str | Path) -> HarnessGenome:
+    """Loads ``gen0``, a candidate/archive directory, or a JSON genome file."""
+    text = str(source)
+    if text.strip().lower() in {"gen0", "gen-0", "seed"}:
+        return GEN0_GENOME
+    path = Path(source)
+    if path.is_dir():
+        genome_dir = path / "genome" if (path / "genome").is_dir() else path
+        slots = {
+            item.name: item.read_text(encoding="utf-8")
+            for item in sorted(genome_dir.iterdir())
+            if item.is_file() and item.suffix in {".py", ".md"}
+        }
+        if not slots:
+            raise ValueError(f"no genome slots found in {path}")
+        metadata = _read_genome_metadata(path)
+        return HarnessGenome(
+            genome_id=str(metadata.get("genome_id", path.name)),
+            generation=int(metadata.get("generation", 0)),
+            parent_ids=tuple(str(item) for item in metadata.get("parent_ids", ())),
+            slots=slots,
+        )
+    if not path.is_file():
+        raise FileNotFoundError(f"genome source not found: {path}")
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, Mapping):
+            raise ValueError(f"genome JSON must be an object: {path}")
+        if isinstance(payload.get("slots"), Mapping):
+            return HarnessGenome.from_dict(payload)
+        slots = {
+            str(key): str(value)
+            for key, value in payload.items()
+            if str(key).endswith((".py", ".md")) and isinstance(value, str)
+        }
+        if not slots:
+            raise ValueError(f"no genome slots in {path}")
+        return HarnessGenome(
+            genome_id=str(payload.get("genome_id", path.stem)),
+            generation=int(payload.get("generation", 0)),
+            slots=slots,
+        )
+    raise ValueError(f"unsupported genome source: {path}")
+
+
+def _read_genome_metadata(path: Path) -> dict[str, Any]:
+    candidate = path / "genome.json"
+    if candidate.is_file():
+        payload = json.loads(candidate.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    ledger = path.parent.parent / "ledger.jsonl" if path.name.startswith("gen_") else None
+    if ledger is not None and ledger.is_file():
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and str(row.get("candidate_id")) == path.name:
+                return row
+    return {}
+
+
+def load_presets(deck: str, *, max_presets: int | None = None, seed: int = 0) -> list[dict[str, Any]]:
+    """Loads a named split/variant, the upstream crossplay deck, or a JSON file."""
+    key = str(deck).strip()
+    lowered = key.lower()
+    if lowered in SPLIT_NAMES:
+        presets = split_deck(lowered, seed=seed)
+    elif lowered in {"crossplay15", "crossplay_15", "upstream_crossplay_15"}:
+        presets = load_crossplay_15_presets()
+    elif key in VARIANT_NAMES:
+        presets = generate_presets(
+            max_presets or 2,
+            scenario="self_play",
+            variant=key,
+            seed=seed,
+        )
+    else:
+        presets = load_preset_file(key)
+    if max_presets is not None:
+        presets = presets[: max(0, int(max_presets))]
+    if not presets:
+        raise ValueError(f"deck {deck!r} produced no presets")
+    return presets
+
+
+def _run_dir(base: str | Path, run_id: str) -> Path:
+    return Path(base) / str(run_id)
+
+
+def _write_result(run_dir: Path, payload: Mapping[str, Any]) -> Path:
+    run_dir.mkdir(parents=True, exist_ok=True)
+    target = run_dir / "result.json"
+    target.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    return target
+
+
+# -- Commands -----------------------------------------------------------
+def _cmd_crossplay(args: argparse.Namespace) -> int:
+    genome = load_genome(args.genome)
+    presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
+    client = _build_client(args.provider, args.model)
+    benchmark = AvalonBenchmark(
+        mode="crossplay",
+        opponent=args.opponent,
+        client=client,
+        seed=args.seed,
+        best_of_n=args.best_of_n,
+    )
+    result = benchmark.run_duplicate(genome, presets)
+    payload = {
+        "command": "crossplay",
+        "env": args.env,
+        "genome_id": genome.genome_id,
+        "opponent": args.opponent,
+        "presets": len(presets),
+        "candidate": result.candidate.as_dict(),
+        "candidate_good": result.candidate_good.as_dict(),
+        "candidate_evil": result.candidate_evil.as_dict(),
+        "opponent_metrics": result.opponent.as_dict(),
+        "mcnemar_p": result.mcnemar_p,
+        "anti_cipher_passed": result.anti_cipher_passed,
+    }
+    if args.output:
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    print(_JSON(payload, indent=2, sort_keys=True))
+    return 0
+
+
+def _benchmark_for_mode(
+    args: argparse.Namespace,
+    client: LLMClient,
+    *,
+    archive: TraceArchive | None = None,
+) -> AvalonBenchmark:
+    return AvalonBenchmark(
+        mode=args.mode,
+        opponent=args.opponent,
+        client=client,
+        seed=args.seed,
+        best_of_n=args.best_of_n,
+        archive=archive,
+    )
+
+
+def _cmd_evolve(args: argparse.Namespace) -> int:
+    genome = load_genome(args.genome)
+    presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
+    val_presets: list[dict[str, Any]] = []
+    if getattr(args, "val_presets", None):
+        val_presets = load_presets(
+            args.val_presets, max_presets=args.max_presets, seed=args.seed
+        )
+    client = _build_client(args.provider, args.model)
+    run_dir = _run_dir(args.runs_dir, args.run_id)
+    archive = TraceArchive.for_run(run_dir)
+    benchmark = _benchmark_for_mode(args, client, archive=archive)
+    proposer = MetaHarnessProposer(client, archive=archive)
+    backend: Any
+    if args.backend == "gepa":
+        from counterarc.optimizers.gepa_backend import GepaEvolutionBackend
+
+        backend = GepaEvolutionBackend(proposer, archive=archive)
+    else:
+        backend = LocalParetoBackend(proposer, archive=archive)
+    config = OptimizationConfig(
+        generations=args.generations,
+        scenarios=tuple(presets),
+        val_scenarios=tuple(val_presets),
+        target_slots=GENOME_SLOT_NAMES,
+        seed=args.seed,
+        archive_root=str(archive.root),
+        run_id=args.run_id,
+        max_metric_calls=args.max_metric_calls,
+    )
+
+    def evaluator(candidate: HarnessGenome, scenarios: Sequence[Any]) -> Any:
+        return benchmark.evaluate(candidate, scenarios)  # type: ignore[arg-type]
+
+    try:
+        result: OptimizationResult = backend.optimize(genome, evaluator, config=config)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    champion_path = run_dir / "champion.json"
+    champion_path.write_text(
+        json.dumps(result.champion.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
+    )
+    payload = {
+        "command": "evolve",
+        "env": args.env,
+        "backend": args.backend,
+        "mode": args.mode,
+        "opponent": args.opponent,
+        "generations": result.generations_completed,
+        "pareto_size": len(result.pareto_front),
+        "history_size": len(result.history),
+        "champion": result.best.as_dict(),
+        "archive": str(archive.root),
+        "run_dir": str(run_dir),
+        "champion_path": str(champion_path),
+        "objectives": dict(result.best.objective_scores),
+    }
+    _write_result(run_dir, payload)
+    print(_JSON(payload, indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_exploit(args: argparse.Namespace) -> int:
+    from counterarc.league.exploiter import ExploitabilityEvaluator
+
+    target = load_genome(args.target)
+    presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
+    client = _build_client(args.provider, args.model)
+    benchmark = AvalonBenchmark(
+        mode="crossplay",
+        opponent="counterarc",
+        client=client,
+        seed=args.seed,
+        best_of_n=args.best_of_n,
+    )
+    run_dir = _run_dir(args.runs_dir, args.run_id)
+    archive = TraceArchive.for_run(run_dir)
+    proposer = MetaHarnessProposer(client, archive=archive)
+
+    def evaluator(genome: HarnessGenome) -> dict[str, float]:
+        result = benchmark.run_duplicate(
+            genome,
+            presets,
+            opponent_kind="counterarc",
+            opponent_genome=target,
+        )
+        return {
+            "candidate_good_win_rate": result.candidate_good.win_rate,
+            "candidate_evil_win_rate": result.candidate_evil.win_rate,
+        }
+
+    exploder = ExploitabilityEvaluator(
+        target,
+        evaluator,
+        proposer=proposer,
+        seed=args.seed,
+    )
+    report = exploder.run(steps=args.steps)
+    payload = {
+        "command": "exploit",
+        "env": args.env,
+        "target_genome_id": target.genome_id,
+        "steps": report.steps,
+        "approx_nash_conv": report.approx_nash_conv,
+        "best_score": {
+            "candidate_good_win_rate": report.best_score.candidate_good_win_rate,
+            "candidate_evil_win_rate": report.best_score.candidate_evil_win_rate,
+            "candidate_win_rate": report.best_score.candidate_win_rate,
+        },
+        "best_candidate": report.best_candidate.to_dict(),
+        "run_dir": str(run_dir),
+    }
+    champion_path = run_dir / "best_response.json"
+    champion_path.write_text(
+        json.dumps(report.best_candidate.to_dict(), indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+    _write_result(run_dir, payload)
+    print(_JSON(payload, indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_inspect_archive(args: argparse.Namespace) -> int:
+    run_path = Path(args.run)
+    archive_path = run_path / "archive" if (run_path / "archive").is_dir() else run_path
+    archive = TraceArchive(archive_path)
+    payload = {
+        "command": "inspect-archive",
+        "archive": str(archive.root),
+        "ledger": archive.ledger(),
+        "pareto_elites": archive.list_pareto_elites(limit=10),
+        "psro": archive.read_psro_payoff_matrix(),
+    }
+    print(_JSON(payload, indent=2, sort_keys=True))
+    return 0
+
+
+# -- Parser -------------------------------------------------------------
+def _common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--env", default="avalon", choices=("avalon",))
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--provider", default="stub")
+    parser.add_argument("--model", default=None)
+    parser.add_argument("--best-of-n", type=int, default=1)
+    parser.add_argument("--runs-dir", default="runs")
+    parser.add_argument("--run-id", default=None)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="counterarc", description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    crossplay = subparsers.add_parser("crossplay", help="paired cross-play against an anchor")
+    _common(crossplay)
+    crossplay.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0"))
+    crossplay.add_argument("--presets", default="train")
+    crossplay.add_argument("--max-presets", type=int, default=None)
+    crossplay.add_argument("--genome", default="gen0")
+    crossplay.add_argument("--output", default=None)
+    crossplay.set_defaults(func=_cmd_crossplay)
+
+    evolve = subparsers.add_parser("evolve", help="run reflective harness evolution")
+    _common(evolve)
+    evolve.add_argument("--backend", default="local", choices=("local", "gepa"))
+    evolve.add_argument("--mode", default="crossplay", choices=("psro", "crossplay"))
+    evolve.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0"))
+    evolve.add_argument("--presets", default="train")
+    evolve.add_argument("--val-presets", default=None)
+    evolve.add_argument("--max-presets", type=int, default=None)
+    evolve.add_argument("--genome", default="gen0")
+    evolve.add_argument("--generations", type=int, default=1)
+    evolve.add_argument("--max-metric-calls", type=int, default=None)
+    evolve.set_defaults(func=_cmd_evolve)
+
+    exploit = subparsers.add_parser("exploit", help="bounded best-response exploitability")
+    _common(exploit)
+    exploit.add_argument("--target", required=True)
+    exploit.add_argument("--presets", default="train")
+    exploit.add_argument("--max-presets", type=int, default=None)
+    exploit.add_argument("--steps", type=int, default=2)
+    exploit.set_defaults(func=_cmd_exploit)
+
+    inspect = subparsers.add_parser("inspect-archive", help="read a Meta-Harness run archive")
+    inspect.add_argument("--run", required=True)
+    inspect.set_defaults(func=_cmd_inspect_archive)
+
+    return parser
+
+
+def _normalise_args(args: argparse.Namespace) -> argparse.Namespace:
+    if getattr(args, "run_id", None) is None and hasattr(args, "run_id"):
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        args.run_id = f"{args.command}_{getattr(args, 'mode', 'crossplay')}_{stamp}"
+    if hasattr(args, "opponent"):
+        args.opponent = "A0" if str(args.opponent).lower() == "a0" else str(args.opponent).lower()
+    return args
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = _normalise_args(parser.parse_args(argv))
+    try:
+        return int(args.func(args))
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        print(f"counterarc: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

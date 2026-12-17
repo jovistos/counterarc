@@ -1,0 +1,232 @@
+"""Domain-general turn-and-observation match driver.
+
+The driver owns the step loop between an :class:`MultiAgentEnvPlugin` and its
+seat agents.  It is deliberately free of environment vocabulary: visibility is
+decided exclusively by the universal scope fields on ``ObservationEvent``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from .env_protocol import AgentParticipant, MultiAgentEnvPlugin
+from .types import ObservationEvent, SeatMatchMetrics, StageSpec, TurnDecision
+
+
+@dataclass(frozen=True)
+class MatchRecord:
+    """Result of one driven match with all seat-scoped metrics preserved."""
+
+    seat_metrics: Mapping[str, SeatMatchMetrics]
+    stage_count: int = 0
+    steps_completed: int = 0
+    transcript: tuple[str, ...] = ()
+    winner_side: str | None = None
+    termination_reason: str = "terminated"
+    worlds: Mapping[str, Any] = field(default_factory=dict)
+
+    def candidate_metrics(self, candidate_seats: Sequence[str]) -> dict[str, SeatMatchMetrics]:
+        return {
+            str(seat): self.seat_metrics[str(seat)]
+            for seat in candidate_seats
+            if str(seat) in self.seat_metrics
+        }
+
+
+def event_visible_to(event: ObservationEvent, seat_id: str) -> bool:
+    """Returns whether a seat is a legitimate recipient of an observation."""
+    seat = str(seat_id)
+    if event.scope == "public":
+        return True
+    if event.scope == "group":
+        return seat in {str(member) for member in event.group_members}
+    if event.scope == "chain":
+        return seat in {str(member) for member in event.chain}
+    return False
+
+
+def observations_for_seat(
+    events: Sequence[ObservationEvent], seat_id: str
+) -> tuple[ObservationEvent, ...]:
+    """Filters a global observation batch to one seat's private view."""
+    return tuple(event for event in events if event_visible_to(event, seat_id))
+
+
+def _initial_observations(plugin: MultiAgentEnvPlugin) -> tuple[ObservationEvent, ...]:
+    initial = getattr(plugin, "initial_observations", None)
+    if not callable(initial):
+        return ()
+    raw = initial()
+    if raw is None:
+        return ()
+    return tuple(ObservationEvent.model_validate(event) for event in raw)
+
+
+def _winner_side(plugin: MultiAgentEnvPlugin) -> str | None:
+    resolver = getattr(plugin, "winner_side", None)
+    if not callable(resolver):
+        return None
+    try:
+        value = resolver()
+    except (KeyError, ValueError):
+        return None
+    return None if value is None else str(value)
+
+
+def _resolve_stage_actors(plugin: MultiAgentEnvPlugin, stage: StageSpec) -> tuple[str, ...]:
+    if stage.actor_ids:
+        return tuple(str(actor) for actor in stage.actor_ids)
+    if stage.kind == "terminal":
+        return ()
+    return tuple(str(actor) for actor in plugin.participants())
+
+
+def drive_match(
+    plugin: MultiAgentEnvPlugin,
+    agents: Mapping[str, AgentParticipant],
+    *,
+    max_stages: int = 2_000,
+    deliver_initial: bool = True,
+) -> MatchRecord:
+    """Drives a plugin to termination while keeping every seat's view isolated.
+
+    The plugin returns a global event batch from ``apply``.  Each agent receives
+    only events whose ``scope`` names it, so group/chain secrets cannot be
+    accidentally copied into another seat's private world by the orchestrator.
+    """
+    participants = tuple(str(participant) for participant in plugin.participants())
+    missing = [seat for seat in participants if seat not in agents]
+    if missing:
+        raise KeyError(f"missing agents for participants: {missing}")
+
+    if deliver_initial:
+        initial_events = _initial_observations(plugin)
+        for seat in participants:
+            visible = observations_for_seat(initial_events, seat)
+            if visible:
+                agents[seat].observe(visible)
+
+    transcript: list[str] = []
+    stage_count = 0
+    steps_completed = 0
+
+    while not plugin.is_terminal():
+        stage = plugin.current_stage()
+        if stage is None:
+            break
+        if stage_count >= int(max_stages):
+            raise RuntimeError(
+                f"match did not terminate within {max_stages} stages at {stage.stage_id!r}"
+            )
+        stage_count += 1
+        actors = _resolve_stage_actors(plugin, stage)
+        if not actors:
+            if stage.terminal:
+                break
+            raise ValueError(f"stage {stage.stage_id!r} has no actors")
+
+        decisions: list[TurnDecision] = []
+        for actor in actors:
+            legal = plugin.legal_actions(actor, stage)
+            if not legal:
+                raise ValueError(
+                    f"stage {stage.stage_id!r} has no legal actions for actor {actor!r}"
+                )
+            context: dict[str, Any] = {
+                "stage_id": stage.stage_id,
+                "stage_kind": stage.kind,
+                "stage_metadata": dict(stage.metadata),
+                "participants": participants,
+            }
+            space_provider = getattr(plugin, "belief_spaces", None)
+            if callable(space_provider):
+                try:
+                    spaces = space_provider(actor)
+                except (KeyError, ValueError):
+                    spaces = None
+                if isinstance(spaces, Mapping):
+                    context["belief_spaces"] = dict(spaces)
+            sanitizer_factory = getattr(plugin, "sanitizer_for", None)
+            if callable(sanitizer_factory):
+                context["sanitizer"] = sanitizer_factory(actor, stage)
+            decision = agents[actor].decide(stage, legal, context=context)
+            if not isinstance(decision, TurnDecision):
+                raise TypeError(
+                    f"agent {actor!r} returned {type(decision).__name__}, not TurnDecision"
+                )
+            if str(decision.actor_id) != actor:
+                raise ValueError(
+                    f"agent {actor!r} returned a decision for {decision.actor_id!r}"
+                )
+            if str(decision.stage_id) != stage.stage_id:
+                raise ValueError(
+                    f"agent {actor!r} returned a decision for stage {decision.stage_id!r}, "
+                    f"expected {stage.stage_id!r}"
+                )
+            decisions.append(decision)
+
+        events = plugin.apply(tuple(decisions))
+        public_speech = [
+            event
+            for event in events
+            if event.scope == "public" and event.kind == "public_speech"
+        ]
+        if public_speech:
+            transcript.extend(
+                str(event.summary) for event in public_speech if event.summary
+            )
+        else:
+            transcript.extend(
+                str(decision.public_text)
+                for decision in decisions
+                if decision.public_text
+            )
+        for seat in participants:
+            visible = observations_for_seat(events, seat)
+            if visible:
+                agents[seat].observe(visible)
+        steps_completed += 1
+
+    seat_metrics = {
+        str(seat): metric
+        for seat, metric in dict(plugin.seat_metrics()).items()
+    }
+    worlds: dict[str, Any] = {}
+    for seat in participants:
+        agent = agents[seat]
+        agent.finish_match(seat_metrics[seat])
+        world = getattr(agent, "world", None)
+        if world is not None:
+            worlds[str(seat)] = world
+
+    return MatchRecord(
+        seat_metrics=seat_metrics,
+        stage_count=stage_count,
+        steps_completed=steps_completed,
+        transcript=tuple(transcript),
+        winner_side=_winner_side(plugin),
+        termination_reason="terminated" if plugin.is_terminal() else "stage_limit",
+        worlds=worlds,
+    )
+
+
+def stage_summary(stage: StageSpec) -> dict[str, Any]:
+    """JSON-safe summary used by prompts, CLI output, and archive records."""
+    return {
+        "stage_id": stage.stage_id,
+        "kind": stage.kind,
+        "actors": list(stage.actor_ids),
+        "actions": list(stage.action_ids),
+        "terminal": bool(stage.terminal),
+    }
+
+
+__all__ = [
+    "MatchRecord",
+    "drive_match",
+    "event_visible_to",
+    "observations_for_seat",
+    "stage_summary",
+]

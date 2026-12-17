@@ -1,0 +1,505 @@
+"""Avalon benchmarks wired to CounterArc's league and evolution layers.
+
+The module builds seat agents for a candidate genome, external anchors, or
+Gen-0 self-play policies and evaluates them with paired duplicate deals.  It is
+deliberately the only bridge between the Avalon plugin and the league runner;
+the runtime and optimizer layers stay environment-agnostic.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from counterarc.archive.store import TraceArchive
+from counterarc.core.llm_client import LLMClient
+from counterarc.core.types import (
+    ActionCandidate,
+    ObservationEvent,
+    SeatMatchMetrics,
+    StageSpec,
+    TurnDecision,
+)
+from counterarc.critic.postmortem import CritiqueReport, EpistemicCritic
+from counterarc.league.anti_cipher import FrozenListenerGate
+from counterarc.league.psro import LeaguePolicy, PSROLeague
+from counterarc.league.runner import DuplicateMatchRunner, DuplicateRunResult, PairedMatchResult
+from counterarc.optimizers.protocol import (
+    BatchEvalResult,
+    ReflectiveCase,
+    ScenarioResult,
+)
+from counterarc.runtime.agent import CounterArcAgent
+from counterarc.runtime.genome import GEN0_GENOME, HarnessGenome
+
+from .opponents import FlatTranscriptAgentParticipant, NaiveAgentParticipant
+from .plugin import AvalonEnvPlugin
+from .presets import generate_presets
+
+
+@dataclass
+class _SimpleParticipant:
+    participant_id: str
+    kind: str
+    seed: int
+    transcript: list[str] = field(default_factory=list)
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                self.transcript.append(event.summary)
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: Mapping[str, object] | None = None,
+    ) -> TurnDecision:
+        _ = context
+        phase = str(stage.metadata.get("phase", ""))
+        ids = [str(candidate.action_id) for candidate in legal_actions]
+        if self.kind == "random":
+            rng = random.Random(self.seed + len(self.transcript) + len(stage.stage_id))
+            action_id = rng.choice(ids) if ids else ""
+        elif phase == "discussion":
+            action_id = "speak" if "speak" in ids else (ids[0] if ids else "")
+        elif phase == "team_proposal":
+            action_id = ids[0] if ids else ""
+        elif phase == "team_vote":
+            action_id = "approve" if "approve" in ids else (ids[0] if ids else "")
+        elif phase == "quest_vote":
+            action_id = "pass" if "pass" in ids else (ids[0] if ids else "")
+        elif phase == "assassination":
+            action_id = ids[0] if ids else ""
+        else:
+            action_id = ids[0] if ids else ""
+        public_text = "I follow the public record." if phase == "discussion" else ""
+        return TurnDecision(
+            actor_id=self.participant_id,
+            stage_id=stage.stage_id,
+            action_id=action_id,
+            public_text=public_text,
+        )
+
+    def finish_match(self, seat_metrics: SeatMatchMetrics) -> None:
+        _ = seat_metrics
+
+
+@dataclass
+class AvalonSeatFactory:
+    """Agent factory shared by cross-play, PSRO, and exploitability runs."""
+
+    candidate_genome: HarnessGenome
+    opponent_kind: str = "naive"
+    opponent_genome: HarnessGenome | None = None
+    client: Any | None = None
+    seed: int = 0
+    best_of_n: int = 1
+
+    def __call__(
+        self,
+        plugin: AvalonEnvPlugin,
+        seat: str,
+        role: str,
+        side: str,
+    ) -> Any:
+        _ = side
+        seat_index = int(str(seat).split("_")[-1])
+        client = self.client or LLMClient(provider="stub")
+        public_space = getattr(plugin, "public_space", None)
+        focal_space = None
+        focal_getter = getattr(plugin, "focal_space", None)
+        if callable(focal_getter):
+            try:
+                focal_space = focal_getter(str(seat))
+            except (KeyError, ValueError):
+                focal_space = None
+        if role == "candidate":
+            return CounterArcAgent(
+                str(seat),
+                genome=self.candidate_genome,
+                seat_ids=plugin.participants(),
+                fact_predicates=plugin.fact_predicates,
+                client=client,
+                best_of_n=self.best_of_n,
+                public_space=public_space,
+                focal_space=focal_space,
+            )
+        if self.opponent_genome is not None:
+            return CounterArcAgent(
+                str(seat),
+                genome=self.opponent_genome,
+                seat_ids=plugin.participants(),
+                fact_predicates=plugin.fact_predicates,
+                client=client,
+                best_of_n=self.best_of_n,
+                public_space=public_space,
+                focal_space=focal_space,
+            )
+        kind = str(self.opponent_kind).lower()
+        if kind in {"a0", "flat", "flat_llm"}:
+            return FlatTranscriptAgentParticipant.for_seat(
+                plugin.env,
+                seat_index,
+                participant_id=str(seat),
+                client=client,
+                rng_seed=self.seed + seat_index,
+            )
+        if kind in {"naive", "rule"}:
+            return NaiveAgentParticipant.for_seat(
+                plugin.env,
+                seat_index,
+                participant_id=str(seat),
+                rng_seed=self.seed + seat_index,
+            )
+        if kind in {"counterarc", "gen0", "gen0-counterarc"}:
+            return CounterArcAgent(
+                str(seat),
+                genome=GEN0_GENOME,
+                seat_ids=plugin.participants(),
+                fact_predicates=plugin.fact_predicates,
+                client=client,
+                best_of_n=self.best_of_n,
+                public_space=public_space,
+                focal_space=focal_space,
+            )
+        if kind in {"shallow", "gen0-shallow"}:
+            return _SimpleParticipant(str(seat), "shallow", self.seed + seat_index)
+        if kind in {"random", "gen0-random"}:
+            return _SimpleParticipant(str(seat), "random", self.seed + seat_index)
+        raise ValueError(f"unknown opponent kind {self.opponent_kind!r}")
+
+
+def _scenario_id(preset: Mapping[str, Any], opponent: str | None = None) -> str:
+    text = json.dumps(preset, sort_keys=True, ensure_ascii=False)
+    if opponent:
+        text += "|" + opponent
+    return "preset_" + hashlib.sha1(text.encode()).hexdigest()[:12]
+
+
+def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
+    counters = pair.candidate.counters
+    cases: list[ReflectiveCase] = []
+    for index, (key, slot, category) in enumerate(
+        (
+            ("double_fail_quests", "dominance_shield.py", "tactical_blunder"),
+            ("self_excluding_proposals", "strategic_playbook.md", "proposal_blunder"),
+            ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
+            ("speech_action_contradictions", "persuasion_framer.md", "speech_action_contradiction"),
+        )
+    ):
+        count = int(counters.get(key, 0))
+        if count <= 0:
+            continue
+        cases.append(
+            ReflectiveCase(
+                case_id=f"{pair.preset.get('variant', 'match')}_{key}_{index}",
+                target_slot=slot,
+                category=category,
+                summary=(
+                    f"Candidate seats produced {count} {key.replace('_', ' ')} event(s) "
+                    f"on one preset."
+                ),
+                step=0,
+                severity=min(0.95, 0.35 + 0.1 * count),
+                evidence=(f"count={count}", f"opponent={pair.second_candidate_side}"),
+                metrics={key: float(count)},
+            )
+        )
+    accuracy = pair.candidate.terminal_identification_accuracy
+    if accuracy is not None and accuracy < 0.5:
+        cases.append(
+            ReflectiveCase(
+                case_id=f"terminal_accuracy_{pair.preset.get('variant', 'match')}",
+                target_slot="belief_features.py",
+                category="terminal_identification_miss",
+                summary=(
+                    "Terminal identification accuracy was below 0.5 on public evidence; "
+                    "recalibrate the posterior features."
+                ),
+                step=0,
+                severity=0.8,
+                metrics={"terminal_identification_accuracy": float(accuracy)},
+            )
+        )
+    calibration = pair.candidate.brier_role_calibration
+    if calibration is not None and calibration < 0.75:
+        cases.append(
+            ReflectiveCase(
+                case_id=f"calibration_{pair.preset.get('variant', 'match')}",
+                target_slot="belief_features.py",
+                category="calibration_error",
+                summary="Role calibration fell below the acceptable 0.75 threshold.",
+                step=0,
+                severity=0.75,
+                metrics={"brier_role_calibration": float(calibration)},
+            )
+        )
+    return tuple(cases)
+
+
+def _seat_critic_metrics(metric: Any) -> dict[str, float]:
+    metrics: dict[str, float] = {}
+    brier = getattr(metric, "brier_score", None)
+    if brier is not None:
+        metrics["brier_score"] = float(brier)
+    counters = getattr(metric, "counters", {}) or {}
+    hits = int(counters.get("terminal_identification_hits", 0))
+    total = int(counters.get("terminal_identifications", 0))
+    if total > 0:
+        metrics["terminal_identification_accuracy"] = hits / total
+    return metrics
+
+
+def _world_reflection_cases(
+    pair: PairedMatchResult,
+    critic: EpistemicCritic,
+    *,
+    scenario_id: str,
+) -> tuple[ReflectiveCase, ...]:
+    """Runs the real epistemic critic over every candidate seat's private World."""
+    cases: list[ReflectiveCase] = []
+    for label, seat, world in pair.candidate_world_entries():
+        record = pair.first_game if label.startswith("first") else pair.second_game
+        metric = record.seat_metrics.get(seat)
+        metrics = _seat_critic_metrics(metric) if metric is not None else {}
+        try:
+            seat_cases = critic.critique_world(
+                world,
+                "main",
+                focal_id=seat,
+                metrics=metrics,
+            )
+        except (KeyError, ValueError):
+            continue
+        for case in seat_cases:
+            cases.append(
+                replace(
+                    case,
+                    case_id=f"{scenario_id}_{label}_{seat}_{case.case_id}",
+                    metadata={
+                        **dict(case.metadata),
+                        "world": label,
+                        "focal_id": seat,
+                        "scenario_id": scenario_id,
+                    },
+                )
+            )
+    return tuple(cases)
+
+
+def _pair_objectives(pair: PairedMatchResult) -> dict[str, float]:
+    speech_count = int(pair.candidate.counters.get("speeches", 0))
+    sanitizations = int(pair.candidate.counters.get("verification_sanitizations", 0))
+    clean_rate = 1.0 if speech_count <= 0 else max(0.0, 1.0 - sanitizations / speech_count)
+    accuracy = pair.candidate.terminal_identification_accuracy
+    calibration = pair.candidate.brier_role_calibration
+    return {
+        "Good_WR": 1.0 if pair.candidate_good_win else 0.0,
+        "Evil_WR": 1.0 if pair.candidate_evil_win else 0.0,
+        "Assassin_Acc": 0.5 if accuracy is None else float(accuracy),
+        "Calibration_1_minus_Brier": 1.0 if calibration is None else float(calibration),
+        "Clean_Draft_Rate": float(clean_rate),
+    }
+
+
+class AvalonBenchmark:
+    """Evaluation facade for external cross-play and zero-reference PSRO."""
+
+    def __init__(
+        self,
+        *,
+        mode: str = "crossplay",
+        opponent: str = "naive",
+        client: Any | None = None,
+        seed: int = 0,
+        best_of_n: int = 1,
+        league: PSROLeague | None = None,
+        anti_cipher_gate: FrozenListenerGate | None = None,
+        archive: TraceArchive | None = None,
+        critic: EpistemicCritic | None = None,
+    ) -> None:
+        self.mode = str(mode)
+        self.opponent = str(opponent)
+        self.client = client or LLMClient(provider="stub")
+        self.seed = int(seed)
+        self.best_of_n = int(best_of_n)
+        self.league = league
+        self.anti_cipher_gate = anti_cipher_gate or FrozenListenerGate()
+        self.archive = archive
+        self.critic = critic or EpistemicCritic()
+        self._league_genomes: dict[str, HarnessGenome] = {}
+
+    def run_duplicate(
+        self,
+        genome: HarnessGenome,
+        presets: Sequence[Mapping[str, Any]],
+        *,
+        opponent_kind: str | None = None,
+        opponent_genome: HarnessGenome | None = None,
+    ) -> DuplicateRunResult:
+        kind = self.opponent if opponent_kind is None else opponent_kind
+
+        def env_factory(preset: Mapping[str, Any]) -> AvalonEnvPlugin:
+            return AvalonEnvPlugin(preset)
+
+        def agent_factory(plugin: AvalonEnvPlugin, seat: str, role: str, side: str) -> Any:
+            factory = AvalonSeatFactory(
+                candidate_genome=genome,
+                opponent_kind=kind,
+                opponent_genome=opponent_genome,
+                client=self.client,
+                seed=self.seed,
+                best_of_n=self.best_of_n,
+            )
+            return factory(plugin, seat, role, side)
+
+        runner = DuplicateMatchRunner(
+            env_factory,
+            agent_factory,
+            anti_cipher_gate=self.anti_cipher_gate,
+        )
+        return runner.run(tuple(presets))
+
+    # -- PSRO ----------------------------------------------------------
+    def _ensure_league(self) -> PSROLeague:
+        if self.league is None:
+            self.league = PSROLeague(seed=self.seed)
+        return self.league
+
+    def _candidate_policy_id(self, genome: HarnessGenome) -> str:
+        return "cand-" + hashlib.sha1(genome.content_hash().encode()).hexdigest()[:12]
+
+    def _register_candidate(self, genome: HarnessGenome) -> str:
+        league = self._ensure_league()
+        policy_id = self._candidate_policy_id(genome)
+        if not any(policy.policy_id == policy_id for policy in league.policies):
+            league.add_policy(
+                LeaguePolicy(
+                    policy_id=policy_id,
+                    genome_id=genome.genome_id,
+                    generation=genome.generation,
+                    kind="candidate",
+                    metadata={"genome_hash": genome.content_hash()},
+                )
+            )
+        self._league_genomes[policy_id] = genome
+        return policy_id
+
+    def _opponent_from_policy(self, policy: LeaguePolicy) -> tuple[str, HarnessGenome | None]:
+        if policy.policy_id in self._league_genomes:
+            return "counterarc", self._league_genomes[policy.policy_id]
+        if policy.kind in {"gen0", "shallow", "random"}:
+            kind = {"gen0": "counterarc"}.get(policy.kind, policy.kind)
+            return kind, None
+        return "counterarc", None
+
+    def _run_psro(self, genome: HarnessGenome, presets: Sequence[Mapping[str, Any]]) -> DuplicateRunResult:
+        league = self._ensure_league()
+        candidate_policy = self._register_candidate(genome)
+        policy = league.sample_policy(exclude=(candidate_policy,))
+        kind, opponent_genome = self._opponent_from_policy(policy)
+        result = self.run_duplicate(
+            genome,
+            presets,
+            opponent_kind=kind,
+            opponent_genome=opponent_genome,
+        )
+        league.record_payoff(
+            candidate_policy,
+            policy.policy_id,
+            good=float(result.candidate_good.win_rate),
+            evil=float(result.candidate_evil.win_rate),
+        )
+        if self.archive is not None:
+            self.archive.write_psro_payoff_matrix(league=league)
+        return result
+
+    # -- Batch evaluation ----------------------------------------------
+    def evaluate(
+        self,
+        genome: HarnessGenome,
+        presets: Sequence[Mapping[str, Any]],
+    ) -> BatchEvalResult:
+        if not presets:
+            raise ValueError("AvalonBenchmark requires at least one preset")
+        result = (
+            self._run_psro(genome, presets)
+            if self.mode == "psro"
+            else self.run_duplicate(genome, presets)
+        )
+        scenario_results: list[ScenarioResult] = []
+        worlds: dict[str, Any] = {}
+        for pair in result.paired:
+            objectives = _pair_objectives(pair)
+            score = sum(objectives.values()) / len(objectives)
+            scenario_id = _scenario_id(pair.preset, self.opponent)
+            critic_cases = _world_reflection_cases(
+                pair,
+                self.critic,
+                scenario_id=scenario_id,
+            )
+            worlds_cases = _reflection_cases(pair)
+            for label, seat, world in pair.candidate_world_entries():
+                worlds[f"{scenario_id}_{label}_{seat}"] = (world, "main")
+            scenario_results.append(
+                ScenarioResult(
+                    scenario_id=scenario_id,
+                    score=float(score),
+                    objectives=objectives,
+                    reflective_cases=(*critic_cases, *worlds_cases),
+                    trajectory={
+                        "candidate": pair.candidate.as_dict(),
+                        "opponent_counters": dict(pair.opponent.counters),
+                        "anti_cipher": pair.anti_cipher_score,
+                    },
+                    metadata={"anti_cipher_passed": pair.anti_cipher_passed},
+                )
+            )
+        metrics_by_seat = {
+            "candidate": result.candidate.as_dict(),
+            "candidate_good": result.candidate_good.as_dict(),
+            "candidate_evil": result.candidate_evil.as_dict(),
+            "opponent": result.opponent.as_dict(),
+        }
+        return BatchEvalResult.from_scenarios(
+            genome.genome_id,
+            scenario_results,
+            metrics_by_seat=metrics_by_seat,
+            worlds=worlds,
+            metadata={
+                "mode": self.mode,
+                "opponent": self.opponent,
+                "mcnemar_p": result.mcnemar_p,
+                "anti_cipher_passed": result.anti_cipher_passed,
+            },
+        )
+
+    # -- Convenience for the CLI smoke gate ----------------------------
+    def default_presets(self, count: int = 2) -> list[dict[str, Any]]:
+        return generate_presets(
+            count,
+            scenario="self_play",
+            seed=self.seed,
+            variant="5p_standard",
+        )
+
+
+def critique_report_for_scenarios(result: BatchEvalResult) -> CritiqueReport:
+    """Renders a batch's reflective cases as a single post-mortem report."""
+    cases = tuple(
+        case for scenario in result.scenarios for case in scenario.reflective_cases
+    )
+    return CritiqueReport(cases=cases)
+
+
+__all__ = [
+    "AvalonBenchmark",
+    "AvalonSeatFactory",
+    "critique_report_for_scenarios",
+]

@@ -1,0 +1,321 @@
+"""Zero-dependency local Pareto evolution backend.
+
+This is the offline fallback for users who do not install ``gepa``.  It keeps a
+non-dominated archive over multi-objective candidate scores, asks the
+Meta-Harness proposer for reflective mutations, validates Python slots, and
+writes every evaluated candidate into the filesystem archive when configured.
+"""
+
+from __future__ import annotations
+
+import random
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from counterarc.core.sandbox import DEFAULT_EXPECTED_FUNCTIONS, SandboxValidator
+from counterarc.optimizers.protocol import (
+    ArchiveProposer,
+    BatchEvalResult,
+    CandidateRecord,
+    EvaluationFn,
+    OptimizationConfig,
+    OptimizationResult,
+    ReflectiveCase,
+)
+from counterarc.runtime.genome import HarnessGenome
+
+
+def _objective_vector(record: CandidateRecord, names: Sequence[str]) -> tuple[float, ...]:
+    values = record.objective_scores
+    if not names:
+        return (float(record.score),)
+    return tuple(float(values.get(name, record.score)) for name in names)
+
+
+def _is_pareto_dominated(
+    candidate: CandidateRecord,
+    others: Sequence[CandidateRecord],
+    names: Sequence[str],
+) -> bool:
+    vector = _objective_vector(candidate, names)
+    for other in others:
+        if other is candidate:
+            continue
+        other_vector = _objective_vector(other, names)
+        if all(right >= left for left, right in zip(vector, other_vector, strict=True)) and any(
+            right > left for left, right in zip(vector, other_vector, strict=True)
+        ):
+            return True
+    return False
+
+
+def pareto_front(
+    records: Sequence[CandidateRecord],
+    objective_names: Sequence[str] | None = None,
+) -> tuple[CandidateRecord, ...]:
+    """Returns the non-dominated candidate set, preserving deterministic order."""
+    if not records:
+        return ()
+    names = tuple(objective_names) if objective_names is not None else tuple(
+        sorted({key for record in records for key in record.objective_scores})
+    )
+    frontier = [
+        record
+        for record in records
+        if not _is_pareto_dominated(record, records, names)
+    ]
+    frontier.sort(key=lambda record: (-record.score, record.candidate_id))
+    return tuple(frontier)
+
+
+class LocalParetoBackend:
+    """Pareto archive plus reflective mutation loop without GEPA."""
+
+    def __init__(
+        self,
+        proposer: ArchiveProposer,
+        *,
+        archive: Any | None = None,
+        sandbox: SandboxValidator | None = None,
+        max_cases_per_slot: int | None = None,
+        seed: int = 0,
+    ) -> None:
+        self.proposer = proposer
+        self.archive = archive
+        self.sandbox = sandbox or SandboxValidator()
+        self.max_cases_per_slot = max_cases_per_slot
+        self.seed = int(seed)
+        self._rng = random.Random(self.seed)
+        self._index = self._next_archive_index()
+        self._evaluations: dict[str, BatchEvalResult] = {}
+
+    def _next_archive_index(self) -> int:
+        if self.archive is None:
+            return 0
+        indices: list[int] = []
+        for row in self.archive.ledger():
+            try:
+                indices.append(int(row.get("index", 0)))
+            except (TypeError, ValueError):
+                continue
+        return max(indices) + 1 if indices else 0
+
+    def _validate_updates(
+        self,
+        genome: HarnessGenome,
+        proposals: Mapping[str, Any],
+        slots: Sequence[str],
+    ) -> dict[str, str]:
+        clean: dict[str, str] = {}
+        for slot in slots:
+            if slot not in proposals:
+                continue
+            text = str(proposals[slot])
+            if not text or text == str(genome.slots.get(slot, "")):
+                continue
+            if slot.endswith(".py"):
+                required = DEFAULT_EXPECTED_FUNCTIONS.get(slot)
+                validation = self.sandbox.validate(
+                    text, required_functions=(required,) if required else ()
+                )
+                if not validation.ok:
+                    continue
+            clean[slot] = text
+        return clean
+
+    def _archive_candidate(
+        self,
+        record: CandidateRecord,
+        evaluation: BatchEvalResult,
+    ) -> str | None:
+        if self.archive is None:
+            return None
+        index = self._index
+        self._index += 1
+        ref = self.archive.write_candidate(
+            record.genome,
+            generation=record.generation,
+            index=index,
+            candidate_id=record.candidate_id,
+            objectives=record.objective_scores,
+            primary_score=record.score,
+            metrics_by_seat=evaluation.metrics_by_seat,
+            postmortems=evaluation.reflective_cases,
+            worlds=evaluation.worlds,
+            metadata={"parents": list(record.parent_ids), **dict(record.metadata)},
+        )
+        return str(ref.directory)
+
+    def _record(
+        self,
+        genome: HarnessGenome,
+        evaluation: BatchEvalResult,
+        *,
+        generation: int,
+        parent_ids: Sequence[str],
+    ) -> CandidateRecord:
+        objectives = dict(evaluation.aggregate_objectives)
+        if not objectives:
+            objectives = {"score": float(evaluation.primary_score)}
+        candidate_id = f"gen_{int(generation):04d}_cand_{self._index:03d}"
+        if self.archive is None:
+            self._index += 1
+        return CandidateRecord(
+            candidate_id=candidate_id,
+            genome=genome,
+            objective_scores=objectives,
+            score=float(evaluation.primary_score),
+            generation=int(generation),
+            parent_ids=tuple(str(parent) for parent in parent_ids),
+            metadata=dict(evaluation.metadata),
+        )
+
+    def _select_parent(
+        self,
+        frontier: Sequence[CandidateRecord],
+        generation: int,
+    ) -> CandidateRecord:
+        if len(frontier) == 1:
+            return frontier[0]
+        # Deterministic rotation over score-sorted elites avoids the old
+        # "always mutate the current mean-best" collapse.
+        return frontier[(generation - 1) % len(frontier)]
+
+    def _cases_for(
+        self,
+        evaluation: BatchEvalResult,
+        slots: Sequence[str],
+    ) -> tuple[ReflectiveCase, ...]:
+        cases = [
+            case for case in evaluation.reflective_cases if case.target_slot in set(slots)
+        ]
+        if not cases:
+            return ()
+        limit = self.max_cases_per_slot
+        if limit is None:
+            return tuple(cases)
+        grouped: dict[str, int] = {}
+        selected: list[ReflectiveCase] = []
+        for case in sorted(cases, key=lambda item: (-item.severity, item.step, item.case_id)):
+            count = grouped.get(case.target_slot, 0)
+            if count >= int(limit):
+                continue
+            grouped[case.target_slot] = count + 1
+            selected.append(case)
+        return tuple(selected)
+
+    def optimize(
+        self,
+        initial_genome: HarnessGenome,
+        evaluate: EvaluationFn,
+        *,
+        config: OptimizationConfig,
+    ) -> OptimizationResult:
+        archive = self.archive
+        if archive is None and config.archive_root:
+            from counterarc.archive.store import TraceArchive
+
+            archive = TraceArchive(config.archive_root, run_id=config.run_id)
+        if archive is not None and self.archive is None:
+            self.archive = archive
+            self._index = self._next_archive_index()
+
+        slots = tuple(config.target_slots)
+        initial_eval = evaluate(initial_genome, config.scenarios)
+        self._evaluations[initial_genome.genome_id] = initial_eval
+        initial_record = self._record(
+            initial_genome,
+            initial_eval,
+            generation=0,
+            parent_ids=initial_genome.parent_ids,
+        )
+        initial_ref = self._archive_candidate(initial_record, initial_eval)
+        if initial_ref is not None:
+            initial_record = CandidateRecord(
+                candidate_id=initial_record.candidate_id,
+                genome=initial_record.genome,
+                objective_scores=initial_record.objective_scores,
+                score=initial_record.score,
+                generation=initial_record.generation,
+                parent_ids=initial_record.parent_ids,
+                archive_ref=initial_ref,
+                metadata=initial_record.metadata,
+            )
+
+        history: list[CandidateRecord] = [initial_record]
+        frontier = list(pareto_front(history))
+        for generation in range(1, config.generations + 1):
+            parent = self._select_parent(tuple(frontier), generation)
+            parent_eval = self._evaluations.get(parent.genome.genome_id)
+            cases = (
+                self._cases_for(parent_eval, slots)
+                if parent_eval is not None
+                else ()
+            )
+            try:
+                proposed = self.proposer.propose(
+                    genome=parent.genome,
+                    cases=cases,
+                    target_slots=slots,
+                    generation=generation,
+                )
+            except Exception:  # noqa: BLE001 - a bad proposal must not abort evolution
+                proposed = {}
+            updates = self._validate_updates(parent.genome, proposed, slots)
+            if not updates:
+                # Persist the rejection signature so the proposer does not
+                # repeatedly offer the same broken update.
+                marker = getattr(self.proposer, "mark_rejected", None)
+                if callable(marker):
+                    marker(parent.genome, dict(proposed), slots)
+                continue
+            child = parent.genome.with_slots(
+                updates,
+                genome_id=f"{parent.genome.genome_id}-g{generation}-c{self._index}",
+                generation=generation,
+                parent_ids=(parent.genome.genome_id,),
+            )
+            child_eval = evaluate(child, config.scenarios)
+            self._evaluations[child.genome_id] = child_eval
+            child_record = self._record(
+                child,
+                child_eval,
+                generation=generation,
+                parent_ids=child.parent_ids,
+            )
+            child_ref = self._archive_candidate(child_record, child_eval)
+            if child_ref is not None:
+                child_record = CandidateRecord(
+                    candidate_id=child_record.candidate_id,
+                    genome=child_record.genome,
+                    objective_scores=child_record.objective_scores,
+                    score=child_record.score,
+                    generation=child_record.generation,
+                    parent_ids=child_record.parent_ids,
+                    archive_ref=child_ref,
+                    metadata=child_record.metadata,
+                )
+            history.append(child_record)
+            frontier = list(pareto_front(history))
+
+        return OptimizationResult(
+            initial_genome=initial_genome,
+            pareto_front=tuple(frontier),
+            history=tuple(history),
+            generations_completed=config.generations,
+            archive_root=str(archive.root) if archive is not None else None,
+            metadata={
+                "backend": "local_pareto",
+                "objective_names": sorted(
+                    {
+                        key
+                        for record in history
+                        for key in record.objective_scores
+                    }
+                ),
+                "archive_candidates": len(history),
+            },
+        )
+
+
+__all__ = ["LocalParetoBackend", "pareto_front"]

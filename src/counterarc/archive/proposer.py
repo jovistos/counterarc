@@ -1,0 +1,392 @@
+"""Archive-grounded reflective proposer.
+
+The proposer combines canonarc/critic cases with bounded read-only inspection of
+the Meta-Harness archive and asks an LLM for full replacement slots.  Every
+Python proposal is validated through ``SandboxValidator`` before it can be
+returned, and a small rejected-diff ledger prevents repeated bad mutations.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from counterarc.core.sandbox import DEFAULT_EXPECTED_FUNCTIONS, SandboxValidator
+from counterarc.optimizers.protocol import ReflectiveCase
+from counterarc.runtime.genome import GENOME_SLOT_NAMES, HarnessGenome
+
+from .store import TraceArchive
+
+
+def _truncate(value: str, limit: int) -> str:
+    text = str(value)
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 32)] + "\n...[truncated]..."
+
+
+def _strip_fence(text: str) -> str:
+    cleaned = str(text).strip()
+    if cleaned.startswith("```"):
+        first_newline = cleaned.find("\n")
+        cleaned = cleaned[first_newline + 1 :] if first_newline != -1 else cleaned
+        if cleaned.rstrip().endswith("```"):
+            cleaned = cleaned.rstrip()[:-3]
+    return cleaned.strip()
+
+
+class MetaHarnessProposer:
+    """Reflective mutation proposer with read-only archive tools."""
+
+    def __init__(
+        self,
+        client: Any | None = None,
+        *,
+        archive: TraceArchive | None = None,
+        sandbox: SandboxValidator | None = None,
+        max_attempts: int = 2,
+        max_archive_reads: int = 6,
+        max_slot_chars: int = 8_000,
+        max_case_chars: int = 450,
+    ) -> None:
+        self.client = client
+        self.archive = archive
+        self.sandbox = sandbox or SandboxValidator()
+        self.max_attempts = max(1, int(max_attempts))
+        self.max_archive_reads = max(0, int(max_archive_reads))
+        self.max_slot_chars = int(max_slot_chars)
+        self.max_case_chars = int(max_case_chars)
+        self._archive_reads = 0
+        self._rejected: set[str] = set(archive.rejected_signatures()) if archive is not None else set()
+
+    # -- Read-only archive tools ---------------------------------------
+    def _read_budget(self) -> bool:
+        if self.archive is None or self._archive_reads >= self.max_archive_reads:
+            return False
+        self._archive_reads += 1
+        return True
+
+    def list_pareto_elites(self, *, limit: int = 5) -> list[dict[str, Any]]:
+        if not self._read_budget() or self.archive is None:
+            return []
+        return self.archive.list_pareto_elites(limit=limit)
+
+    def diff_genomes(self, candidate_a: str, candidate_b: str) -> dict[str, str]:
+        if not self._read_budget() or self.archive is None:
+            return {}
+        try:
+            return self.archive.diff_genomes(candidate_a, candidate_b)
+        except (FileNotFoundError, KeyError, ValueError):
+            return {}
+
+    def read_failure_turning_points(
+        self, candidate_id: str, *, limit: int = 8
+    ) -> tuple[dict[str, Any], ...]:
+        if not self._read_budget() or self.archive is None:
+            return ()
+        return self.archive.read_failure_turning_points(candidate_id, limit=limit)
+
+    # -- Signatures and archive memory --------------------------------
+    def _signature(
+        self,
+        genome: HarnessGenome,
+        proposals: Mapping[str, str],
+        target_slots: Sequence[str],
+    ) -> str:
+        digest = hashlib.sha1()
+        digest.update(genome.content_hash().encode())
+        for slot in sorted(target_slots):
+            digest.update(b"\0")
+            digest.update(str(slot).encode())
+            digest.update(b"\0")
+            digest.update(str(proposals.get(slot, "")).encode())
+        return digest.hexdigest()
+
+    def mark_rejected(
+        self, genome: HarnessGenome, proposals: Mapping[str, str], target_slots: Sequence[str]
+    ) -> str:
+        signature = self._signature(genome, proposals, target_slots)
+        self._rejected.add(signature)
+        if self.archive is not None:
+            self.archive.record_rejected_diff(signature)
+        return signature
+
+    # -- Prompt builders ------------------------------------------------
+    def _archive_context(self, genome: HarnessGenome) -> str:
+        lines: list[str] = ["READ-ONLY ARCHIVE INSPECTION:"]
+        elites = self.list_pareto_elites(limit=4)
+        if not elites:
+            lines.append("- No archived Pareto elites are available.")
+            return "\n".join(lines)
+        for entry in elites:
+            lines.append(
+                "- {cid}: objectives={objectives} score={score}".format(
+                    cid=entry.get("candidate_id"),
+                    objectives=entry.get("objectives"),
+                    score=entry.get("primary_score"),
+                )
+            )
+        top = elites[0]
+        current_candidate = self._find_archive_candidate(genome.genome_id)
+        try:
+            if current_candidate and top.get("candidate_id"):
+                diffs = self.diff_genomes(
+                    str(current_candidate), str(top.get("candidate_id"))
+                )
+                for slot, diff in list(diffs.items())[:2]:
+                    lines.append(f"- Diff {current_candidate} -> {top.get('candidate_id')} ({slot}):")
+                    lines.append(_truncate(diff, 900))
+            turning = self.read_failure_turning_points(
+                str(current_candidate or top.get("candidate_id")), limit=5
+            )
+            for case in turning:
+                lines.append(
+                    f"- Turning case {case.get('case_id')}: "
+                    f"{_truncate(str(case.get('summary', '')), 220)}"
+                )
+        except (FileNotFoundError, KeyError, ValueError):
+            pass
+        return "\n".join(lines)
+
+    def _find_archive_candidate(self, genome_id: str) -> str | None:
+        if self.archive is None:
+            return None
+        for row in self.archive.ledger():
+            if str(row.get("genome_id")) == str(genome_id):
+                return str(row.get("candidate_id"))
+        return None
+
+    def _cases_by_slot(self, cases: Sequence[ReflectiveCase]) -> dict[str, list[ReflectiveCase]]:
+        grouped: dict[str, list[ReflectiveCase]] = {}
+        for case in cases:
+            grouped.setdefault(case.target_slot, []).append(case)
+        return grouped
+
+    def _build_prompt(
+        self,
+        genome: HarnessGenome,
+        cases: Sequence[ReflectiveCase],
+        target_slots: Sequence[str],
+        generation: int,
+    ) -> str:
+        grouped = self._cases_by_slot(cases)
+        sections: list[str] = [
+            f"Generation: {int(generation)}",
+            "You are improving an immutable harness genome. Return full replacement",
+            "text for each requested component. Do not invent new component names.",
+            "Python slots must remain pure functions with the same required function name:",
+            ", ".join(
+                f"{slot} -> {DEFAULT_EXPECTED_FUNCTIONS[slot]}"
+                for slot in target_slots
+                if slot in DEFAULT_EXPECTED_FUNCTIONS
+            ),
+            "",
+            "CURRENT COMPONENTS:",
+        ]
+        for slot in target_slots:
+            sections.append(f"--- {slot} ---")
+            sections.append(_truncate(genome.slots.get(slot, ""), self.max_slot_chars))
+        sections.append("")
+        sections.append("REFLECTIVE FAILURE CASES:")
+        for slot in target_slots:
+            slot_cases = grouped.get(slot, [])
+            sections.append(f"--- cases for {slot} ({len(slot_cases)}) ---")
+            for case in slot_cases[:12]:
+                sections.append(
+                    _truncate(
+                        f"[{case.category}] step={case.step} severity={case.severity:.2f} "
+                        f"{case.summary}",
+                        self.max_case_chars,
+                    )
+                )
+                for evidence in case.evidence[:2]:
+                    sections.append("  evidence: " + _truncate(evidence, 240))
+        sections.append("")
+        sections.append(self._archive_context(genome))
+        sections.append("")
+        sections.append(
+            "Return only one JSON object mapping each requested component name to its "
+            "complete new text. Preserve every public verification/sandbox constraint."
+        )
+        return "\n".join(sections)
+
+    # -- LLM call -------------------------------------------------------
+    def _call_model(self, prompt: str) -> Mapping[str, Any] | None:
+        if self.client is None:
+            return None
+        try:
+            with self.client.stage("proposal"):
+                raw_content, _usage = self.client.call_json_api(
+                    prompt,
+                    system_prompt=(
+                        "You are a reflective harness engineer. Improve only the "
+                        "requested components and return strict JSON."
+                    ),
+                    temperature=0.2,
+                )
+        except Exception:  # noqa: BLE001 - fallback mutation must remain available
+            return None
+        cleaned = _strip_fence(str(raw_content))
+        payload: Any = None
+        for candidate in (cleaned, cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]):
+            try:
+                payload = json.loads(candidate)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, Mapping):
+                break
+        if not isinstance(payload, Mapping):
+            return None
+        for key in ("proposals", "slots", "updates", "components"):
+            nested = payload.get(key)
+            if isinstance(nested, Mapping):
+                return nested
+        return payload
+
+    # -- Deterministic fallback ----------------------------------------
+    def _fallback(
+        self,
+        genome: HarnessGenome,
+        cases: Sequence[ReflectiveCase],
+        target_slots: Sequence[str],
+        generation: int,
+    ) -> dict[str, str]:
+        grouped = self._cases_by_slot(cases)
+        result: dict[str, str] = {}
+        for slot in target_slots:
+            current = str(genome.slots.get(slot, ""))
+            slot_cases = grouped.get(slot, [])
+            if slot.endswith(".md"):
+                lesson = (
+                    _truncate(slot_cases[0].summary, 180)
+                    if slot_cases
+                    else "Keep public claims grounded in verifiable evidence."
+                )
+                result[slot] = (
+                    current.rstrip()
+                    + f"\n\n- Reflection {int(generation)}: {lesson}\n"
+                )
+            else:
+                lesson = (
+                    _truncate(slot_cases[0].summary.replace("\n", " "), 120)
+                    if slot_cases
+                    else "Keep feature extraction conservative and evidence grounded."
+                )
+                result[slot] = (
+                    current.rstrip()
+                    + f"\n\n# Reflection {int(generation)}: {lesson}\n"
+                )
+        return result
+
+    def _validate(self, slot: str, text: str) -> bool:
+        if not slot.endswith(".py"):
+            return bool(text.strip())
+        required = DEFAULT_EXPECTED_FUNCTIONS.get(slot)
+        validation = self.sandbox.validate(
+            text, required_functions=(required,) if required else ()
+        )
+        return bool(validation.ok)
+
+    def _clean_proposals(
+        self,
+        genome: HarnessGenome,
+        raw: Mapping[str, Any] | None,
+        target_slots: Sequence[str],
+    ) -> dict[str, str]:
+        if not raw:
+            return {}
+        proposals: dict[str, str] = {}
+        for slot in target_slots:
+            value = raw.get(slot)
+            if isinstance(value, Mapping):
+                value = value.get("text", value.get("content", ""))
+            if not isinstance(value, str):
+                continue
+            candidate = value.strip("\n")
+            if not candidate or candidate == str(genome.slots.get(slot, "")):
+                continue
+            if self._validate(slot, candidate):
+                proposals[slot] = candidate
+        return proposals
+
+    # -- Public API -----------------------------------------------------
+    def propose(
+        self,
+        genome: HarnessGenome | Mapping[str, Any],
+        cases: Sequence[ReflectiveCase | Mapping[str, Any]] = (),
+        target_slots: Sequence[str] = GENOME_SLOT_NAMES,
+        generation: int = 0,
+        metadata: Mapping[str, Any] | None = None,
+        archive_reader: Any | None = None,
+    ) -> dict[str, str]:
+        previous_archive = self.archive
+        if archive_reader is not None:
+            self.archive = archive_reader
+            rejected = getattr(archive_reader, "rejected_signatures", None)
+            if callable(rejected):
+                self._rejected.update(str(item) for item in rejected())
+        try:
+            return self._propose_impl(
+                genome=genome,
+                cases=cases,
+                target_slots=target_slots,
+                generation=generation,
+                metadata=metadata,
+            )
+        finally:
+            self.archive = previous_archive
+
+    def _propose_impl(
+        self,
+        *,
+        genome: HarnessGenome | Mapping[str, Any],
+        cases: Sequence[ReflectiveCase | Mapping[str, Any]] = (),
+        target_slots: Sequence[str] = GENOME_SLOT_NAMES,
+        generation: int = 0,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, str]:
+        active_genome = (
+            genome if isinstance(genome, HarnessGenome) else HarnessGenome.from_dict(genome)
+        )
+        active_slots = tuple(str(slot) for slot in target_slots) or GENOME_SLOT_NAMES
+        clean_cases = tuple(
+            case if isinstance(case, ReflectiveCase) else ReflectiveCase.from_dict(case)
+            for case in cases
+        )
+        prompt = self._build_prompt(active_genome, clean_cases, active_slots, generation)
+        if metadata:
+            prompt += "\nCONTEXT: " + _truncate(json.dumps(dict(metadata), sort_keys=True), 1200)
+        for _attempt in range(self.max_attempts):
+            raw = self._call_model(prompt)
+            proposals = self._clean_proposals(active_genome, raw, active_slots)
+            if not proposals:
+                continue
+            signature = self._signature(active_genome, proposals, active_slots)
+            if signature in self._rejected:
+                continue
+            return proposals
+        fallback = self._fallback(active_genome, clean_cases, active_slots, generation)
+        fallback = {
+            slot: text
+            for slot, text in fallback.items()
+            if self._validate(slot, text)
+        }
+        signature = self._signature(active_genome, fallback, active_slots)
+        if signature in self._rejected:
+            # A later generation still gets a unique comment marker.
+            fallback = self._fallback(
+                active_genome, clean_cases, active_slots, generation + 1
+            )
+        return {
+            slot: text
+            for slot, text in fallback.items()
+            if text != str(active_genome.slots.get(slot, ""))
+        }
+
+    # GEPA adapter hook name.
+    propose_new_texts = propose
+
+
+__all__ = ["MetaHarnessProposer"]
