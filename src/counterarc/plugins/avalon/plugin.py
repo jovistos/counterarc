@@ -1041,9 +1041,11 @@ class AvalonEnvPlugin:
                 for action_id in ("approve", "reject")
             )
         if phase == _PHASE_QUEST_VOTE:
+            is_good = bool(self.env.is_good[self.seat_index(actor)])
+            quest_actions = ("pass",) if is_good else ("pass", "fail")
             return tuple(
                 self._quest_vote_candidate(actor, action_id, stage)
-                for action_id in ("pass", "fail")
+                for action_id in quest_actions
             )
         if phase == _PHASE_ASSASSINATION:
             return tuple(
@@ -1234,6 +1236,8 @@ class AvalonEnvPlugin:
                 raise ValueError(f"missing task card from {seat}")
             if decision.action_id not in {"pass", "fail"}:
                 raise ValueError(f"invalid task card {decision.action_id!r} from {seat}")
+            if bool(self.env.is_good[self.seat_index(seat)]) and decision.action_id != "pass":
+                raise ValueError(f"good seat {seat} cannot play fail card")
             card = 1 if decision.action_id == "pass" else 0
             votes.append(card)
             self._record_counter(seat, "quest_votes")
