@@ -79,15 +79,19 @@ def _gepa_optimize() -> Any:
 def _genome_from_candidate(
     candidate: Mapping[str, Any],
     *,
+    base_slots: Mapping[str, str] | None = None,
     genome_id: str | None = None,
     generation: int = 0,
 ) -> HarnessGenome:
-    slots = {
-        str(slot): str(candidate.get(slot, ""))
-        for slot in GENOME_SLOT_NAMES
-        if slot in candidate
-    }
+    merged: dict[str, str] = {str(k): str(v) for k, v in (base_slots or {}).items()}
     for slot, text in candidate.items():
+        merged[str(slot)] = str(text)
+    slots = {
+        str(slot): str(merged.get(slot, ""))
+        for slot in GENOME_SLOT_NAMES
+        if slot in merged
+    }
+    for slot, text in merged.items():
         if str(slot) not in slots:
             slots[str(slot)] = str(text)
     clean_id = genome_id or "gepa-" + hashlib.sha1(
@@ -119,6 +123,7 @@ class GepaEvolutionBackend:
         self.sandbox = sandbox or SandboxValidator()
         self.max_metric_calls = max_metric_calls
         self._config: OptimizationConfig | None = None
+        self._base_slots: Mapping[str, str] = {}
         self._generation_counter = 0
         self._archive_index = 0
         if archive is not None:
@@ -180,7 +185,11 @@ class GepaEvolutionBackend:
             )
         generation = self._generation_counter
         self._generation_counter += 1
-        genome = _genome_from_candidate(candidate, generation=generation)
+        genome = _genome_from_candidate(
+            candidate,
+            base_slots=self._base_slots,
+            generation=generation,
+        )
         try:
             evaluated = self.evaluate_fn(genome, batch)
         except Exception as exc:  # noqa: BLE001 - per-example failures score zero
@@ -333,7 +342,7 @@ class GepaEvolutionBackend:
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, str]:
-        genome = _genome_from_candidate(candidate)
+        genome = _genome_from_candidate(candidate, base_slots=self._base_slots)
         cases = self._cases_from_dataset(reflective_dataset, components_to_update)
         generation = 0
         if metadata and "iteration_id" in metadata:
@@ -358,6 +367,7 @@ class GepaEvolutionBackend:
     ) -> OptimizationResult:
         self.evaluate_fn = evaluate
         self._config = config
+        self._base_slots = dict(initial_genome.slots)
         if not config.scenarios:
             raise ValueError("GEPA optimization requires at least one scenario")
         optimize = _gepa_optimize()
@@ -367,8 +377,12 @@ class GepaEvolutionBackend:
             len(train) * max(2, config.generations),
             len(train) * 2,
         )
+        active_slots = tuple(
+            slot for slot in (config.target_slots or GENOME_SLOT_NAMES) if slot in initial_genome.slots
+        ) or tuple(initial_genome.slots.keys())
+        seed_candidate = {slot: initial_genome.slots[slot] for slot in active_slots}
         optimize_kwargs: dict[str, Any] = {
-            "seed_candidate": dict(initial_genome.slots),
+            "seed_candidate": seed_candidate,
             "trainset": train,
             "valset": val,
             "adapter": self,
@@ -420,6 +434,7 @@ class GepaEvolutionBackend:
         for index, candidate in enumerate(candidates):
             genome = _genome_from_candidate(
                 dict(candidate) if isinstance(candidate, Mapping) else {},
+                base_slots=initial_genome.slots,
                 genome_id=f"gepa-cand-{index:03d}",
                 generation=index,
             )
