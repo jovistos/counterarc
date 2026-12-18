@@ -203,5 +203,66 @@ def test_proposer_discards_unsafe_llm_code_and_uses_archive_context(tmp_path: Pa
     assert "import os" not in code
     assert "Reflection 1" in code
     assert archive.list_pareto_elites()
+
+
+def test_proposer_prompt_includes_architecture_contracts_domain_brief_and_max_tokens(
+    tmp_path: Path,
+) -> None:
+    from contextlib import contextmanager
+
+    archive = TraceArchive(tmp_path / "archive")
+    captured: dict[str, object] = {}
+
+    class CapturingClient:
+        @contextmanager
+        def stage(self, _name: str):
+            yield self
+
+        def call_json_api(self, prompt: str, **kwargs):
+            captured["prompt"] = prompt
+            captured["kwargs"] = kwargs
+            return (
+                json.dumps(
+                    {
+                        "belief_features.py": (
+                            "def extract_belief_features(payload):\n"
+                            "    return {'public_weight': 1.5, 'strategic_weight': 1.2}\n"
+                        )
+                    }
+                ),
+                None,
+            )
+
+    proposer = MetaHarnessProposer(
+        CapturingClient(),
+        archive=archive,
+        domain_brief="Sample domain brief with context keys.",
+        max_tokens=6144,
+    )
+    updates = proposer.propose(
+        genome=GEN0_GENOME,
+        cases=(
+            ReflectiveCase(
+                case_id="other_slot_loss",
+                target_slot="strategic_playbook.md",
+                category="good_match_loss",
+                summary="Lost match due to approving tainted team.",
+                severity=0.88,
+                evidence=("roles: p0=Merlin, p1=Assassin",),
+            ),
+        ),
+        target_slots=("belief_features.py",),
+        generation=2,
+    )
+    assert "belief_features.py" in updates
+    prompt = str(captured["prompt"])
+    assert "HARNESS ARCHITECTURE:" in prompt
+    assert "ENVIRONMENT & OBJECTIVE BRIEF:" in prompt
+    assert "Sample domain brief with context keys." in prompt
+    assert "--- contract for belief_features.py ---" in prompt
+    assert "public_weight" in prompt and "strategic_weight" in prompt
+    assert "Lost match due to approving tainted team." in prompt
+    assert dict(captured["kwargs"])["max_tokens"] == 6144
+
     proposer.mark_rejected(GEN0_GENOME, updates, ("belief_features.py",))
     assert archive.rejected_signatures()
