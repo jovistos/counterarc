@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 import numpy as np
-from canonarc import POVSpec, World
+from canonarc import POVSpec, World, WorldPlugins
 from canonarc.engine.config import RetrievalQuery
 from canonarc.models import (
     CommitmentRecord,
@@ -159,6 +159,7 @@ class CounterArcAgent:
         genome: HarnessGenome = GEN0_GENOME,
         client: LLMClient | Any | None = None,
         probe_client: Any | None = None,
+        embedder: Any | None = None,
         world: World | None = None,
         timeline_id: str = "main",
         seat_ids: Sequence[str] = (),
@@ -215,7 +216,8 @@ class CounterArcAgent:
                     fact_predicates=tuple(fact_predicates),
                 )
             )
-            self.world = World(":memory:", policy=effective_policy)
+            plugins = WorldPlugins(embedder=embedder) if embedder is not None else None
+            self.world = World(":memory:", policy=effective_policy, plugins=plugins)
         else:
             self.world = world
         self.timeline = self.world.timeline(timeline_id)
