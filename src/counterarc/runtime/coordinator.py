@@ -74,21 +74,26 @@ class CommonKnowledgeCoordinator:
         return int(self.timeline.info().head_step)
 
     def public_history_token(self) -> str:
-        """Hash of the public episode-id stream visible through ``POVSpec.public``."""
+        """Hash of the canonical public episode-id stream visible through ``POVSpec.public``."""
         step = self._head_step() + 1
         context = self.timeline.retrieve_context(
             step,
             RetrievalQuery(
                 pov=POVSpec.public(),
-                top_k_episodes=128,
+                top_k_episodes=1024,
                 top_k_voice=0,
                 fallback_on_empty_mentions="all",
                 skip_semantic_scoring=True,
                 inclusive=True,
             ),
         )
+        # Exclude speaker-local StepRunner draft episodes (`ep_speech_*`) so every
+        # seat hashes the exact same environment-broadcast public event IDs.
         episode_ids = sorted(
-            str(getattr(episode, "episode_id", "")) for episode in context.episodes
+            episode_id
+            for episode in context.episodes
+            if (episode_id := str(getattr(episode, "episode_id", "")))
+            and not episode_id.startswith("ep_speech_")
         )
         return _stable_hash("|".join(episode_ids))
 
