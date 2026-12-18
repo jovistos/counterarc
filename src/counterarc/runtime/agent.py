@@ -544,7 +544,7 @@ class CounterArcAgent:
         prepared: PreparedTurn,
         candidates: Sequence[str],
         query: RetrievalQuery,
-    ) -> tuple[list[str], bool]:
+    ) -> tuple[list[str], bool, list[VerificationScorecard]]:
         """Verifies and sanitizes candidates before any branch can commit.
 
         canonarc's single-step sanitize mode verifies the repaired string but
@@ -554,6 +554,7 @@ class CounterArcAgent:
         """
         verifier = VerificationService(self.timeline, rules=list(self._verification_rules))
         accepted: list[str] = []
+        scorecards: list[VerificationScorecard] = []
         did_sanitize = False
         for raw in candidates:
             text = str(raw)
@@ -570,6 +571,7 @@ class CounterArcAgent:
             )
             if scorecard.passed:
                 accepted.append(text)
+                scorecards.append(scorecard)
                 continue
             sanitized = str(self.sanitizer(prepared.context, text, scorecard))
             did_sanitize = True
@@ -587,7 +589,8 @@ class CounterArcAgent:
                 )
             if scorecard.passed:
                 accepted.append(sanitized)
-        return accepted, did_sanitize
+                scorecards.append(scorecard)
+        return accepted, did_sanitize, scorecards
 
     def _extract_commitments(
         self, summary: str, *, step: int
@@ -759,7 +762,7 @@ class CounterArcAgent:
         )
         if not candidate_texts:
             candidate_texts = [_SAFE_FALLBACK_SPEECH]
-        candidate_texts, preflight_sanitized = self._preflight_sanitize(
+        candidate_texts, preflight_sanitized, preflight_scorecards = self._preflight_sanitize(
             prepared,
             candidate_texts,
             effective_query,
@@ -803,13 +806,13 @@ class CounterArcAgent:
                 candidate_texts[0],
                 query=effective_query,
                 draft_text=candidate_texts[0],
-                verify_draft=True,
+                verify_draft=False,
                 prepared_turn=prepared,
             )
             scorecard = (
                 result.trace.verification_traces[-1].scorecard
                 if result.trace.verification_traces
-                else None
+                else (preflight_scorecards[0] if preflight_scorecards else None)
             )
             committed_text = candidate_texts[0]
             if result.commit is not None and result.commit.episodes:
