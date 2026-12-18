@@ -358,3 +358,104 @@ def test_agent_public_speech_goes_through_steprunner_and_commits_cleanly() -> No
         assert any(episode.episode_id.startswith("ep_speech_") for episode in context.episodes)
     finally:
         agent.world.close()
+
+
+def test_two_teammate_agents_prevent_double_sabotage_even_after_speech_and_dominance() -> None:
+    from counterarc.core.types import ObservationEvent, StageSpec
+
+    seat_ids = ("seat_0", "seat_1", "seat_2")
+    agent_a = CounterArcAgent(
+        "seat_0",
+        seat_ids=seat_ids,
+        public_space=ConstraintSpace.from_label_counts(seat_ids, {"good": 1, "evil": 2}),
+        focal_space=ConstraintSpace.from_label_counts(
+            seat_ids, {"good": 1, "evil": 2}, pinned_labels={"seat_0": ["evil"], "seat_1": ["evil"]}
+        ),
+    )
+    agent_b = CounterArcAgent(
+        "seat_1",
+        seat_ids=seat_ids,
+        public_space=ConstraintSpace.from_label_counts(seat_ids, {"good": 1, "evil": 2}),
+        focal_space=ConstraintSpace.from_label_counts(
+            seat_ids, {"good": 1, "evil": 2}, pinned_labels={"seat_0": ["evil"], "seat_1": ["evil"]}
+        ),
+    )
+    try:
+        group_event = ObservationEvent(
+            event_id="init_evil_group",
+            step=0,
+            kind="role_reveal",
+            summary="seat_0 and seat_1 share group membership.",
+            scope="group",
+            group_members=("seat_0", "seat_1"),
+            payload={"faction": "evil"},
+        )
+        public_event = ObservationEvent(
+            event_id="public_round_1",
+            step=1,
+            kind="proposal",
+            actor_id="seat_0",
+            summary="seat_0 proposed team [seat_0, seat_1].",
+            scope="public",
+        )
+        for ag in (agent_a, agent_b):
+            ag.observe([group_event, public_event])
+        # Only seat_0 speaks locally via StepRunner, creating an `ep_speech_*` episode
+        # on seat_0's timeline that seat_1 never receives under that episode_id.
+        outcome = agent_a.generate_public_speech(
+            2, candidates=["The public record supports this team."]
+        )
+        speech_broadcast = ObservationEvent(
+            event_id="speech_step_2",
+            step=2,
+            kind="discussion",
+            actor_id="seat_0",
+            summary=outcome.text,
+            scope="public",
+        )
+        for ag in (agent_a, agent_b):
+            ag.observe([speech_broadcast])
+
+        assert agent_a.coordinator is not None and agent_b.coordinator is not None
+        assert (
+            agent_a.coordinator.public_history_token()
+            == agent_b.coordinator.public_history_token()
+        )
+
+        # Make "fail" strictly dominate "pass" individually so dominance_shield prunes "pass",
+        # verifying that simultaneous group coordination still assigns exactly 1 fail + 1 pass.
+        coord_meta = {
+            "coordination": {
+                "required_failures": 1,
+                "on_team": ["seat_0", "seat_1"],
+                "fail_action": "fail",
+                "pass_action": "pass",
+            }
+        }
+        quest_actions = [
+            ActionCandidate(
+                action_id="pass",
+                label="Pass",
+                outcome_branches=_branch(0.1),
+                metadata=coord_meta,
+            ),
+            ActionCandidate(
+                action_id="fail",
+                label="Fail",
+                outcome_branches=_branch(0.95),
+                metadata=coord_meta,
+            ),
+        ]
+        stage = StageSpec(
+            stage_id="quest_vote_1",
+            kind="simultaneous",
+            actor_ids=("seat_0", "seat_1"),
+            action_ids=("pass", "fail"),
+        )
+        choice_a = agent_a.select_action(stage, quest_actions, context={"step": 3})
+        choice_b = agent_b.select_action(stage, quest_actions, context={"step": 3})
+        assert sorted([choice_a, choice_b]) == ["fail", "pass"]
+    finally:
+        agent_a.world.close()
+        agent_b.world.close()
+

@@ -177,9 +177,10 @@ class CounterArcAgent:
     ) -> None:
         self.seat_id = str(seat_id)
         self.genome = genome
-        self._seat_ids = tuple(
-            dict.fromkeys([self.seat_id, *(str(seat) for seat in seat_ids)])
-        )
+        ordered_seats = [str(seat) for seat in seat_ids]
+        if self.seat_id not in ordered_seats:
+            ordered_seats.append(self.seat_id)
+        self._seat_ids = tuple(dict.fromkeys(ordered_seats))
         self.enable_reasoning = bool(enable_reasoning)
         self.belief_tracker: HeterogeneousBeliefTracker | None = None
         self.coordinator: CommonKnowledgeCoordinator | None = None
@@ -389,31 +390,55 @@ class CounterArcAgent:
             return False
         payload = dict(event.payload)
         believed = {"summary": event.summary, **payload}
+        updates: list[EpistemicUpdate] = []
         if event.scope == "public":
-            update = EpistemicUpdate(
-                scope="public",
-                target_type="episode",
-                target_key=event.event_id,
-                source="testimony",
-                believed_payload=believed,
+            updates.append(
+                EpistemicUpdate(
+                    scope="public",
+                    target_type="episode",
+                    target_key=event.event_id,
+                    source="testimony",
+                    believed_payload=believed,
+                )
             )
         elif event.scope == "group":
-            update = EpistemicUpdate(
-                scope="group",
-                group_members=list(event.group_members),
-                target_type="episode",
-                target_key=event.event_id,
-                source="testimony",
-                believed_payload=believed,
+            members = sorted(str(member) for member in event.group_members if str(member))
+            believed = {
+                "summary": event.summary,
+                "group_members": members,
+                **payload,
+            }
+            updates.append(
+                EpistemicUpdate(
+                    scope="group",
+                    group_members=members,
+                    target_type="episode",
+                    target_key=event.event_id,
+                    source="testimony",
+                    believed_payload=believed,
+                )
             )
+            if len(members) > 1:
+                updates.append(
+                    EpistemicUpdate(
+                        scope="group",
+                        group_members=members,
+                        target_type="entity",
+                        target_key="group:" + "|".join(members),
+                        source="testimony",
+                        believed_payload={"group_members": members},
+                    )
+                )
         else:
-            update = EpistemicUpdate(
-                scope="chain",
-                observer_chain=list(event.chain or (self.seat_id,)),
-                target_type="episode",
-                target_key=event.event_id,
-                source="perception",
-                believed_payload=believed,
+            updates.append(
+                EpistemicUpdate(
+                    scope="chain",
+                    observer_chain=list(event.chain or (self.seat_id,)),
+                    target_type="episode",
+                    target_key=event.event_id,
+                    source="perception",
+                    believed_payload=believed,
+                )
             )
         witnesses = (
             list(event.group_members)
@@ -438,7 +463,7 @@ class CounterArcAgent:
                         metadata=payload,
                     )
                 ],
-                epistemic_updates=[update],
+                epistemic_updates=updates,
             ),
         )
         self._ingested_events.add(event.event_id)
@@ -1168,6 +1193,13 @@ class CounterArcAgent:
             except Exception:  # noqa: BLE001 - prompt context is best-effort
                 context_text = None
         allowed_ids = [str(candidate.action_id) for candidate in allowed_actions]
+        non_catastrophic_ids = {
+            str(candidate.action_id)
+            for candidate in legal_actions
+            if not bool(candidate.metadata.get("catastrophic", False))
+        }
+        if coordination_action is not None and coordination_action in non_catastrophic_ids:
+            return coordination_action
         proposed = self._call_action_model(
             stage, allowed_actions, context_text=context_text
         )
