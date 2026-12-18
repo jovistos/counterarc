@@ -262,6 +262,7 @@ class GepaEvolutionBackend:
         components_to_update: Sequence[str],
     ) -> Mapping[str, Sequence[Mapping[str, Any]]]:
         grouped: dict[str, list[dict[str, Any]]] = {}
+        all_cases: list[dict[str, Any]] = []
         trajectories = getattr(eval_batch, "trajectories", None) or []
         for trajectory in trajectories:
             if not isinstance(trajectory, Mapping):
@@ -269,11 +270,19 @@ class GepaEvolutionBackend:
             for raw in trajectory.get("reflective_cases", ()) or ():
                 if not isinstance(raw, Mapping):
                     continue
-                slot = str(raw.get("target_slot", ""))
-                grouped.setdefault(slot, []).append(dict(raw))
+                item = dict(raw)
+                slot = str(item.get("target_slot", ""))
+                grouped.setdefault(slot, []).append(item)
+                all_cases.append(item)
+        all_cases.sort(key=lambda item: -float(item.get("severity", 0.0)))
         dataset: dict[str, list[dict[str, Any]]] = {}
         for component in components_to_update:
             cases = grouped.get(str(component), [])
+            if not cases and all_cases:
+                cases = [
+                    {**dict(item), "target_slot": str(component)}
+                    for item in all_cases[:4]
+                ]
             if not cases:
                 # Ensure the reflective proposer always sees the component and
                 # why no targeted trace was available.
