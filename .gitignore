@@ -14,6 +14,9 @@ runs/
 # Reference material kept at the repo root, intentionally untracked
 legacy_extracted/
 
+# Local secrets
+.env
+
 # OS/editor noise
 .DS_Store
 *.swp
