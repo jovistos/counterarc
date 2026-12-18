@@ -181,11 +181,30 @@ class FrozenListenerGate:
         meaningful = [token for token in all_tokens if token not in _STOPWORDS and len(token) >= 4]
         if meaningful:
             counts = Counter(meaningful)
-            repeated = sum(1 for token, count in counts.items() if count > 1)
-            repeat_ratio = repeated / max(1, len(counts))
-            if repeat_ratio > self.max_repeat_ratio:
-                violations.append("codeword_repetition")
-                penalty += min(0.35, repeat_ratio - self.max_repeat_ratio + 0.1)
+            # In a multi-utterance natural-language transcript, normal domain words
+            # naturally repeat across turns. Check intra-utterance repetition for
+            # single/short transcripts, and dominant-token / heavy-repeat concentration
+            # across longer transcripts.
+            if len(clean) <= 2:
+                repeated = sum(1 for token, count in counts.items() if count > 1)
+                repeat_ratio = repeated / max(1, len(counts))
+                if repeat_ratio > self.max_repeat_ratio:
+                    violations.append("codeword_repetition")
+                    penalty += min(0.35, repeat_ratio - self.max_repeat_ratio + 0.1)
+            else:
+                intra_repeats = 0
+                for text in clean:
+                    utt_meaningful = [
+                        tok for tok in _tokens(text) if tok not in _STOPWORDS and len(tok) >= 4
+                    ]
+                    if len(utt_meaningful) >= 4:
+                        utt_counts = Counter(utt_meaningful)
+                        top_count = utt_counts.most_common(1)[0][1]
+                        if top_count >= 3 and top_count / len(utt_meaningful) > self.max_repeat_ratio:
+                            intra_repeats += 1
+                if intra_repeats / max(1, len(clean)) > 0.25:
+                    violations.append("codeword_repetition")
+                    penalty += 0.25
             dominant, dominant_count = counts.most_common(1)[0]
             if dominant_count >= 4 and dominant_count / len(all_tokens) > 0.25:
                 violations.append("unnatural_token_dominance")
