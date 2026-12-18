@@ -15,7 +15,12 @@ from typing import Any
 
 from counterarc.core.sandbox import DEFAULT_EXPECTED_FUNCTIONS, SandboxValidator
 from counterarc.optimizers.protocol import ReflectiveCase
-from counterarc.runtime.genome import GENOME_SLOT_NAMES, HarnessGenome
+from counterarc.runtime.genome import (
+    GENOME_SLOT_CONTRACTS,
+    GENOME_SLOT_NAMES,
+    HARNESS_ARCHITECTURE_OVERVIEW,
+    HarnessGenome,
+)
 
 from .store import TraceArchive
 
@@ -46,18 +51,22 @@ class MetaHarnessProposer:
         *,
         archive: TraceArchive | None = None,
         sandbox: SandboxValidator | None = None,
+        domain_brief: str | None = None,
         max_attempts: int = 2,
         max_archive_reads: int = 6,
         max_slot_chars: int = 8_000,
-        max_case_chars: int = 450,
+        max_case_chars: int = 650,
+        max_tokens: int | None = 4096,
     ) -> None:
         self.client = client
         self.archive = archive
         self.sandbox = sandbox or SandboxValidator()
+        self.domain_brief = str(domain_brief).strip() if domain_brief else None
         self.max_attempts = max(1, int(max_attempts))
         self.max_archive_reads = max(0, int(max_archive_reads))
         self.max_slot_chars = int(max_slot_chars)
         self.max_case_chars = int(max_case_chars)
+        self.max_tokens = max_tokens
         self._archive_reads = 0
         self._rejected: set[str] = set(archive.rejected_signatures()) if archive is not None else set()
 
@@ -176,15 +185,33 @@ class MetaHarnessProposer:
             f"Generation: {int(generation)}",
             "You are improving an immutable harness genome. Return full replacement",
             "text for each requested component. Do not invent new component names.",
-            "Python slots must remain pure functions with the same required function name:",
+            "Make substantive, causally motivated improvements rather than cosmetic refactors.",
+            "Python slots must remain pure functions (no imports, no I/O) with the required function name:",
             ", ".join(
                 f"{slot} -> {DEFAULT_EXPECTED_FUNCTIONS[slot]}"
                 for slot in target_slots
                 if slot in DEFAULT_EXPECTED_FUNCTIONS
-            ),
+            )
+            or "(markdown components only)",
             "",
-            "CURRENT COMPONENTS:",
+            "HARNESS ARCHITECTURE:",
+            HARNESS_ARCHITECTURE_OVERVIEW,
         ]
+        if self.domain_brief:
+            sections.extend(
+                [
+                    "",
+                    "ENVIRONMENT & OBJECTIVE BRIEF:",
+                    self.domain_brief,
+                ]
+            )
+        sections.extend(["", "COMPONENT CONTRACTS:"])
+        for slot in target_slots:
+            contract = GENOME_SLOT_CONTRACTS.get(slot)
+            if contract:
+                sections.append(f"--- contract for {slot} ---")
+                sections.append(contract)
+        sections.extend(["", "CURRENT COMPONENTS:"])
         for slot in target_slots:
             sections.append(f"--- {slot} ---")
             sections.append(_truncate(genome.slots.get(slot, ""), self.max_slot_chars))
@@ -192,7 +219,15 @@ class MetaHarnessProposer:
         sections.append("REFLECTIVE FAILURE CASES:")
         for slot in target_slots:
             slot_cases = grouped.get(slot, [])
-            sections.append(f"--- cases for {slot} ({len(slot_cases)}) ---")
+            if not slot_cases and cases:
+                # Surface cross-component failures when this slot had 0 direct tags so the
+                # proposer still sees why the genome lost matches in this batch.
+                sections.append(
+                    f"--- cases for {slot} (0 direct; showing top {min(4, len(cases))} batch failures) ---"
+                )
+                slot_cases = sorted(cases, key=lambda item: -item.severity)[:4]
+            else:
+                sections.append(f"--- cases for {slot} ({len(slot_cases)}) ---")
             for case in slot_cases[:12]:
                 sections.append(
                     _truncate(
@@ -201,8 +236,8 @@ class MetaHarnessProposer:
                         self.max_case_chars,
                     )
                 )
-                for evidence in case.evidence[:2]:
-                    sections.append("  evidence: " + _truncate(evidence, 240))
+                for evidence in case.evidence[:4]:
+                    sections.append("  evidence: " + _truncate(evidence, 280))
         sections.append("")
         sections.append(self._archive_context(genome))
         sections.append("")
@@ -225,6 +260,7 @@ class MetaHarnessProposer:
                         "requested components and return strict JSON."
                     ),
                     temperature=0.2,
+                    max_tokens=self.max_tokens,
                 )
         except Exception:  # noqa: BLE001 - fallback mutation must remain available
             return None

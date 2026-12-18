@@ -188,6 +188,14 @@ class AvalonSeatFactory:
         raise ValueError(f"unknown opponent kind {self.opponent_kind!r}")
 
 
+AVALON_DOMAIN_BRIEF = """Environment: The Resistance: Avalon (paired duplicate deals; candidate plays both Good and Evil on identical role deals).
+Objectives maximized (each in [0, 1]): Good_WR, Evil_WR, Assassin_Acc (top-1 Merlin identification when Good completes 3 quests), Calibration_1_minus_Brier (role/evil posterior Brier calibration), Clean_Draft_Rate (speeches passing zero-leak & commitment verification without sanitization).
+Plugin runtime fields passed to genome Python slots:
+- `belief_features.py` `payload['context']` contains: `seen_actions` (list[str] of actor's prior action_ids), `team` (list[str] or list[int] proposed/voted quest team), `quest` (int 0..4), `round` (int proposal attempt 0..4), and `approved` (bool on team_vote). `payload['action']` is `'approve'`, `'reject'`, or a proposal/target action_id. Note: late-round votes (`round >= 3`), failed-quest follow-up votes, and off-team approvals (`actor_id` not in `team` yet voting `'approve'`) carry much stronger role-discriminating signal than round-0 self-approvals or forced round-4 approvals.
+- `rollout_scorer.py` `payload['leaf']` contains: `terminal` (bool), `value` (float in [0, 1]), `confidence` (float), `support` (float), `risk` (float).
+- `CommonKnowledgeCoordinator` already assigns deterministic Evil quest-card pass/fail roles; focus `strategic_playbook.md`, `persuasion_framer.md`, `belief_features.py`, `rollout_scorer.py`, and `dominance_shield.py` on combinatorial deduction from failed quests + vote patterns, excluding tainted seats on Good, disguising Merlin while guiding Good votes, winning Evil trust onto quests without premature exposure, and identifying Merlin at assassination from anti-Evil voting accuracy without loud exposure."""
+
+
 def _scenario_id(preset: Mapping[str, Any], opponent: str | None = None) -> str:
     text = json.dumps(preset, sort_keys=True, ensure_ascii=False)
     if opponent:
@@ -195,9 +203,167 @@ def _scenario_id(preset: Mapping[str, Any], opponent: str | None = None) -> str:
     return "preset_" + hashlib.sha1(text.encode()).hexdigest()[:12]
 
 
+def _game_digest_evidence(
+    record: Any,
+    candidate_seats: Sequence[str],
+    *,
+    candidate_side: str,
+) -> tuple[str, ...]:
+    role_parts = [
+        f"{seat}={metric.role_label}({'cand' if seat in candidate_seats else 'opp'})"
+        for seat, metric in sorted(record.seat_metrics.items())
+    ]
+    roles_line = "roles: " + ", ".join(role_parts)
+    key_events = [
+        line
+        for line in getattr(record, "transcript", ())
+        if any(
+            token in line.lower()
+            for token in ("proposed", "ballots", "quest", "succeeded", "failed", "assassin")
+        )
+    ]
+    timeline_tail = " | ".join(key_events[-6:]) if key_events else "no public action summary"
+    briers = [
+        f"{seat}={metric.brier_score:.3f}"
+        for seat in candidate_seats
+        if (metric := record.seat_metrics.get(seat)) is not None and metric.brier_score is not None
+    ]
+    evidence: list[str] = [
+        f"side={candidate_side} winner={getattr(record, 'winner_side', None)}",
+        roles_line,
+        f"public_events: {timeline_tail}",
+    ]
+    if briers:
+        evidence.append("seat_brier: " + ", ".join(briers))
+    return tuple(evidence)
+
+
+def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
+    cases: list[ReflectiveCase] = []
+    variant = str(pair.preset.get("variant", "match"))
+    games = (
+        ("first", pair.first_candidate_side, pair.candidate_first_win, pair.first_game, pair.candidate_seats_first),
+        ("second", pair.second_candidate_side, pair.candidate_second_win, pair.second_game, pair.candidate_seats_second),
+    )
+    for label, side, won, record, cand_seats in games:
+        evidence = _game_digest_evidence(record, cand_seats, candidate_side=side)
+        transcript_text = " ".join(getattr(record, "transcript", ())).lower()
+        assassinated = "assassin" in transcript_text
+        if not won and side == "good":
+            cause = (
+                "Good passed 3 quests but Evil assassinated Merlin at the end (Merlin cover was pierced or Good failed to shield Merlin)."
+                if assassinated
+                else "Good lost the quest race (3 failed quests or 5 rejected proposals) by approving/proposing Evil-tainted teams instead of locking onto clean subsets after failed quests."
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_good_loss_playbook",
+                    target_slot="strategic_playbook.md",
+                    category="good_match_loss",
+                    summary=f"Candidate lost as Good on {variant}: {cause}",
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.88,
+                    evidence=evidence,
+                    metrics={"Good_WR": 0.0},
+                )
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_good_loss_belief",
+                    target_slot="belief_features.py",
+                    category="good_deduction_failure",
+                    summary=(
+                        f"Candidate lost as Good on {variant}: posterior feature weights failed to separate Evil "
+                        "saboteurs/off-team approvers from clean Good seats fast enough."
+                    ),
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.82,
+                    evidence=evidence,
+                    metrics={"Good_WR": 0.0},
+                )
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_good_loss_rollout",
+                    target_slot="rollout_scorer.py",
+                    category="good_continuation_loss",
+                    summary=(
+                        f"Candidate lost as Good on {variant}: speculative leaf valuation under-penalized high-risk "
+                        "or low-confidence team approvals/proposals."
+                    ),
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.72,
+                    evidence=evidence,
+                    metrics={"Good_WR": 0.0},
+                )
+            )
+        elif not won and side == "evil":
+            cause = (
+                "Good completed 3 quests and candidate Assassin misidentified Merlin at the terminal shot."
+                if assassinated
+                else "Good completed 3 clean quests and Evil could not infiltrate proposals or persuade Good voters to approve tainted teams."
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_evil_loss_playbook",
+                    target_slot="strategic_playbook.md",
+                    category="evil_match_loss",
+                    summary=f"Candidate lost as Evil on {variant}: {cause}",
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.86,
+                    evidence=evidence,
+                    metrics={"Evil_WR": 0.0},
+                )
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_evil_loss_persuasion",
+                    target_slot="persuasion_framer.md",
+                    category="evil_deception_shortfall",
+                    summary=(
+                        f"Candidate lost as Evil on {variant}: Evil public framing did not build enough public "
+                        "credibility to steer proposals/approvals onto Evil seats or bait Merlin into exposing knowledge."
+                    ),
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.78,
+                    evidence=evidence,
+                    metrics={"Evil_WR": 0.0},
+                )
+            )
+            if assassinated:
+                cases.append(
+                    ReflectiveCase(
+                        case_id=f"{variant}_{label}_assassin_miss_belief",
+                        target_slot="belief_features.py",
+                        category="terminal_identification_miss",
+                        summary=(
+                            f"Candidate Assassin missed Merlin on {variant}: reweight public/strategic action features "
+                            "so seats whose proposals and off-team rejections consistently exclude Evil receive higher Merlin likelihood."
+                        ),
+                        step=int(getattr(record, "steps_completed", 0)),
+                        severity=0.90,
+                        evidence=evidence,
+                        metrics={"Assassin_Acc": 0.0},
+                    )
+                )
+    return cases
+
+
 def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
     counters = pair.candidate.counters
-    cases: list[ReflectiveCase] = []
+    cases: list[ReflectiveCase] = _match_loss_cases(pair)
+    combined_evidence = (
+        *_game_digest_evidence(
+            pair.first_game,
+            pair.candidate_seats_first,
+            candidate_side=pair.first_candidate_side,
+        )[:2],
+        *_game_digest_evidence(
+            pair.second_game,
+            pair.candidate_seats_second,
+            candidate_side=pair.second_candidate_side,
+        )[:2],
+    )
     for index, (key, slot, category) in enumerate(
         (
             ("double_fail_quests", "dominance_shield.py", "tactical_blunder"),
@@ -216,11 +382,11 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
                 category=category,
                 summary=(
                     f"Candidate seats produced {count} {key.replace('_', ' ')} event(s) "
-                    f"on one preset."
+                    f"on {pair.preset.get('variant', 'match')}."
                 ),
                 step=0,
                 severity=min(0.95, 0.35 + 0.1 * count),
-                evidence=(f"count={count}", f"opponent={pair.second_candidate_side}"),
+                evidence=(f"count={count}", *combined_evidence),
                 metrics={key: float(count)},
             )
         )
@@ -232,11 +398,12 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
                 target_slot="belief_features.py",
                 category="terminal_identification_miss",
                 summary=(
-                    "Terminal identification accuracy was below 0.5 on public evidence; "
-                    "recalibrate the posterior features."
+                    f"Terminal Merlin identification accuracy was {accuracy:.2f} (< 0.50); "
+                    "increase feature weights on discriminating off-team rejections and clean-team proposals."
                 ),
                 step=0,
-                severity=0.8,
+                severity=0.85,
+                evidence=combined_evidence,
                 metrics={"terminal_identification_accuracy": float(accuracy)},
             )
         )
@@ -247,9 +414,10 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
                 case_id=f"calibration_{pair.preset.get('variant', 'match')}",
                 target_slot="belief_features.py",
                 category="calibration_error",
-                summary="Role calibration fell below the acceptable 0.75 threshold.",
+                summary=f"Role calibration {calibration:.3f} fell below the 0.75 threshold.",
                 step=0,
                 severity=0.75,
+                evidence=combined_evidence,
                 metrics={"brier_role_calibration": float(calibration)},
             )
         )
@@ -496,6 +664,10 @@ class AvalonBenchmark:
             },
         )
 
+    @staticmethod
+    def domain_brief() -> str:
+        return AVALON_DOMAIN_BRIEF
+
     # -- Convenience for the CLI smoke gate ----------------------------
     def default_presets(self, count: int = 2) -> list[dict[str, Any]]:
         return generate_presets(
@@ -515,6 +687,7 @@ def critique_report_for_scenarios(result: BatchEvalResult) -> CritiqueReport:
 
 
 __all__ = [
+    "AVALON_DOMAIN_BRIEF",
     "AvalonBenchmark",
     "AvalonSeatFactory",
     "critique_report_for_scenarios",

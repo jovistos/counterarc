@@ -29,9 +29,64 @@ from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGen
 _JSON = json.dumps
 
 
-# -- Input loaders ------------------------------------------------------
-def _build_client(provider: str, model: str | None) -> LLMClient:
-    return LLMClient(provider=provider, model=model)
+def _usage_dict(usage: Any | None) -> dict[str, Any] | None:
+    if usage is None:
+        return None
+    return {
+        "prompt_tokens": int(getattr(usage, "prompt_tokens", 0)),
+        "completion_tokens": int(getattr(usage, "completion_tokens", 0)),
+        "total_tokens": int(getattr(usage, "total_tokens", 0)),
+        "api_calls": int(getattr(usage, "api_calls", 0)),
+        "latency_ms": float(getattr(usage, "latency_ms", 0.0)),
+    }
+def _build_client(
+    provider: str,
+    model: str | None,
+    max_tokens: int | None = None,
+    *,
+    base_url: str | None = None,
+    timeout: float = 120.0,
+) -> LLMClient:
+    return LLMClient(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        max_tokens=max_tokens,
+        timeout=timeout,
+    )
+
+
+def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -> LLMClient:
+    prop_provider = getattr(args, "proposer_provider", None)
+    prop_model = getattr(args, "proposer_model", None)
+    prop_max_tokens = getattr(args, "proposer_max_tokens", None)
+    prop_base_url = getattr(args, "proposer_base_url", None)
+    if not any(item is not None for item in (prop_provider, prop_model, prop_max_tokens, prop_base_url)):
+        return player_client
+    effective_provider = prop_provider or args.provider
+    effective_model = prop_model if prop_provider else (prop_model or args.model)
+    effective_max_tokens = 4096 if prop_max_tokens is None else int(prop_max_tokens)
+    return _build_client(
+        effective_provider,
+        effective_model,
+        effective_max_tokens,
+        base_url=prop_base_url,
+        timeout=240.0,
+    )
+
+
+def _parse_target_slots(raw: str | None) -> tuple[str, ...]:
+    if not raw or not str(raw).strip():
+        return GENOME_SLOT_NAMES
+    items = tuple(part.strip() for part in str(raw).split(",") if part.strip())
+    if not items:
+        return GENOME_SLOT_NAMES
+    unknown = [slot for slot in items if slot not in GENOME_SLOT_NAMES]
+    if unknown:
+        raise ValueError(
+            f"unknown target slot(s) {unknown}; expected subset of {list(GENOME_SLOT_NAMES)}"
+        )
+    return tuple(dict.fromkeys(items))
 
 
 def _build_embedder(provider: str, embedder_model: str | None) -> Any | None:
@@ -142,7 +197,7 @@ def _write_result(run_dir: Path, payload: Mapping[str, Any]) -> Path:
 def _cmd_crossplay(args: argparse.Namespace) -> int:
     genome = load_genome(args.genome)
     presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
-    client = _build_client(args.provider, args.model)
+    client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
     embedder = _build_embedder(args.provider, getattr(args, "embedder_model", None))
     benchmark = AvalonBenchmark(
         mode="crossplay",
@@ -199,11 +254,19 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         val_presets = load_presets(
             args.val_presets, max_presets=args.max_presets, seed=args.seed
         )
-    client = _build_client(args.provider, args.model)
+    client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
+    proposer_client = _build_proposer_client(args, client)
+    proposer_max_tokens = getattr(args, "proposer_max_tokens", None)
+    target_slots = _parse_target_slots(getattr(args, "target_slots", None))
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
     benchmark = _benchmark_for_mode(args, client, archive=archive)
-    proposer = MetaHarnessProposer(client, archive=archive)
+    proposer = MetaHarnessProposer(
+        proposer_client,
+        archive=archive,
+        domain_brief=benchmark.domain_brief(),
+        max_tokens=4096 if proposer_max_tokens is None else int(proposer_max_tokens),
+    )
     backend: Any
     if args.backend == "gepa":
         from counterarc.optimizers.gepa_backend import GepaEvolutionBackend
@@ -215,7 +278,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         generations=args.generations,
         scenarios=tuple(presets),
         val_scenarios=tuple(val_presets),
-        target_slots=GENOME_SLOT_NAMES,
+        target_slots=target_slots,
         seed=args.seed,
         archive_root=str(archive.root),
         run_id=args.run_id,
@@ -248,6 +311,12 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "run_dir": str(run_dir),
         "champion_path": str(champion_path),
         "objectives": dict(result.best.objective_scores),
+        "proposer": {
+            "provider": proposer_client.provider,
+            "model": proposer_client.model,
+            "target_slots": list(target_slots),
+            "usage": _usage_dict(proposer_client.usage_by_stage.get("proposal")),
+        },
     }
     _write_result(run_dir, payload)
     print(_JSON(payload, indent=2, sort_keys=True))
@@ -259,7 +328,9 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
 
     target = load_genome(args.target)
     presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
-    client = _build_client(args.provider, args.model)
+    client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
+    proposer_client = _build_proposer_client(args, client)
+    proposer_max_tokens = getattr(args, "proposer_max_tokens", None)
     benchmark = AvalonBenchmark(
         mode="crossplay",
         opponent="counterarc",
@@ -270,7 +341,12 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
     )
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
-    proposer = MetaHarnessProposer(client, archive=archive)
+    proposer = MetaHarnessProposer(
+        proposer_client,
+        archive=archive,
+        domain_brief=benchmark.domain_brief(),
+        max_tokens=4096 if proposer_max_tokens is None else int(proposer_max_tokens),
+    )
 
     def evaluator(genome: HarnessGenome) -> dict[str, float]:
         result = benchmark.run_duplicate(
@@ -337,9 +413,34 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--provider", default="stub")
     parser.add_argument("--model", default=None)
     parser.add_argument("--embedder-model", default=None)
+    parser.add_argument("--max-tokens", type=int, default=None)
     parser.add_argument("--best-of-n", type=int, default=1)
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--run-id", default=None)
+
+
+def _proposer_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--proposer-provider",
+        default=None,
+        help="LLM provider for MetaHarnessProposer (deepseek, gemini, openai, lmstudio, stub); defaults to --provider",
+    )
+    parser.add_argument(
+        "--proposer-model",
+        default=None,
+        help="Model name for MetaHarnessProposer (e.g. deepseek-reasoner, deepseek-chat, gemini-2.5-pro)",
+    )
+    parser.add_argument(
+        "--proposer-max-tokens",
+        type=int,
+        default=None,
+        help="Max completion tokens for proposer rewrites (defaults to 4096)",
+    )
+    parser.add_argument(
+        "--proposer-base-url",
+        default=None,
+        help="Optional custom OpenAI-compatible base URL for MetaHarnessProposer",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -357,6 +458,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     evolve = subparsers.add_parser("evolve", help="run reflective harness evolution")
     _common(evolve)
+    _proposer_args(evolve)
     evolve.add_argument("--backend", default="local", choices=("local", "gepa"))
     evolve.add_argument("--mode", default="crossplay", choices=("psro", "crossplay"))
     evolve.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0"))
@@ -366,10 +468,16 @@ def build_parser() -> argparse.ArgumentParser:
     evolve.add_argument("--genome", default="gen0")
     evolve.add_argument("--generations", type=int, default=1)
     evolve.add_argument("--max-metric-calls", type=int, default=None)
+    evolve.add_argument(
+        "--target-slots",
+        default=None,
+        help="Optional comma-separated subset of genome slots to evolve",
+    )
     evolve.set_defaults(func=_cmd_evolve)
 
     exploit = subparsers.add_parser("exploit", help="bounded best-response exploitability")
     _common(exploit)
+    _proposer_args(exploit)
     exploit.add_argument("--target", required=True)
     exploit.add_argument("--presets", default="train")
     exploit.add_argument("--max-presets", type=int, default=None)

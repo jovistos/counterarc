@@ -113,3 +113,54 @@ def test_cli_exploit_reports_approx_nash_conv(tmp_path: Path, capsys) -> None:
     assert report["steps"] == 1
     assert report["approx_nash_conv"] >= 0.0
     assert report["best_candidate"]["slots"]
+
+
+def test_cli_evolve_supports_separate_proposer_flags_and_target_slots(
+    tmp_path: Path, capsys
+) -> None:
+    assert (
+        main(
+            [
+                "evolve",
+                "--env",
+                "avalon",
+                "--backend",
+                "local",
+                "--mode",
+                "crossplay",
+                "--opponent",
+                "naive",
+                "--presets",
+                "5p_standard",
+                "--max-presets",
+                "1",
+                "--genome",
+                "gen0",
+                "--generations",
+                "1",
+                "--max-tokens",
+                "384",
+                "--proposer-provider",
+                "stub",
+                "--proposer-model",
+                "stub-meta-reasoner",
+                "--proposer-max-tokens",
+                "4096",
+                "--target-slots",
+                "strategic_playbook.md,belief_features.py",
+                "--run-id",
+                "evo_separate_proposer",
+                "--runs-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    evolve = _json_output(capsys)
+    assert evolve["proposer"]["provider"] == "stub"
+    assert evolve["proposer"]["model"] == "stub-meta-reasoner"
+    assert evolve["proposer"]["target_slots"] == [
+        "strategic_playbook.md",
+        "belief_features.py",
+    ]
+
