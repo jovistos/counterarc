@@ -111,6 +111,58 @@ GEN0_SLOTS: Mapping[str, str] = MappingProxyType(
     }
 )
 
+HARNESS_ARCHITECTURE_OVERVIEW = """CounterArcAgent executes a 5-slot epistemic decision loop on top of canonarc:
+1. belief_features.py weights Bayesian role-hypothesis updates in HeterogeneousBeliefTracker whenever an actor takes a public action.
+2. rollout_scorer.py scores non-terminal outcome branches during two-step speculative lookahead in SpeculativeSignalingPlanner.
+3. dominance_shield.py prunes strictly or catastrophically dominated legal actions before the LLM selects an action.
+4. strategic_playbook.md is injected into BOTH action-selection and public-speech prompts alongside private timeline facts, calibrated role posteriors, common-knowledge group coordination roles, and speculative action scores.
+5. persuasion_framer.md guides public speech drafting before canonarc verification rules (POV leak, observer inference probe, ledger fact consistency, commitment continuity) gate or sanitize the utterance."""
+
+GENOME_SLOT_CONTRACTS: Mapping[str, str] = MappingProxyType(
+    {
+        "belief_features.py": (
+            "Pure function `extract_belief_features(payload: dict) -> dict` (sandboxed: no imports, no I/O).\n"
+            "Input `payload`: {'action': str, 'actor_id': str, 'focal_id': str, 'legal_actions': list[str], "
+            "'context': dict (includes 'seen_actions': list[str] plus public stage/action metadata)}.\n"
+            "Consumed return keys: 'public_weight' (float >= 0.0) and 'strategic_weight' (float >= 0.0), which "
+            "scale the 3-component Bayesian likelihood mixture `(uniform, public * public_weight, "
+            "strategic * strategic_weight)` when updating public and private role posteriors. Increase weights on "
+            "discriminating/costly actions and down-weight uninformative consensus actions."
+        ),
+        "dominance_shield.py": (
+            "Pure function `filter_dominated_actions(payload: dict) -> list[str]` (sandboxed: no imports, no I/O).\n"
+            "Input `payload`: {'actions': list[dict], 'objectives': list[str], 'focal_id': str}, where each action "
+            "dict has {'action_id': str, 'total_value': float, 'unconditional_signal': float, "
+            "'continuation_value': float, 'terminal_risk': float (-1.0 if terminal else 0.0), "
+            "'terminal_transition': bool, 'catastrophic': bool}.\n"
+            "Return value: list[str] of kept `action_id`s presented to the action selector (if empty, runtime "
+            "falls back to all non-catastrophic actions)."
+        ),
+        "rollout_scorer.py": (
+            "Pure function `score_leaf_state(payload: dict) -> float` (sandboxed: no imports, no I/O).\n"
+            "Input `payload`: {'leaf': dict ('terminal': bool, 'value': float, 'confidence': float, "
+            "'support': float, 'risk': float, plus plugin leaf fields), 'branch': dict, 'action': str, "
+            "'focal_id': str}.\n"
+            "Return value: float continuation utility multiplied by branch probability in SpeculativeSignalingPlanner "
+            "(terminal transitions must return 0.0)."
+        ),
+        "strategic_playbook.md": (
+            "Markdown tactical & epistemic decision policy injected under `PLAYBOOK:` into BOTH `select_action` "
+            "and `generate_speech` prompts. The player LLM sees its private observations, Bayesian role posteriors, "
+            "common-knowledge group role, and speculative action scores; write concrete, high-leverage decision "
+            "rules telling the player how to translate posteriors and public evidence into proposals, votes, "
+            "deception/cover, and terminal target identification."
+        ),
+        "persuasion_framer.md": (
+            "Markdown rhetoric & epistemic-safety policy injected under `PERSUASION FRAMING:` into speech "
+            "generation (alongside CrediblePersuasionFramer's public-evidence brief) and action selection. "
+            "Every draft is audited by DeterministicPOVLeakRule, ObserverInferenceProbeRule, "
+            "LedgerFactConsistencyRule, and CommitmentContinuityRule; drafts that leak private knowledge or "
+            "contradict commitments are sanitized (penalizing Clean_Draft_Rate) or lose public credibility."
+        ),
+    }
+)
+
 
 @dataclass(frozen=True)
 class HarnessGenome:
@@ -208,7 +260,9 @@ __all__ = [
     "DOMINANCE_SHIELD_PY",
     "GEN0_GENOME",
     "GEN0_SLOTS",
+    "GENOME_SLOT_CONTRACTS",
     "GENOME_SLOT_NAMES",
+    "HARNESS_ARCHITECTURE_OVERVIEW",
     "HarnessGenome",
     "PERSUASION_FRAMER_MD",
     "ROLLOUT_SCORER_PY",
