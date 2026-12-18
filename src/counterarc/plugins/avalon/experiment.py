@@ -39,6 +39,7 @@ from counterarc.runtime.genome import GEN0_GENOME, HarnessGenome
 from .opponents import FlatTranscriptAgentParticipant, NaiveAgentParticipant
 from .plugin import AvalonEnvPlugin
 from .presets import generate_presets
+from .sanitizer import AvalonDraftSanitizer
 
 
 @dataclass
@@ -111,6 +112,8 @@ class AvalonSeatFactory:
         _ = side
         seat_index = int(str(seat).split("_")[-1])
         client = self.client or LLMClient(provider="stub")
+        probe_client = None if getattr(client, "is_stub", True) else client
+        sanitizer = AvalonDraftSanitizer(num_players=plugin.env.num_players)
         public_space = getattr(plugin, "public_space", None)
         focal_space = None
         focal_getter = getattr(plugin, "focal_space", None)
@@ -126,6 +129,8 @@ class AvalonSeatFactory:
                 seat_ids=plugin.participants(),
                 fact_predicates=plugin.fact_predicates,
                 client=client,
+                probe_client=probe_client,
+                sanitizer=sanitizer,
                 best_of_n=self.best_of_n,
                 public_space=public_space,
                 focal_space=focal_space,
@@ -137,6 +142,8 @@ class AvalonSeatFactory:
                 seat_ids=plugin.participants(),
                 fact_predicates=plugin.fact_predicates,
                 client=client,
+                probe_client=probe_client,
+                sanitizer=sanitizer,
                 best_of_n=self.best_of_n,
                 public_space=public_space,
                 focal_space=focal_space,
@@ -164,6 +171,8 @@ class AvalonSeatFactory:
                 seat_ids=plugin.participants(),
                 fact_predicates=plugin.fact_predicates,
                 client=client,
+                probe_client=probe_client,
+                sanitizer=sanitizer,
                 best_of_n=self.best_of_n,
                 public_space=public_space,
                 focal_space=focal_space,
