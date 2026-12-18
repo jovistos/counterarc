@@ -17,6 +17,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from typing import Any, Literal
 
+from canonarc.embedders import OllamaEmbedder, OpenAICompatibleEmbedder
 from canonarc.extractors import OpenAICompatibleExtractor, TokenUsage
 
 Provider = Literal["deepseek", "gemini", "lmstudio", "openai", "stub"]
@@ -177,4 +178,48 @@ def build_llm_client(provider: str = "stub", **kwargs: Any) -> LLMClient:
     return LLMClient(provider, **kwargs)
 
 
-__all__ = ["LLMClient", "Provider", "StubResponder", "build_llm_client"]
+def build_embedder(
+    spec: str | None,
+    *,
+    default_provider: str = "lmstudio",
+    base_url: str | None = None,
+) -> Any | None:
+    """Builds a canonarc neural embedder from a spec like ``text-embedding-nomic-embed-text-v1.5``."""
+    if not spec or not str(spec).strip():
+        return None
+    raw = str(spec).strip()
+    lowered = raw.lower()
+    if lowered in {"none", "offline", "offline-ngram", "ngram", "default", "stub"}:
+        return None
+    provider = default_provider.strip().lower()
+    model = raw
+    for prefix, mapped in (
+        ("lmstudio:", "lmstudio"),
+        ("lm-studio:", "lmstudio"),
+        ("local:", "lmstudio"),
+        ("openai:", "openai"),
+        ("ollama:", "ollama"),
+    ):
+        if lowered.startswith(prefix):
+            provider = mapped
+            model = raw[len(prefix) :].strip()
+            break
+    if provider == "ollama":
+        return OllamaEmbedder(
+            model=model,
+            base_url=base_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"),
+        )
+    if provider == "openai":
+        return OpenAICompatibleEmbedder(
+            model=model,
+            api_key=os.environ.get("OPENAI_API_KEY"),
+            base_url=base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        )
+    return OpenAICompatibleEmbedder(
+        model=model,
+        api_key=os.environ.get("LMSTUDIO_API_KEY", "lm-studio"),
+        base_url=base_url or os.environ.get("LMSTUDIO_BASE_URL", "http://localhost:1234/v1"),
+    )
+
+
+__all__ = ["LLMClient", "Provider", "StubResponder", "build_embedder", "build_llm_client"]
