@@ -99,6 +99,7 @@ class AvalonSeatFactory:
     opponent_kind: str = "naive"
     opponent_genome: HarnessGenome | None = None
     client: Any | None = None
+    embedder: Any | None = None
     seed: int = 0
     best_of_n: int = 1
 
@@ -130,6 +131,7 @@ class AvalonSeatFactory:
                 fact_predicates=plugin.fact_predicates,
                 client=client,
                 probe_client=probe_client,
+                embedder=self.embedder,
                 sanitizer=sanitizer,
                 best_of_n=self.best_of_n,
                 public_space=public_space,
@@ -143,6 +145,7 @@ class AvalonSeatFactory:
                 fact_predicates=plugin.fact_predicates,
                 client=client,
                 probe_client=probe_client,
+                embedder=self.embedder,
                 sanitizer=sanitizer,
                 best_of_n=self.best_of_n,
                 public_space=public_space,
@@ -172,6 +175,7 @@ class AvalonSeatFactory:
                 fact_predicates=plugin.fact_predicates,
                 client=client,
                 probe_client=probe_client,
+                embedder=self.embedder,
                 sanitizer=sanitizer,
                 best_of_n=self.best_of_n,
                 public_space=public_space,
@@ -326,6 +330,7 @@ class AvalonBenchmark:
         mode: str = "crossplay",
         opponent: str = "naive",
         client: Any | None = None,
+        embedder: Any | None = None,
         seed: int = 0,
         best_of_n: int = 1,
         league: PSROLeague | None = None,
@@ -336,6 +341,7 @@ class AvalonBenchmark:
         self.mode = str(mode)
         self.opponent = str(opponent)
         self.client = client or LLMClient(provider="stub")
+        self.embedder = embedder
         self.seed = int(seed)
         self.best_of_n = int(best_of_n)
         self.league = league
@@ -363,6 +369,7 @@ class AvalonBenchmark:
                 opponent_kind=kind,
                 opponent_genome=opponent_genome,
                 client=self.client,
+                embedder=self.embedder,
                 seed=self.seed,
                 best_of_n=self.best_of_n,
             )
