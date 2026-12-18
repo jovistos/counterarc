@@ -12,7 +12,7 @@ from typing import Any
 
 from counterarc.archive.proposer import MetaHarnessProposer
 from counterarc.archive.store import TraceArchive
-from counterarc.core.llm_client import LLMClient
+from counterarc.core.llm_client import LLMClient, build_embedder
 from counterarc.optimizers.local_pareto import LocalParetoBackend
 from counterarc.optimizers.protocol import OptimizationConfig, OptimizationResult
 from counterarc.plugins.avalon.experiment import AvalonBenchmark
@@ -32,6 +32,13 @@ _JSON = json.dumps
 # -- Input loaders ------------------------------------------------------
 def _build_client(provider: str, model: str | None) -> LLMClient:
     return LLMClient(provider=provider, model=model)
+
+
+def _build_embedder(provider: str, embedder_model: str | None) -> Any | None:
+    return build_embedder(
+        embedder_model,
+        default_provider="lmstudio" if provider.strip().lower() in {"lmstudio", "lm-studio"} else "openai",
+    )
 
 
 def load_genome(source: str | Path) -> HarnessGenome:
@@ -136,10 +143,12 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
     genome = load_genome(args.genome)
     presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
     client = _build_client(args.provider, args.model)
+    embedder = _build_embedder(args.provider, getattr(args, "embedder_model", None))
     benchmark = AvalonBenchmark(
         mode="crossplay",
         opponent=args.opponent,
         client=client,
+        embedder=embedder,
         seed=args.seed,
         best_of_n=args.best_of_n,
     )
@@ -175,6 +184,7 @@ def _benchmark_for_mode(
         mode=args.mode,
         opponent=args.opponent,
         client=client,
+        embedder=_build_embedder(args.provider, getattr(args, "embedder_model", None)),
         seed=args.seed,
         best_of_n=args.best_of_n,
         archive=archive,
@@ -254,6 +264,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
         mode="crossplay",
         opponent="counterarc",
         client=client,
+        embedder=_build_embedder(args.provider, getattr(args, "embedder_model", None)),
         seed=args.seed,
         best_of_n=args.best_of_n,
     )
@@ -325,6 +336,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--provider", default="stub")
     parser.add_argument("--model", default=None)
+    parser.add_argument("--embedder-model", default=None)
     parser.add_argument("--best-of-n", type=int, default=1)
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--run-id", default=None)
