@@ -175,6 +175,14 @@ class AvalonSeatFactory:
         raise ValueError(f"unknown opponent kind {self.opponent_kind!r}")
 
 
+AVALON_DOMAIN_BRIEF = """Environment: The Resistance: Avalon (paired duplicate deals; candidate plays both Good and Evil on identical role deals).
+Objectives maximized (each in [0, 1]): Good_WR, Evil_WR, Assassin_Acc (top-1 Merlin identification when Good completes 3 quests), Calibration_1_minus_Brier (role/evil posterior Brier calibration), Clean_Draft_Rate (speeches passing zero-leak & commitment verification without sanitization).
+Plugin runtime fields passed to genome Python slots:
+- `belief_features.py` `payload['context']` contains: `seen_actions` (list[str] of actor's prior action_ids), `team` (list[str] or list[int] proposed/voted quest team), `quest` (int 0..4), `round` (int proposal attempt 0..4), and `approved` (bool on team_vote). `payload['action']` is `'approve'`, `'reject'`, or a proposal/target action_id. Note: late-round votes (`round >= 3`), failed-quest follow-up votes, and off-team approvals (`actor_id` not in `team` yet voting `'approve'`) carry much stronger role-discriminating signal than round-0 self-approvals or forced round-4 approvals.
+- `rollout_scorer.py` `payload['leaf']` contains: `terminal` (bool), `value` (float in [0, 1]), `confidence` (float), `support` (float), `risk` (float).
+- `CommonKnowledgeCoordinator` already assigns deterministic Evil quest-card pass/fail roles; focus `strategic_playbook.md`, `persuasion_framer.md`, `belief_features.py`, `rollout_scorer.py`, and `dominance_shield.py` on combinatorial deduction from failed quests + vote patterns, excluding tainted seats on Good, disguising Merlin while guiding Good votes, winning Evil trust onto quests without premature exposure, and identifying Merlin at assassination from anti-Evil voting accuracy without loud exposure."""
+
+
 def _scenario_id(preset: Mapping[str, Any], opponent: str | None = None) -> str:
     text = json.dumps(preset, sort_keys=True, ensure_ascii=False)
     if opponent:
@@ -480,6 +488,10 @@ class AvalonBenchmark:
             },
         )
 
+    @staticmethod
+    def domain_brief() -> str:
+        return AVALON_DOMAIN_BRIEF
+
     # -- Convenience for the CLI smoke gate ----------------------------
     def default_presets(self, count: int = 2) -> list[dict[str, Any]]:
         return generate_presets(
@@ -499,6 +511,7 @@ def critique_report_for_scenarios(result: BatchEvalResult) -> CritiqueReport:
 
 
 __all__ = [
+    "AVALON_DOMAIN_BRIEF",
     "AvalonBenchmark",
     "AvalonSeatFactory",
     "critique_report_for_scenarios",
