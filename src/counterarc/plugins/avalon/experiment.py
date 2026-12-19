@@ -203,6 +203,18 @@ def _scenario_id(preset: Mapping[str, Any], opponent: str | None = None) -> str:
     return "preset_" + hashlib.sha1(text.encode()).hexdigest()[:12]
 
 
+def _was_assassination_reached(record: Any) -> bool:
+    for metric in getattr(record, "seat_metrics", {}).values():
+        counters = getattr(metric, "counters", None) or {}
+        if int(counters.get("terminal_identifications", 0)) > 0:
+            return True
+    public_text = " ".join(getattr(record, "public_events", ()) or ()).lower()
+    if "terminal identification" in public_text or "assassin" in public_text:
+        return True
+    transcript_text = " ".join(getattr(record, "transcript", ()) or ()).lower()
+    return "terminal identification" in transcript_text or "assassin" in transcript_text
+
+
 def _game_digest_evidence(
     record: Any,
     candidate_seats: Sequence[str],
@@ -214,15 +226,35 @@ def _game_digest_evidence(
         for seat, metric in sorted(record.seat_metrics.items())
     ]
     roles_line = "roles: " + ", ".join(role_parts)
-    key_events = [
-        line
-        for line in getattr(record, "transcript", ())
-        if any(
-            token in line.lower()
-            for token in ("proposed", "ballots", "quest", "succeeded", "failed", "assassin")
-        )
+    public_events = [
+        str(line).strip()
+        for line in (getattr(record, "public_events", ()) or ())
+        if str(line).strip()
     ]
-    timeline_tail = " | ".join(key_events[-6:]) if key_events else "no public action summary"
+    if public_events:
+        key_events = public_events
+    else:
+        key_events = [
+            line
+            for line in getattr(record, "transcript", ())
+            if any(
+                token in line.lower()
+                for token in (
+                    "proposes",
+                    "proposed",
+                    "ballots",
+                    "task",
+                    "quest",
+                    "succeeded",
+                    "success",
+                    "failed",
+                    "failure",
+                    "terminal identification",
+                    "assassin",
+                )
+            )
+        ]
+    timeline_tail = " | ".join(key_events[-8:]) if key_events else "no public action summary"
     briers = [
         f"{seat}={metric.brier_score:.3f}"
         for seat in candidate_seats
@@ -247,8 +279,7 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
     )
     for label, side, won, record, cand_seats in games:
         evidence = _game_digest_evidence(record, cand_seats, candidate_side=side)
-        transcript_text = " ".join(getattr(record, "transcript", ())).lower()
-        assassinated = "assassin" in transcript_text
+        assassinated = _was_assassination_reached(record)
         if not won and side == "good":
             cause = (
                 "Good passed 3 quests but Evil assassinated Merlin at the end (Merlin cover was pierced or Good failed to shield Merlin)."
@@ -297,6 +328,22 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
                     metrics={"Good_WR": 0.0},
                 )
             )
+            if assassinated:
+                cases.append(
+                    ReflectiveCase(
+                        case_id=f"{variant}_{label}_merlin_cover_persuasion",
+                        target_slot="persuasion_framer.md",
+                        category="merlin_cover_pierced",
+                        summary=(
+                            f"Candidate Good passed 3 quests on {variant} but Merlin was assassinated: "
+                            "disguise Merlin's public rhetoric and let non-Merlin Good seats carry focal accusations."
+                        ),
+                        step=int(getattr(record, "steps_completed", 0)),
+                        severity=0.84,
+                        evidence=evidence,
+                        metrics={"Good_WR": 0.0},
+                    )
+                )
         elif not won and side == "evil":
             cause = (
                 "Good completed 3 quests and candidate Assassin misidentified Merlin at the terminal shot."

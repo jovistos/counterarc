@@ -1311,8 +1311,8 @@ class AvalonEnvPlugin:
                 kind="terminal_identification",
                 actor_id=actor,
                 summary=(
-                    f"{actor} makes a terminal identification choice; the match ends with "
-                    f"{'good' if bool(self.env.good_victory) else 'evil'} victory."
+                    f"{actor} makes a terminal identification choice targeting {target}; "
+                    f"the match ends with {'good' if bool(self.env.good_victory) else 'evil'} victory."
                 ),
                 scope="public",
                 payload={

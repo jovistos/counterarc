@@ -237,7 +237,7 @@ class MetaHarnessProposer:
                     )
                 )
                 for evidence in case.evidence[:4]:
-                    sections.append("  evidence: " + _truncate(evidence, 280))
+                    sections.append("  evidence: " + _truncate(evidence, 520))
         sections.append("")
         sections.append(self._archive_context(genome))
         sections.append("")

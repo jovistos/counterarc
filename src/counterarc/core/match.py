@@ -23,6 +23,7 @@ class MatchRecord:
     stage_count: int = 0
     steps_completed: int = 0
     transcript: tuple[str, ...] = ()
+    public_events: tuple[str, ...] = ()
     winner_side: str | None = None
     termination_reason: str = "terminated"
     worlds: Mapping[str, Any] = field(default_factory=dict)
@@ -101,14 +102,20 @@ def drive_match(
     if missing:
         raise KeyError(f"missing agents for participants: {missing}")
 
+    transcript: list[str] = []
+    public_events: list[str] = []
     if deliver_initial:
         initial_events = _initial_observations(plugin)
+        public_events.extend(
+            str(event.summary)
+            for event in initial_events
+            if event.scope == "public" and event.kind != "public_speech" and event.summary
+        )
         for seat in participants:
             visible = observations_for_seat(initial_events, seat)
             if visible:
                 agents[seat].observe(visible)
 
-    transcript: list[str] = []
     stage_count = 0
     steps_completed = 0
 
@@ -168,6 +175,11 @@ def drive_match(
             decisions.append(decision)
 
         events = plugin.apply(tuple(decisions))
+        public_events.extend(
+            str(event.summary)
+            for event in events
+            if event.scope == "public" and event.kind != "public_speech" and event.summary
+        )
         public_speech = [
             event
             for event in events
@@ -206,6 +218,7 @@ def drive_match(
         stage_count=stage_count,
         steps_completed=steps_completed,
         transcript=tuple(transcript),
+        public_events=tuple(public_events),
         winner_side=_winner_side(plugin),
         termination_reason="terminated" if plugin.is_terminal() else "stage_limit",
         worlds=worlds,

@@ -164,3 +164,37 @@ def test_cli_evolve_supports_separate_proposer_flags_and_target_slots(
         "belief_features.py",
     ]
 
+
+def test_resolve_proposer_max_tokens_defaults_to_unlimited() -> None:
+    from counterarc.cli import (
+        _build_client,
+        _build_proposer_client,
+        _resolve_proposer_max_tokens,
+        build_parser,
+    )
+
+    assert _resolve_proposer_max_tokens(None) is None
+    assert _resolve_proposer_max_tokens(0) is None
+    assert _resolve_proposer_max_tokens(-1) is None
+    assert _resolve_proposer_max_tokens(4096) == 4096
+
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "evolve",
+            "--provider",
+            "stub",
+            "--max-tokens",
+            "384",
+            "--proposer-provider",
+            "stub",
+            "--proposer-model",
+            "stub-meta",
+        ]
+    )
+    player = _build_client(args.provider, args.model, args.max_tokens)
+    proposer = _build_proposer_client(args, player)
+    assert player.max_tokens == 384
+    assert proposer.max_tokens is None
+
+

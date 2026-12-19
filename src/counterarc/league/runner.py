@@ -384,6 +384,7 @@ class DuplicateMatchRunner:
             stage_count=record.stage_count,
             steps_completed=record.steps_completed,
             transcript=record.transcript,
+            public_events=record.public_events,
             winner_side=record.winner_side,
             termination_reason=record.termination_reason,
             worlds=record.worlds,

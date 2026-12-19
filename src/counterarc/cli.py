@@ -56,6 +56,13 @@ def _build_client(
     )
 
 
+def _resolve_proposer_max_tokens(raw: int | None) -> int | None:
+    if raw is None:
+        return None
+    value = int(raw)
+    return None if value <= 0 else value
+
+
 def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -> LLMClient:
     prop_provider = getattr(args, "proposer_provider", None)
     prop_model = getattr(args, "proposer_model", None)
@@ -65,7 +72,7 @@ def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -
         return player_client
     effective_provider = prop_provider or args.provider
     effective_model = prop_model if prop_provider else (prop_model or args.model)
-    effective_max_tokens = 4096 if prop_max_tokens is None else int(prop_max_tokens)
+    effective_max_tokens = _resolve_proposer_max_tokens(prop_max_tokens)
     return _build_client(
         effective_provider,
         effective_model,
@@ -256,7 +263,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         )
     client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
     proposer_client = _build_proposer_client(args, client)
-    proposer_max_tokens = getattr(args, "proposer_max_tokens", None)
+    proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
     target_slots = _parse_target_slots(getattr(args, "target_slots", None))
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
@@ -265,7 +272,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         proposer_client,
         archive=archive,
         domain_brief=benchmark.domain_brief(),
-        max_tokens=4096 if proposer_max_tokens is None else int(proposer_max_tokens),
+        max_tokens=proposer_max_tokens,
     )
     backend: Any
     if args.backend == "gepa":
@@ -330,7 +337,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
     presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
     client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
     proposer_client = _build_proposer_client(args, client)
-    proposer_max_tokens = getattr(args, "proposer_max_tokens", None)
+    proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
     benchmark = AvalonBenchmark(
         mode="crossplay",
         opponent="counterarc",
@@ -345,7 +352,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
         proposer_client,
         archive=archive,
         domain_brief=benchmark.domain_brief(),
-        max_tokens=4096 if proposer_max_tokens is None else int(proposer_max_tokens),
+        max_tokens=proposer_max_tokens,
     )
 
     def evaluator(genome: HarnessGenome) -> dict[str, float]:
@@ -434,7 +441,7 @@ def _proposer_args(parser: argparse.ArgumentParser) -> None:
         "--proposer-max-tokens",
         type=int,
         default=None,
-        help="Max completion tokens for proposer rewrites (defaults to 4096)",
+        help="Max completion tokens for proposer rewrites (omit or <=0 for unlimited)",
     )
     parser.add_argument(
         "--proposer-base-url",
