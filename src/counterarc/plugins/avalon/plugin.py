@@ -1257,6 +1257,15 @@ class AvalonEnvPlugin:
                 "phase": _PHASE_ASSASSINATION,
                 "target": target,
                 "terminal": True,
+                "catastrophic_if_zero_target": {
+                    "entities": [target],
+                    "target_labels": ["Merlin"],
+                },
+                "signal_belief_target": {
+                    "entities": [target],
+                    "target_labels": ["Merlin"],
+                    "min_count": 1,
+                },
             },
         )
 
