@@ -1082,6 +1082,7 @@ class AvalonEnvPlugin:
                 "team_size": len(team),
                 "quest": int(self.env.turn),
                 "round": round_index,
+                "exposure_labels": sorted(EVIL_LABELS | {"Merlin"}),
                 **(
                     {
                         "catastrophic_if_zero_target": {
@@ -1160,6 +1161,7 @@ class AvalonEnvPlugin:
                 "ballot": 1 if approved else 0,
                 "quest": int(self.env.turn),
                 "round": round_index,
+                "exposure_labels": sorted(EVIL_LABELS | {"Merlin"}),
                 **(
                     {
                         "catastrophic_if_zero_target": {
