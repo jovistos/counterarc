@@ -13,10 +13,11 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any, Literal
 
+import numpy as np
 from canonarc.embedders import OllamaEmbedder, OpenAICompatibleEmbedder
 from canonarc.extractors import OpenAICompatibleExtractor, TokenUsage
 
@@ -49,6 +50,7 @@ class LLMClient:
         base_url: str | None = None,
         temperature: float = 0.0,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         timeout: float = 120.0,
         stub_responder: StubResponder | None = None,
         dotenv_path: str = ".env",
@@ -62,6 +64,7 @@ class LLMClient:
         self.provider: Provider = normalized
         self.temperature = float(temperature)
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
         self.stub_responder = stub_responder
         self.current_stage = "default"
         self.usage_by_stage: dict[str, TokenUsage] = {}
@@ -72,6 +75,11 @@ class LLMClient:
             self.model = model or "stub-json"
             return
 
+        effort_kwargs: dict[str, Any] = (
+            {"reasoning_effort": reasoning_effort}
+            if reasoning_effort is not None
+            else {}
+        )
         if normalized == "deepseek":
             self._extractor = OpenAICompatibleExtractor.from_deepseek(
                 model=model,
@@ -81,6 +89,7 @@ class LLMClient:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
+                **effort_kwargs,
             )
         elif normalized == "gemini":
             self._extractor = OpenAICompatibleExtractor.from_gemini(
@@ -91,6 +100,7 @@ class LLMClient:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
+                **effort_kwargs,
             )
         elif normalized == "lmstudio":
             self._extractor = OpenAICompatibleExtractor.from_lmstudio(
@@ -101,6 +111,7 @@ class LLMClient:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
+                **effort_kwargs,
             )
         else:
             resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
@@ -111,8 +122,10 @@ class LLMClient:
                 temperature=self.temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
+                **effort_kwargs,
             )
         self.model = self._extractor.model
+        self.reasoning_effort = getattr(self._extractor, "reasoning_effort", reasoning_effort)
 
     @property
     def is_stub(self) -> bool:
@@ -178,13 +191,69 @@ def build_llm_client(provider: str = "stub", **kwargs: Any) -> LLMClient:
     return LLMClient(provider, **kwargs)
 
 
+class CachedEmbedder:
+    """In-memory caching facade bridging canonarc and plugin embedder interfaces."""
+
+    def __init__(self, inner: Any, *, max_cache_size: int = 8192) -> None:
+        self.inner = inner
+        self.max_cache_size = max(128, int(max_cache_size))
+        self._cache: dict[str, np.ndarray] = {}
+        self.model: str | None = getattr(inner, "model", None)
+        self.dim: int | None = getattr(inner, "dim", None)
+        self.base_url: str | None = getattr(inner, "base_url", None)
+        explicit_id = getattr(inner, "embedder_id", None)
+        if explicit_id:
+            self.embedder_id = str(explicit_id)
+        elif self.model is not None:
+            self.embedder_id = f"{type(inner).__qualname__}(model={self.model})"
+        else:
+            self.embedder_id = type(inner).__qualname__
+
+    def _raw_batch(self, texts: list[str]) -> list[np.ndarray]:
+        if hasattr(self.inner, "embed_batch"):
+            vecs = self.inner.embed_batch(texts)
+        elif hasattr(self.inner, "embed"):
+            vecs = self.inner.embed(texts)
+        elif callable(self.inner):
+            vecs = self.inner(texts)
+        elif hasattr(self.inner, "embed_text"):
+            vecs = [self.inner.embed_text(t) for t in texts]
+        else:
+            raise TypeError(f"Unsupported inner embedder {type(self.inner)!r}")
+        return [np.asarray(v, dtype=np.float32) for v in vecs]
+
+    def embed_batch(self, texts: Sequence[str]) -> list[np.ndarray]:
+        keys = [str(t) for t in texts]
+        if not keys:
+            return []
+        missing = list(dict.fromkeys(k for k in keys if k not in self._cache))
+        if missing:
+            fetched = self._raw_batch(missing)
+            if len(self._cache) + len(fetched) > self.max_cache_size:
+                self._cache.clear()
+            for k, vec in zip(missing, fetched, strict=True):
+                self._cache[k] = vec
+                if self.dim is None and vec.ndim == 1 and vec.shape[0] > 0:
+                    self.dim = int(vec.shape[0])
+        return [self._cache[k] for k in keys]
+
+    def embed_text(self, text: str) -> np.ndarray:
+        return self.embed_batch([str(text)])[0]
+
+    def embed(self, texts: Sequence[str]) -> list[np.ndarray]:
+        return self.embed_batch(texts)
+
+    def __call__(self, texts: Sequence[str]) -> list[np.ndarray]:
+        return self.embed_batch(texts)
+
+
 def build_embedder(
     spec: str | None,
     *,
     default_provider: str = "lmstudio",
     base_url: str | None = None,
 ) -> Any | None:
-    """Builds a canonarc neural embedder from a spec like ``text-embedding-nomic-embed-text-v1.5``."""
+    """Builds a cached canonarc neural embedder from a spec like ``text-embedding-nomic-embed-text-v1.5``."""
     if not spec or not str(spec).strip():
         return None
     raw = str(spec).strip()
@@ -204,22 +273,32 @@ def build_embedder(
             provider = mapped
             model = raw[len(prefix) :].strip()
             break
+    inner: Any
     if provider == "ollama":
-        return OllamaEmbedder(
+        inner = OllamaEmbedder(
             model=model,
             base_url=base_url or os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"),
         )
-    if provider == "openai":
-        return OpenAICompatibleEmbedder(
+    elif provider == "openai":
+        inner = OpenAICompatibleEmbedder(
             model=model,
             api_key=os.environ.get("OPENAI_API_KEY"),
             base_url=base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         )
-    return OpenAICompatibleEmbedder(
-        model=model,
-        api_key=os.environ.get("LMSTUDIO_API_KEY", "lm-studio"),
-        base_url=base_url or os.environ.get("LMSTUDIO_BASE_URL", "http://localhost:1234/v1"),
-    )
+    else:
+        inner = OpenAICompatibleEmbedder(
+            model=model,
+            api_key=os.environ.get("LMSTUDIO_API_KEY", "lm-studio"),
+            base_url=base_url or os.environ.get("LMSTUDIO_BASE_URL", "http://localhost:1234/v1"),
+        )
+    return CachedEmbedder(inner)
 
 
-__all__ = ["LLMClient", "Provider", "StubResponder", "build_embedder", "build_llm_client"]
+__all__ = [
+    "CachedEmbedder",
+    "LLMClient",
+    "Provider",
+    "StubResponder",
+    "build_embedder",
+    "build_llm_client",
+]
