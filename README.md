@@ -19,6 +19,12 @@ optimizer layers contain no game-specific vocabulary.
   train/validation/holdout decks, baseline anchors (`A0` flat transcript,
   rule-based opponents), public-POV zero-leak verification, a deterministic
   draft sanitizer, and the `AvalonEnvPlugin` stage adapter.
+- **Decrypto plugin (`counterarc.plugins.decrypto`)** — vendored official
+  `facebookresearch/decrypto` Python engine and 680-word keyword bank
+  (Lupu, Willi & Foerster, 2025), disjoint train/val/holdout keyword splits,
+  Hungarian-assignment (`naive`) and flat-transcript (`A0`) anchors, zero-leak
+  keyword/code draft sanitization, POV-strict Interceptor invariance, and the
+  `DecryptoEnvPlugin` + `DecryptoBenchmark` bridge.
 - **League (`counterarc.league`)** — PSRO policy pool with exact SciPy LP
   Meta-Nash mixtures, paired duplicate match execution, strictly seat-scoped
   metrics, exact two-sided McNemar tests, frozen-listener anti-cipher gate, and
@@ -47,8 +53,14 @@ python -m venv .venv
 counterarc crossplay --env avalon --opponent naive \
   --presets train --genome gen0
 
+counterarc crossplay --env decrypto --opponent naive \
+  --presets train --genome gen0
+
 counterarc evolve --env avalon --backend local --mode crossplay \
   --opponent naive --presets train --generations 3 --run-id exp1
+
+counterarc evolve --env decrypto --backend local --mode crossplay \
+  --opponent naive --presets train --generations 3 --run-id exp_decrypto
 
 counterarc evolve --env avalon --backend gepa --mode psro \
   --presets train --generations 3      # requires: pip install -e '.[gepa]'

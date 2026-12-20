@@ -115,8 +115,10 @@ Putting all eight chapters together, CounterArc exposes four high-level experime
 ## 8.6 Summary
 
 The Avalon plugin demonstrates the full power of CounterArc's hexagonal design:
-- Complex domain rules—five variants, asymmetric night vision, secret quest ballots, and terminal assassination—are expressed cleanly through universal stages, scopes, constraints, and likelihood payloads.
+- Complex domain rules—four canonical variants, asymmetric night vision, secret quest ballots, and terminal assassination—are expressed cleanly through universal stages, scopes, constraints, and likelihood payloads.
 - Disjoint splits (including unseen 7-player holdout variants), paired duplicate deals, external `Naive`/`A0` anchors, and five-objective Pareto evaluation turn a notoriously noisy social-deduction game into a rigorous, reproducible benchmark for epistemic multi-agent reasoning.
+
+In Chapter 9, we verify CounterArc's domain-generality directly by examining a second, structurally distinct environment plugin: **Decrypto**.
 
 ---
 
@@ -124,7 +126,7 @@ The Avalon plugin demonstrates the full power of CounterArc's hexagonal design:
 
 1. Why does the `holdout` split include `7p_mordred` and `7p_oberon` variants that have $0$ presets in `train` and `val`? What property of CounterArc's architecture does this test?
 2. Trace how a 5-player Avalon game with Merlin and Assassin exercises *all five* objectives in $\mathbf{f}(\mathcal{G})$ (`Good_WR`, `Evil_WR`, `Assassin_Acc`, `Calibration_1_minus_Brier`, `Clean_Draft_Rate`).
-3. Suppose you wanted to add a second environment plugin to CounterArc—for example, a multi-party negotiation or secret-agenda diplomacy game. Which components of CounterArc would you reuse unchanged, and what exact methods and data structures would your new plugin need to implement?
+3. Suppose you wanted to add a *third* environment plugin to CounterArc—for example, a multi-party negotiation or secret-agenda diplomacy game. Which components of CounterArc would you reuse unchanged, and what exact methods and data structures would your new plugin need to implement?
 
 ---
 
