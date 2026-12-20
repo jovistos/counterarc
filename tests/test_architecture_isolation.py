@@ -107,11 +107,11 @@ def test_runtime_never_imports_environment_plugins() -> None:
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if "plugins.avalon" in alias.name:
+                    if "plugins." in alias.name or alias.name.endswith(".plugins"):
                         offenders.append(f"{path.relative_to(ROOT)}: {alias.name}")
             elif isinstance(node, ast.ImportFrom):
                 module = node.module or ""
-                if "plugins.avalon" in module:
+                if "plugins." in module or module.endswith(".plugins"):
                     offenders.append(f"{path.relative_to(ROOT)}: {module}")
     assert not offenders, f"runtime must stay environment-agnostic: {offenders}"
 
