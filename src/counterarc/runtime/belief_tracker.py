@@ -43,11 +43,18 @@ class ActionObservation:
     public_label_likelihoods: Mapping[str, float] | None = None
     strategic_label_likelihoods: Mapping[str, float] | None = None
     approval: bool | None = None
+    exposure_labels: tuple[str, ...] | None = None
     context: Mapping[str, Any] = field(default_factory=dict)
     public: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "legal_actions", tuple(str(a) for a in self.legal_actions))
+        if self.exposure_labels is not None:
+            object.__setattr__(
+                self,
+                "exposure_labels",
+                tuple(str(lbl) for lbl in self.exposure_labels),
+            )
         if self.public_label_likelihoods is not None:
             object.__setattr__(
                 self,
@@ -85,6 +92,20 @@ def _world_probabilities(space: ConstraintSpace) -> np.ndarray:
     return weights / total
 
 
+def _entity_tv(
+    left: Mapping[str, float], right: Mapping[str, float]
+) -> float:
+    """Total-variation distance between two label distributions for a single entity."""
+    if not left or not right:
+        return 0.0
+    labels = set(left) | set(right)
+    total_variation = 0.5 * sum(
+        abs(float(left.get(label, 0.0)) - float(right.get(label, 0.0)))
+        for label in labels
+    )
+    return min(1.0, max(0.0, total_variation))
+
+
 def belief_shift(before: Mapping[str, Mapping[str, float]], after: Mapping[str, Mapping[str, float]]) -> float:
     """Average total-variation distance between two marginal belief tables."""
     if not before or not after:
@@ -94,12 +115,7 @@ def belief_shift(before: Mapping[str, Mapping[str, float]], after: Mapping[str, 
         after_labels = after.get(entity_id)
         if after_labels is None:
             continue
-        labels = set(before_labels) | set(after_labels)
-        total_variation = 0.5 * sum(
-            abs(float(before_labels.get(label, 0.0)) - float(after_labels.get(label, 0.0)))
-            for label in labels
-        )
-        totals.append(min(1.0, max(0.0, total_variation)))
+        totals.append(_entity_tv(before_labels, after_labels))
     return sum(totals) / len(totals) if totals else 0.0
 
 
@@ -326,6 +342,36 @@ class HeterogeneousBeliefTracker:
         before = self.public_space.marginals()
         preview = self.preview_public(observation)
         return belief_shift(before, preview.marginals())
+
+    def self_exposure_shift(self, observation: ActionObservation) -> float:
+        """Public anomaly shift plus non-negative self-role disclosure toward focal belief."""
+        if not observation.public:
+            return 0.0
+        before = self.public_space.marginals()
+        preview = self.preview_public(observation)
+        after = preview.marginals()
+        table_shift = belief_shift(before, after)
+        actor = observation.actor_id
+        focal_actor = self.focal_space.marginals().get(actor)
+        before_actor = before.get(actor)
+        after_actor = after.get(actor)
+        if not focal_actor or not before_actor or not after_actor:
+            return table_shift
+        target_labels = (
+            set(observation.exposure_labels)
+            if observation.exposure_labels is not None
+            else (set(focal_actor) | set(before_actor) | set(after_actor))
+        )
+        self_disclosure = sum(
+            max(0.0, float(focal_actor.get(label, 0.0)))
+            * max(
+                0.0,
+                float(after_actor.get(label, 0.0))
+                - float(before_actor.get(label, 0.0)),
+            )
+            for label in target_labels
+        )
+        return table_shift + self_disclosure
 
     def observe(self, observation: ActionObservation) -> ActorBeliefState:
         """Updates both spaces for public events and only the focal space otherwise."""

@@ -448,3 +448,46 @@ def test_task_zero_fail_soft_likelihood_and_taint_conditioned_vote_likelihoods()
     assert likes_app["Assassin"] > likes_app["Servant"] > likes_app["Merlin"]
 
 
+def test_merlin_round_zero_cover_option_preserved() -> None:
+    preset = {
+        "num_players": 5,
+        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
+        "quest_leader": 1,
+    }
+    plugin = AvalonEnvPlugin(preset)
+
+    # Merlin (seat_0) voting off-team on Quest 1 Round 0 [seat_1 (Evil), seat_3 (Good)]:
+    # approving protects cover (lower self-disclosure exposure), rejecting protects continuation,
+    # so neither action is pruned out of Merlin's allowed choices.
+    merlin = CounterArcAgent(
+        "seat_0",
+        seat_ids=plugin.participants(),
+        public_space=plugin.public_space,
+        focal_space=plugin.focal_space("seat_0"),
+    )
+    try:
+        merlin.observe(plugin.initial_observations("seat_0"))
+
+        plugin.env.turn = 0
+        plugin.env.round = 0
+        plugin.env.phase = 1
+        plugin.env.quest_team = frozenset({1, 3})
+        vote_stage = plugin._build_team_vote_stage(5)
+        merlin_vote_cands = plugin.legal_actions("seat_0", vote_stage)
+        assert merlin.planner is not None
+        merlin_plan = merlin.planner.evaluate(
+            merlin_vote_cands, step=5, actor_id="seat_0"
+        )
+        assert {c.action_id for c in merlin_plan.candidates} == {"approve", "reject"}
+        assert (
+            merlin_plan.by_id("approve").unconditional_signal
+            > merlin_plan.by_id("reject").unconditional_signal
+        )
+        assert (
+            merlin_plan.by_id("reject").continuation_value
+            > merlin_plan.by_id("approve").continuation_value
+        )
+    finally:
+        merlin.world.close()
+
+

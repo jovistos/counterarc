@@ -137,6 +137,11 @@ class SpeculativeSignalingPlanner:
     ) -> tuple[ActionObservation, str]:
         raw = dict(candidate.public_observation)
         summary = str(raw.get("summary", f"Action {candidate.action_id} was taken publicly."))
+        raw_exposure = (
+            raw.get("exposure_labels")
+            if raw.get("exposure_labels") is not None
+            else candidate.metadata.get("exposure_labels")
+        )
         observation = ActionObservation(
             actor_id=actor_id,
             action=candidate.action_id,
@@ -151,6 +156,11 @@ class SpeculativeSignalingPlanner:
             public_label_likelihoods=raw.get("public_label_likelihoods"),
             strategic_label_likelihoods=raw.get("strategic_label_likelihoods"),
             approval=raw.get("approval"),
+            exposure_labels=(
+                None
+                if raw_exposure is None
+                else tuple(str(lbl) for lbl in raw_exposure)
+            ),
             context={
                 **dict(candidate.metadata.get("context") or {}),
                 "summary": summary,
@@ -556,7 +566,7 @@ class SpeculativeSignalingPlanner:
             self._simulate_public_action(
                 candidate, actor_id=actor, summary=summary, step=step
             )
-            public_exposure = self.tracker.public_shift(observation)
+            public_exposure = self.tracker.self_exposure_shift(observation)
             breaches = self._commitment_breaches(candidate, actor, int(step))
             penalty = self.commitment_breach_penalty * len(breaches)
             public_exposure += penalty
