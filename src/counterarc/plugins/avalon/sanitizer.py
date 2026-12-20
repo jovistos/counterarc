@@ -23,7 +23,20 @@ _TEAM_SENTENCE_RE = re.compile(
 _ROSTER_CLAIM_RE = re.compile(
     r"\b(propose|proposal|nominate|roster)\b", re.IGNORECASE
 )
-_NUMBER_RE = re.compile(r"-?\d+")
+_ROSTER_CLAUSE_STOP_RE = re.compile(
+    r"\b(?:because|since|after|given|while|although|whereas|when|where|if|though"
+    r"|for\s+(?:task|quest|mission|round|turn)"
+    r"|on\s+(?:task|quest|mission|round|turn))\b|[;:]",
+    re.IGNORECASE,
+)
+_NON_SEAT_NUMBER_RE = re.compile(
+    r"\b(?:task|quest|mission|round|turn|step|attempt|stage|ballot|vote)s?\s*#?\s*\d+\b"
+    r"|\b(?:of\s+|exactly\s+)?\d+\s*(?:seats?|players?|members?|people|fails?|failures?|cards?|votes?|ballots?|tasks?|quests?|missions?|rounds?)\b"
+    r"|\b\d+\s*-\s*\d+\b",
+    re.IGNORECASE,
+)
+_SEAT_ID_RE = re.compile(r"\bseat_(\d+)\b", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"(?<![A-Za-z_])-?\d+(?![A-Za-z_])")
 _ROLE_TERMS: tuple[str, ...] = (
     "Merlin",
     "Percival",
@@ -38,14 +51,14 @@ _PRIVATE_PHRASES: tuple[str, ...] = (
     "my role",
     "hidden role",
     "secret role",
+    "my hidden",
+    "my secret",
     "my teammate",
     "my team mate",
-    "I know that",
-    "I can see",
-    "I am the",
-    "I am a",
     "hidden teammate",
-    "evil team",
+    "informed evil",
+    "special vision",
+    "night vision",
 )
 
 
@@ -80,20 +93,54 @@ def _issue_sentences(sentences: Sequence[str], issue: Any) -> set[int]:
     return marked
 
 
-def _roster_sentence(sentence: str, *, team_size: int, num_players: int | None) -> str | None:
-    """Rewrites a numeric roster claim to a legal-size statement, if applicable."""
-    if not _TEAM_SENTENCE_RE.search(sentence):
+def _contains_term_bounded(text: str, term: str) -> bool:
+    clean = str(term or "").strip()
+    if not clean:
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9_]){re.escape(clean)}(?![A-Za-z0-9_])",
+            text,
+            flags=re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _roster_sentence(
+    sentence: str,
+    *,
+    team_size: int,
+    num_players: int | None,
+    strict_exact: bool = False,
+) -> str | None:
+    """Rewrites an illegal numeric roster claim to a legal-size statement, if applicable."""
+    anchor = _ROSTER_CLAIM_RE.search(sentence) or _TEAM_SENTENCE_RE.search(sentence)
+    if anchor is None or team_size <= 0:
         return None
-    numbers = [int(value) for value in _NUMBER_RE.findall(sentence)]
+    clause = sentence[anchor.start() :]
+    stop = _ROSTER_CLAUSE_STOP_RE.search(clause)
+    if stop is not None:
+        clause = clause[: stop.start()]
+    cleaned = _NON_SEAT_NUMBER_RE.sub(" ", clause)
+    explicit_seats = [int(match) for match in _SEAT_ID_RE.findall(cleaned)]
+    without_seat_tokens = _SEAT_ID_RE.sub(" ", cleaned)
+    bare_numbers = [int(value) for value in _NUMBER_RE.findall(without_seat_tokens)]
+    numbers = [*explicit_seats, *bare_numbers]
     if not numbers:
         return None
     seat_like = [value for value in numbers if value >= 0]
     if num_players is not None:
         seat_like = [value for value in seat_like if value < int(num_players)]
-    if not seat_like or team_size <= 0:
+    if not seat_like:
         return None
-    if len(set(seat_like)) == int(team_size):
-        return None
+    unique_count = len(set(seat_like))
+    if strict_exact:
+        if unique_count == int(team_size):
+            return None
+    else:
+        if unique_count <= int(team_size):
+            return None
     return f"I propose a team of exactly {int(team_size)} seats for this task."
 
 
@@ -121,12 +168,11 @@ class AvalonDraftSanitizer:
         self.fallback = str(fallback or _SAFE_FALLBACK)
 
     def _contains_private(self, sentence: str, issue: Any) -> bool:
-        lowered = sentence.casefold()
         terms = list(self.private_terms)
         if str(getattr(issue, "dimension", "")) == "epistemic_safety":
             terms.extend(self.role_terms)
             terms.extend(_PRIVATE_PHRASES)
-        return any(str(term).casefold() in lowered for term in terms if str(term).strip())
+        return any(_contains_term_bounded(sentence, str(term)) for term in terms if str(term).strip())
 
     def sanitize_unconditional(self, draft_text: str) -> str:
         """Defense-in-depth cleanup even when no verification issue was raised.
@@ -138,16 +184,16 @@ class AvalonDraftSanitizer:
         """
         kept: list[str] = []
         for sentence in _split_sentences(draft_text):
-            lowered = sentence.casefold()
-            if any(term.casefold() in lowered for term in self.role_terms):
+            if any(_contains_term_bounded(sentence, term) for term in self.role_terms):
                 continue
-            if any(phrase.casefold() in lowered for phrase in _PRIVATE_PHRASES):
+            if any(_contains_term_bounded(sentence, phrase) for phrase in _PRIVATE_PHRASES):
                 continue
             if self.team_size is not None and _ROSTER_CLAIM_RE.search(sentence):
                 repaired = _roster_sentence(
                     sentence,
                     team_size=self.team_size,
                     num_players=self.num_players,
+                    strict_exact=False,
                 )
                 kept.append(repaired if repaired is not None else sentence)
                 continue
@@ -176,6 +222,7 @@ class AvalonDraftSanitizer:
                             sentences[index],
                             team_size=self.team_size,
                             num_players=self.num_players,
+                            strict_exact=True,
                         )
                         if repaired is not None:
                             replacements[index] = repaired
@@ -188,6 +235,7 @@ class AvalonDraftSanitizer:
                             sentence,
                             team_size=self.team_size,
                             num_players=self.num_players,
+                            strict_exact=True,
                         )
                         if repaired is not None:
                             replacements[index] = repaired
