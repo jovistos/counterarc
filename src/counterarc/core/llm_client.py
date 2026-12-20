@@ -49,6 +49,7 @@ class LLMClient:
         base_url: str | None = None,
         temperature: float = 0.0,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         timeout: float = 120.0,
         stub_responder: StubResponder | None = None,
         dotenv_path: str = ".env",
@@ -62,6 +63,7 @@ class LLMClient:
         self.provider: Provider = normalized
         self.temperature = float(temperature)
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
         self.stub_responder = stub_responder
         self.current_stage = "default"
         self.usage_by_stage: dict[str, TokenUsage] = {}
@@ -72,6 +74,11 @@ class LLMClient:
             self.model = model or "stub-json"
             return
 
+        effort_kwargs: dict[str, Any] = (
+            {"reasoning_effort": reasoning_effort}
+            if reasoning_effort is not None
+            else {}
+        )
         if normalized == "deepseek":
             self._extractor = OpenAICompatibleExtractor.from_deepseek(
                 model=model,
@@ -81,6 +88,7 @@ class LLMClient:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
+                **effort_kwargs,
             )
         elif normalized == "gemini":
             self._extractor = OpenAICompatibleExtractor.from_gemini(
@@ -91,6 +99,7 @@ class LLMClient:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
+                **effort_kwargs,
             )
         elif normalized == "lmstudio":
             self._extractor = OpenAICompatibleExtractor.from_lmstudio(
@@ -101,6 +110,7 @@ class LLMClient:
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
+                **effort_kwargs,
             )
         else:
             resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
@@ -111,8 +121,10 @@ class LLMClient:
                 temperature=self.temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
+                **effort_kwargs,
             )
         self.model = self._extractor.model
+        self.reasoning_effort = getattr(self._extractor, "reasoning_effort", reasoning_effort)
 
     @property
     def is_stub(self) -> bool:

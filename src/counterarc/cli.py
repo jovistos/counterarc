@@ -45,6 +45,7 @@ def _build_client(
     max_tokens: int | None = None,
     *,
     base_url: str | None = None,
+    reasoning_effort: str | None = None,
     timeout: float = 120.0,
 ) -> LLMClient:
     return LLMClient(
@@ -52,6 +53,7 @@ def _build_client(
         model=model,
         base_url=base_url,
         max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
         timeout=timeout,
     )
 
@@ -204,7 +206,12 @@ def _write_result(run_dir: Path, payload: Mapping[str, Any]) -> Path:
 def _cmd_crossplay(args: argparse.Namespace) -> int:
     genome = load_genome(args.genome)
     presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
-    client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
+    client = _build_client(
+        args.provider,
+        args.model,
+        getattr(args, "max_tokens", None),
+        reasoning_effort=getattr(args, "reasoning_effort", None),
+    )
     embedder = _build_embedder(args.provider, getattr(args, "embedder_model", None))
     benchmark = AvalonBenchmark(
         mode="crossplay",
@@ -221,6 +228,10 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "genome_id": genome.genome_id,
         "opponent": args.opponent,
         "presets": len(presets),
+        "provider": client.provider,
+        "model": client.model,
+        "reasoning_effort": client.reasoning_effort,
+        "usage": _usage_dict(client.total_usage),
         "candidate": result.candidate.as_dict(),
         "candidate_good": result.candidate_good.as_dict(),
         "candidate_evil": result.candidate_evil.as_dict(),
@@ -261,7 +272,12 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         val_presets = load_presets(
             args.val_presets, max_presets=args.max_presets, seed=args.seed
         )
-    client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
+    client = _build_client(
+        args.provider,
+        args.model,
+        getattr(args, "max_tokens", None),
+        reasoning_effort=getattr(args, "reasoning_effort", None),
+    )
     proposer_client = _build_proposer_client(args, client)
     proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
     target_slots = _parse_target_slots(getattr(args, "target_slots", None))
@@ -335,7 +351,12 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
 
     target = load_genome(args.target)
     presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
-    client = _build_client(args.provider, args.model, getattr(args, "max_tokens", None))
+    client = _build_client(
+        args.provider,
+        args.model,
+        getattr(args, "max_tokens", None),
+        reasoning_effort=getattr(args, "reasoning_effort", None),
+    )
     proposer_client = _build_proposer_client(args, client)
     proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
     benchmark = AvalonBenchmark(
@@ -421,6 +442,11 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", default=None)
     parser.add_argument("--embedder-model", default=None)
     parser.add_argument("--max-tokens", type=int, default=None)
+    parser.add_argument(
+        "--reasoning-effort",
+        default=None,
+        help="Optional reasoning effort passed to compatible providers (e.g. none, low, medium, high)",
+    )
     parser.add_argument("--best-of-n", type=int, default=1)
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--run-id", default=None)
