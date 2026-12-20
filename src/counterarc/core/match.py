@@ -24,6 +24,7 @@ class MatchRecord:
     steps_completed: int = 0
     transcript: tuple[str, ...] = ()
     public_events: tuple[str, ...] = ()
+    speech_by_seat: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     winner_side: str | None = None
     termination_reason: str = "terminated"
     worlds: Mapping[str, Any] = field(default_factory=dict)
@@ -104,6 +105,7 @@ def drive_match(
 
     transcript: list[str] = []
     public_events: list[str] = []
+    speech_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
     if deliver_initial:
         initial_events = _initial_observations(plugin)
         public_events.extend(
@@ -186,19 +188,25 @@ def drive_match(
             if event.scope == "public" and event.kind == "public_speech"
         ]
         if public_speech:
-            transcript.extend(
-                str(event.summary) for event in public_speech if event.summary
-            )
+            for event in public_speech:
+                if event.summary:
+                    text = str(event.summary)
+                    transcript.append(text)
+                    if event.actor_id is not None:
+                        speech_by_seat.setdefault(str(event.actor_id), []).append(text)
         else:
-            transcript.extend(
-                str(decision.public_text)
-                for decision in decisions
-                if decision.public_text
-            )
+            for decision in decisions:
+                if decision.public_text:
+                    text = str(decision.public_text)
+                    transcript.append(text)
+                    speech_by_seat.setdefault(str(decision.actor_id), []).append(text)
         for seat in participants:
             visible = observations_for_seat(events, seat)
             if visible:
                 agents[seat].observe(visible)
+        record_beliefs = getattr(plugin, "record_agent_beliefs", None)
+        if callable(record_beliefs):
+            record_beliefs(agents, events)
         steps_completed += 1
 
     seat_metrics = {
@@ -219,6 +227,7 @@ def drive_match(
         steps_completed=steps_completed,
         transcript=tuple(transcript),
         public_events=tuple(public_events),
+        speech_by_seat={seat: tuple(lines) for seat, lines in speech_by_seat.items()},
         winner_side=_winner_side(plugin),
         termination_reason="terminated" if plugin.is_terminal() else "stage_limit",
         worlds=worlds,

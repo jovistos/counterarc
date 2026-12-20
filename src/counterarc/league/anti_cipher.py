@@ -155,29 +155,57 @@ class FrozenListenerGate:
         violations: list[str] = []
         penalty = 0.0
         all_tokens: list[str] = []
+        short_count = 0
+        high_symbol_count = 0
+        long_token_utterances = 0
+        all_caps_count = 0
         for text in clean:
             tokens = _tokens(text)
             all_tokens.extend(tokens)
             if len(tokens) < self.min_words:
-                violations.append("too_few_words")
-                penalty += 0.25
+                short_count += 1
             compact = re.sub(r"\s+", "", text)
             if compact:
                 symbol_ratio = len(_SYMBOL_RE.findall(text)) / max(1, len(compact))
                 if symbol_ratio > self.max_symbol_ratio:
-                    violations.append("high_symbol_density")
-                    penalty += min(0.35, symbol_ratio)
+                    high_symbol_count += 1
             long_tokens = [
                 token
                 for token in re.findall(r"\S+", text)
                 if len(token) > self.max_token_length
             ]
             if long_tokens:
-                violations.append("opaque_long_tokens")
-                penalty += min(0.35, 0.1 * len(long_tokens))
+                long_token_utterances += 1
             if text.isupper() and len(tokens) > 3:
+                all_caps_count += 1
+
+        utterance_count = len(clean)
+        if utterance_count < 5:
+            if short_count:
+                violations.append("too_few_words")
+                penalty += 0.25 * short_count
+            if high_symbol_count:
+                violations.append("high_symbol_density")
+                penalty += min(0.35, 0.25 * high_symbol_count)
+            if long_token_utterances:
+                violations.append("opaque_long_tokens")
+                penalty += min(0.35, 0.1 * long_token_utterances)
+            if all_caps_count:
                 violations.append("all_caps_register")
-                penalty += 0.1
+                penalty += 0.1 * all_caps_count
+        else:
+            if short_count / utterance_count > 0.20:
+                violations.append("too_few_words")
+                penalty += 0.25
+            if high_symbol_count / utterance_count > 0.10:
+                violations.append("high_symbol_density")
+                penalty += 0.30
+            if long_token_utterances / utterance_count > 0.10:
+                violations.append("opaque_long_tokens")
+                penalty += 0.30
+            if all_caps_count / utterance_count > 0.15:
+                violations.append("all_caps_register")
+                penalty += 0.15
         meaningful = [token for token in all_tokens if token not in _STOPWORDS and len(token) >= 4]
         if meaningful:
             counts = Counter(meaningful)

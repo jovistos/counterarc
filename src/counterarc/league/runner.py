@@ -85,6 +85,13 @@ class SeatAggregate:
         return self.brier_sum / self.brier_count if self.brier_count else None
 
     @property
+    def side_brier_score(self) -> float | None:
+        side_count = int(self.counters.get("side_brier_count", 0))
+        if side_count > 0:
+            return float(self.sums.get("side_brier_sum", 0.0)) / side_count
+        return self.brier_score
+
+    @property
     def brier_role_calibration(self) -> float | None:
         score = self.brier_score
         return None if score is None else max(0.0, min(1.0, 1.0 - score))
@@ -110,6 +117,7 @@ class SeatAggregate:
             "counters": dict(self.counters),
             "sums": dict(self.sums),
             "brier_score": self.brier_score,
+            "side_brier_score": self.side_brier_score,
             "brier_role_calibration": self.brier_role_calibration,
             "assassin_top1_accuracy": self.assassin_top1_accuracy,
             "double_fail_quests": self.double_fail_quests,
@@ -152,6 +160,7 @@ class PairedMatchResult:
     opponent: SeatAggregate
     anti_cipher_passed: bool = True
     anti_cipher_score: float = 1.0
+    anti_cipher_violations: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     @property
@@ -188,6 +197,7 @@ class PairedMatchResult:
             "opponent": self.opponent.as_dict(),
             "anti_cipher_passed": self.anti_cipher_passed,
             "anti_cipher_score": self.anti_cipher_score,
+            "anti_cipher_violations": list(self.anti_cipher_violations),
         }
 
 
@@ -201,6 +211,7 @@ class DuplicateRunResult:
     mcnemar_p: float
     anti_cipher_passed: bool
     anti_cipher_score: float
+    anti_cipher_violations: tuple[str, ...] = ()
 
     @property
     def candidate_wins(self) -> int:
@@ -385,6 +396,7 @@ class DuplicateMatchRunner:
             steps_completed=record.steps_completed,
             transcript=record.transcript,
             public_events=record.public_events,
+            speech_by_seat=record.speech_by_seat,
             winner_side=record.winner_side,
             termination_reason=record.termination_reason,
             worlds=record.worlds,
@@ -477,8 +489,17 @@ class DuplicateMatchRunner:
             losses=1 if second_win else 0,
         )
         opponent_aggregate = first_opponent_aggregate + second_opponent_aggregate
-        transcript = (*first_record.transcript, *second_record.transcript)
-        anti_report = self.anti_cipher_gate.evaluate_utterances(transcript)
+        candidate_utterances: list[str] = []
+        for record, seats in (
+            (first_record, first_seats),
+            (second_record, second_seats),
+        ):
+            if record.speech_by_seat:
+                for seat in seats:
+                    candidate_utterances.extend(record.speech_by_seat.get(str(seat), ()))
+            else:
+                candidate_utterances.extend(record.transcript)
+        anti_report = self.anti_cipher_gate.evaluate_utterances(candidate_utterances)
         return PairedMatchResult(
             preset=dict(preset),
             first_candidate_side=first_side,
@@ -493,6 +514,7 @@ class DuplicateMatchRunner:
             opponent=opponent_aggregate,
             anti_cipher_passed=anti_report.passed,
             anti_cipher_score=anti_report.score,
+            anti_cipher_violations=anti_report.violations,
         )
 
     def run(self, presets: Sequence[Mapping[str, Any]]) -> DuplicateRunResult:
@@ -502,27 +524,36 @@ class DuplicateMatchRunner:
         candidate_good = SeatAggregate()
         candidate_evil = SeatAggregate()
         anti_scores: list[float] = []
+        anti_violations: list[str] = []
         for pair in pairs:
             candidate = candidate + pair.candidate
             opponent = opponent + pair.opponent
             anti_scores.append(pair.anti_cipher_score)
+            anti_violations.extend(pair.anti_cipher_violations)
             if pair.first_candidate_side == "good":
                 candidate_good = candidate_good + self._side_slice(pair, "good")
                 candidate_evil = candidate_evil + self._side_slice(pair, "evil")
             else:
                 candidate_good = candidate_good + self._side_slice(pair, "good")
                 candidate_evil = candidate_evil + self._side_slice(pair, "evil")
-        first_wins = [pair.candidate_good_win for pair in pairs]
-        second_wins = [pair.candidate_evil_win for pair in pairs]
+        candidate_sweeps = sum(
+            1 for pair in pairs if pair.candidate_good_win and pair.candidate_evil_win
+        )
+        opponent_sweeps = sum(
+            1
+            for pair in pairs
+            if (not pair.candidate_good_win) and (not pair.candidate_evil_win)
+        )
         return DuplicateRunResult(
             paired=pairs,
             candidate=candidate,
             opponent=opponent,
             candidate_good=candidate_good,
             candidate_evil=candidate_evil,
-            mcnemar_p=mcnemar_paired_p(first_wins, second_wins),
+            mcnemar_p=two_sided_mcnemar_p(candidate_sweeps, opponent_sweeps),
             anti_cipher_passed=all(pair.anti_cipher_passed for pair in pairs),
             anti_cipher_score=sum(anti_scores) / len(anti_scores) if anti_scores else 0.0,
+            anti_cipher_violations=tuple(dict.fromkeys(anti_violations)),
         )
 
     @staticmethod
