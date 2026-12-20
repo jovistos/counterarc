@@ -50,6 +50,8 @@ class PlannedAction:
     metadata: Mapping[str, Any] = field(default_factory=dict)
     continuation_lower: float | None = None
     continuation_upper: float | None = None
+    unconditional_signal_lower: float | None = None
+    unconditional_signal_upper: float | None = None
 
     def shield_candidate(self) -> dict[str, Any]:
         lower = (
@@ -62,12 +64,24 @@ class PlannedAction:
             if self.continuation_upper is None
             else float(self.continuation_upper)
         )
+        sig_lower = (
+            self.unconditional_signal
+            if self.unconditional_signal_lower is None
+            else float(self.unconditional_signal_lower)
+        )
+        sig_upper = (
+            self.unconditional_signal
+            if self.unconditional_signal_upper is None
+            else float(self.unconditional_signal_upper)
+        )
         return {
             "action_id": self.action_id,
             "total_value": self.total_value,
-            "total_value_lower": self.unconditional_signal + lower,
-            "total_value_upper": self.unconditional_signal + upper,
+            "total_value_lower": sig_lower + lower,
+            "total_value_upper": sig_upper + upper,
             "unconditional_signal": self.unconditional_signal,
+            "unconditional_signal_lower": sig_lower,
+            "unconditional_signal_upper": sig_upper,
             "continuation_value": self.continuation_value,
             "continuation_value_lower": lower,
             "continuation_value_upper": upper,
@@ -355,6 +369,56 @@ class SpeculativeSignalingPlanner:
         )
         return prob_zero >= 1.0 - 1e-9
 
+    def _resolve_signal_belief_target_bounds(
+        self, candidate: ActionCandidate
+    ) -> tuple[float, float, float] | None:
+        spec = candidate.metadata.get("signal_belief_target")
+        if not isinstance(spec, Mapping):
+            return None
+        entities = [
+            str(item)
+            for item in (spec.get("entities") or ())
+            if str(item) in self.tracker.focal_space.entities
+        ]
+        target_labels = [
+            str(item)
+            for item in (spec.get("target_labels") or ())
+            if str(item) in self.tracker.focal_space.labels
+        ]
+        if not entities or not target_labels:
+            return 0.0, 0.0, 0.0
+        min_count_raw = spec.get("min_count", 1)
+        max_count_raw = spec.get("max_count")
+        min_count = max(0, int(1 if min_count_raw is None else min_count_raw))
+        max_count = None if max_count_raw is None else int(max_count_raw)
+        prob = max(
+            0.0,
+            min(
+                1.0,
+                float(
+                    self.tracker.focal_space.prob_subset_count(
+                        entities,
+                        target_labels,
+                        min_count=min_count,
+                        max_count=max_count,
+                    )
+                ),
+            ),
+        )
+        scale = float(spec.get("scale", 1.0))
+        expected = prob * scale
+        if prob <= 1e-12:
+            return 0.0, 0.0, 0.0
+        if prob >= 1.0 - 1e-12:
+            return expected, expected, expected
+        lo = min(0.0, scale)
+        hi = max(0.0, scale)
+        return (
+            expected,
+            0.25 * expected + 0.75 * lo,
+            0.25 * expected + 0.75 * hi,
+        )
+
     def _score_leaf(
         self,
         leaf: Mapping[str, Any],
@@ -571,10 +635,20 @@ class SpeculativeSignalingPlanner:
             penalty = self.commitment_breach_penalty * len(breaches)
             public_exposure += penalty
             override = candidate.metadata.get("signal_value")
+            sig_lower: float | None = None
+            sig_upper: float | None = None
             if override is not None:
                 unconditional_signal = float(override) - self.exposure_weight * penalty
             else:
-                unconditional_signal = -self.exposure_weight * public_exposure
+                belief_signal = self._resolve_signal_belief_target_bounds(candidate)
+                if belief_signal is not None:
+                    exp_sig, low_sig, high_sig = belief_signal
+                    penalty_cost = self.exposure_weight * penalty
+                    unconditional_signal = exp_sig - penalty_cost
+                    sig_lower = low_sig - penalty_cost
+                    sig_upper = high_sig - penalty_cost
+                else:
+                    unconditional_signal = -self.exposure_weight * public_exposure
             continuation, cont_lower, cont_upper = self._continuation_bounds(candidate)
             total = unconditional_signal + continuation
             scored.append(
@@ -592,6 +666,8 @@ class SpeculativeSignalingPlanner:
                     metadata=dict(candidate.metadata),
                     continuation_lower=float(cont_lower),
                     continuation_upper=float(cont_upper),
+                    unconditional_signal_lower=None if sig_lower is None else float(sig_lower),
+                    unconditional_signal_upper=None if sig_upper is None else float(sig_upper),
                 )
             )
         kept, pruned = self._apply_shield(scored)
