@@ -102,6 +102,7 @@ class AvalonSeatFactory:
     embedder: Any | None = None
     seed: int = 0
     best_of_n: int = 1
+    enable_probe: bool = False
 
     def __call__(
         self,
@@ -113,7 +114,11 @@ class AvalonSeatFactory:
         _ = side
         seat_index = int(str(seat).split("_")[-1])
         client = self.client or LLMClient(provider="stub")
-        probe_client = None if getattr(client, "is_stub", True) else client
+        probe_client = (
+            client
+            if (self.enable_probe and not getattr(client, "is_stub", True))
+            else None
+        )
         sanitizer = AvalonDraftSanitizer(num_players=plugin.env.num_players)
         public_space = getattr(plugin, "public_space", None)
         focal_space = None

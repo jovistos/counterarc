@@ -223,7 +223,7 @@ class AvalonEnvPlugin:
             group = tuple(informed_evil)
             visible_payload = {
                 "visible_evil": list(group),
-                "secret_terms": ["hidden teammate", "evil team"],
+                "secret_terms": ["hidden teammate", "informed evil"],
             }
             events.append(
                 ObservationEvent(
@@ -392,12 +392,19 @@ class AvalonEnvPlugin:
         return self.constraint_history()
 
     def _apply_public_task_constraint(
-        self, team: Sequence[str], num_fails: int
+        self,
+        team: Sequence[str],
+        num_fails: int,
+        *,
+        sabotage_rate: float = 0.75,
     ) -> SubsetCountConstraint:
+        clean_team = tuple(str(seat) for seat in team)
+        observed = max(0, int(num_fails))
+        rate = max(0.01, min(0.99, float(sabotage_rate)))
         constraint = SubsetCountConstraint(
-            entities=frozenset(str(seat) for seat in team),
+            entities=frozenset(clean_team),
             target_labels=EVIL_LABELS,
-            min_count=max(0, int(num_fails)),
+            min_count=observed,
             reason="Anonymous public task outcome.",
         )
         self._constraints.append(constraint)
@@ -409,7 +416,47 @@ class AvalonEnvPlugin:
             seat: self._prune_dead_worlds(space)
             for seat, space in self._focal_spaces.items()
         }
+        self._apply_task_soft_likelihood(self.public_space, clean_team, observed, rate)
+        for space in self._focal_spaces.values():
+            self._apply_task_soft_likelihood(space, clean_team, observed, rate)
         return constraint
+
+    @staticmethod
+    def _apply_task_soft_likelihood(
+        space: ConstraintSpace,
+        team: Sequence[str],
+        observed: int,
+        rate: float,
+    ) -> None:
+        if space.conflict_detected:
+            return
+        cols = [space.entities.index(seat) for seat in team if seat in space.entities]
+        target_indices = [
+            space.labels.index(label)
+            for label in EVIL_LABELS
+            if label in space.labels
+        ]
+        if not cols or not target_indices:
+            return
+        counts = np.isin(space.label_matrix[:, cols], target_indices).sum(axis=1)
+        likelihoods = np.asarray(
+            [
+                0.0
+                if int(c) < observed
+                else (
+                    math.comb(int(c), observed)
+                    * (rate**observed)
+                    * ((1.0 - rate) ** (int(c) - observed))
+                )
+                for c in counts
+            ],
+            dtype=float,
+        )
+        if bool(np.any(likelihoods > 0.0)):
+            try:
+                space.apply_world_likelihoods(likelihoods, likelihood_floor=1e-3)
+            except (KeyError, ValueError):
+                pass
 
     @staticmethod
     def _prune_dead_worlds(space: ConstraintSpace) -> ConstraintSpace:
@@ -584,25 +631,161 @@ class AvalonEnvPlugin:
         )
 
     # -- Legal action construction -------------------------------------
+    def _public_team_taint_stats(
+        self, actor: str, team: Sequence[str]
+    ) -> tuple[float, bool]:
+        """Returns ``(excess_other_taint, provably_team_tainted)`` from public state only."""
+        clean_team = [
+             (self.seat_ids[int(m)] if str(m).isdigit() else str(m))
+            for m in team
+        ]
+        other_members = [member for member in clean_team if member != str(actor)]
+        required = int(
+            self.env.num_fails_for_quest[
+                min(int(self.env.turn), len(self.env.num_fails_for_quest) - 1)
+            ]
+        )
+        provably_tainted = False
+        if clean_team and not self.public_space.conflict_detected:
+            try:
+                p_team_req = float(
+                    self.public_space.prob_subset_count(
+                        clean_team, EVIL_LABELS, min_count=required
+                    )
+                )
+                provably_tainted = p_team_req >= 1.0 - 1e-9
+            except (KeyError, ValueError):
+                provably_tainted = False
+
+        k_other = len(other_members)
+        if k_other <= 0 or self.public_space.conflict_detected:
+            return 0.0, provably_tainted
+
+        num_good = int(self.env.num_good)
+        if k_other > num_good:
+            prior_other_taint = 1.0
+        else:
+            prior_other_taint = 1.0 - (
+                math.comb(num_good, k_other) / math.comb(self.num_players, k_other)
+            )
+        try:
+            current_other_taint = float(
+                self.public_space.prob_subset_count(
+                    other_members, EVIL_LABELS, min_count=1
+                )
+            )
+        except (KeyError, ValueError):
+            current_other_taint = prior_other_taint
+        excess = max(-1.0, min(1.0, current_other_taint - prior_other_taint))
+        if abs(excess) < 1e-6:
+            excess = 0.0
+        return excess, provably_tainted
+
+    def _action_label_likelihoods(
+        self,
+        *,
+        actor: str,
+        team: Sequence[str],
+        action_kind: str,
+        round_index: int = 0,
+    ) -> dict[str, float]:
+        clean_team = [
+            (self.seat_ids[int(m)] if str(m).isdigit() else str(m))
+            for m in team
+        ]
+        self_included = str(actor) in clean_team
+        excess_taint, provably_tainted = self._public_team_taint_stats(actor, clean_team)
+        impossible_clean_for_good = (not self_included) and (
+            len(clean_team) > int(self.env.num_good) - 1
+        )
+        labels, _ = self._labels_and_counts()
+        result: dict[str, float] = {}
+
+        if action_kind == "proposal":
+            for label in labels:
+                if self_included:
+                    base = 0.55 if label in EVIL_LABELS else 0.56
+                elif impossible_clean_for_good:
+                    if label == "Merlin":
+                        base = 0.08
+                    elif label in EVIL_LABELS:
+                        base = 0.48
+                    else:
+                        base = 0.15
+                else:
+                    base = 0.45 if label in EVIL_LABELS else 0.44
+
+                if label == "Merlin":
+                    val = base - 0.42 * excess_taint
+                    if provably_tainted:
+                        val = min(val, 0.10)
+                elif label in EVIL_LABELS:
+                    val = base + 0.25 * excess_taint
+                    if provably_tainted:
+                        val = max(val, 0.62)
+                else:
+                    val = base - 0.30 * excess_taint
+                    if provably_tainted:
+                        val = min(val, 0.18)
+                result[label] = max(0.02, min(0.98, val))
+            return result
+
+        forced_hammer = int(round_index) >= int(self.env.config.MAX_ROUNDS) - 1
+        taint_scale = 0.35 if forced_hammer else 1.0
+        eff_taint = excess_taint * taint_scale
+
+        for label in labels:
+            if self_included:
+                if label == "Merlin":
+                    p_app = 0.72 - 0.45 * eff_taint
+                    if provably_tainted and not forced_hammer:
+                        p_app = min(p_app, 0.18)
+                elif label in EVIL_LABELS:
+                    p_app = 0.72 + 0.18 * eff_taint
+                    if provably_tainted and not forced_hammer:
+                        p_app = max(p_app, 0.76)
+                else:
+                    p_app = 0.72 - 0.32 * eff_taint
+                    if provably_tainted and not forced_hammer:
+                        p_app = min(p_app, 0.28)
+            elif impossible_clean_for_good and not forced_hammer:
+                if label == "Merlin":
+                    p_app = 0.08 - 0.15 * eff_taint
+                elif label in EVIL_LABELS:
+                    p_app = 0.68 + 0.18 * eff_taint
+                else:
+                    p_app = 0.16 - 0.15 * eff_taint
+            else:
+                if label == "Merlin":
+                    p_app = 0.36 - 0.45 * eff_taint
+                    if provably_tainted and not forced_hammer:
+                        p_app = min(p_app, 0.10)
+                elif label in EVIL_LABELS:
+                    p_app = 0.46 + 0.32 * eff_taint
+                    if provably_tainted and not forced_hammer:
+                        p_app = max(p_app, 0.76)
+                else:
+                    p_app = 0.40 - 0.35 * eff_taint
+                    if provably_tainted and not forced_hammer:
+                        p_app = min(p_app, 0.16)
+
+            p_app = max(0.02, min(0.98, p_app))
+            result[label] = p_app if action_kind == "vote_approve" else (1.0 - p_app)
+        return result
+
     def _likelihoods_for_self_inclusion(
         self, *, self_included: bool, action_kind: str
     ) -> dict[str, float]:
         labels, _ = self._labels_and_counts()
         result: dict[str, float] = {}
         for label in labels:
-            if label in EVIL_LABELS:
-                base = 0.66 if self_included else 0.34
+            if action_kind == "proposal":
+                base = (0.55 if label in EVIL_LABELS else 0.56) if self_included else 0.44
+            elif action_kind == "vote_approve":
+                base = 0.72 if self_included else (0.46 if label in EVIL_LABELS else 0.40)
             else:
-                base = 0.56 if self_included else 0.44
-            if action_kind == "vote_approve":
-                base = 0.72 if self_included else 0.40
-                if label in EVIL_LABELS and not self_included:
-                    base = 0.32
-            elif action_kind == "vote_reject":
-                base = 0.28 if self_included else 0.60
-                if label in EVIL_LABELS and not self_included:
-                    base = 0.68
-            result[label] = max(0.01, min(0.99, base))
+                base = 0.28 if self_included else (0.54 if label in EVIL_LABELS else 0.60)
+            result[label] = max(0.02, min(0.98, base))
         return result
 
     # -- Outcome branch metadata ---------------------------------------
@@ -611,13 +794,6 @@ class AvalonEnvPlugin:
 
     def _failure_count(self) -> int:
         return sum(1 for result in self.env.quest_results if not bool(result))
-
-    def _team_evil_count(self, team: Sequence[str]) -> int:
-        return sum(
-            1
-            for member in team
-            if not bool(self.env.is_good[self.seat_index(str(member))])
-        )
 
     @staticmethod
     def _leaf_state(
@@ -668,9 +844,33 @@ class AvalonEnvPlugin:
             return (1.0 - fail_probability) * 1.0 + fail_probability * 0.2
         return (1.0 - fail_probability) * 0.2 + fail_probability * 0.9
 
-    def _rejection_continuation_value(self) -> float:
+    def _actor_knows_zero_evil(self, actor: str, team: Sequence[str]) -> bool:
+        space = self._focal_spaces.get(str(actor))
+        if space is None or space.conflict_detected:
+            return False
+        try:
+            prob_zero = float(
+                space.prob_subset_count([str(member) for member in team], EVIL_LABELS, max_count=0)
+            )
+        except (KeyError, ValueError):
+            return False
+        return prob_zero >= 1.0 - 1e-9
+
+    def _rejection_continuation_value(self, *, team_size: int | None = None) -> float:
         round_index = int(self.env.round)
-        return max(0.15, 0.55 - 0.09 * float(round_index))
+        k = int(team_size if team_size is not None else self.env.get_team_size())
+        size_penalty = 0.14 * max(0, k - 2)
+        hammer_penalty = (
+            0.05 if round_index >= int(self.env.config.MAX_ROUNDS) - 2 else 0.0
+        )
+        return max(
+            0.16,
+            0.58 - size_penalty - 0.08 * float(round_index) - hammer_penalty,
+        )
+
+    def _rejection_leaf(self, *, team_size: int | None = None) -> dict[str, float]:
+        rejected_value = self._rejection_continuation_value(team_size=team_size)
+        return self._leaf_state(rejected_value, confidence=0.85, risk=0.06)
 
     def _proposal_approval_probability(self, actor: str, team: Sequence[str]) -> float:
         if int(self.env.round) >= int(self.env.config.MAX_ROUNDS) - 1:
@@ -686,39 +886,43 @@ class AvalonEnvPlugin:
     ) -> tuple[dict[str, Any], ...]:
         good_successes = self._good_successes()
         failures = self._failure_count()
-        team_evil_count = self._team_evil_count(team)
-        all_good_team = team_evil_count == 0
         required_failures = int(
             self.env.num_fails_for_quest[min(int(self.env.turn), len(self.env.num_fails_for_quest) - 1)]
         )
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
-        approved_terminal = bool(good_successes == 2 and all_good_team)
-        if failures == 2 and team_evil_count >= required_failures:
-            approved_terminal = True
-        approved_value = self._approved_team_value(
-            actor_is_good=actor_is_good,
-            team_evil_count=team_evil_count,
-            required_failures=required_failures,
+        evil_surrender = (
+            not actor_is_good
+            and good_successes == 2
+            and self._actor_knows_zero_evil(actor, team)
         )
-        rejected_value = self._rejection_continuation_value()
+        sabotage_rate = 0.95 if failures == 2 else (0.80 if actor_is_good else 0.85)
+        rejected_leaf = self._rejection_leaf(team_size=len(team))
         approved_probability = max(0.0, min(1.0, float(approval_probability)))
         return (
             {
                 "outcome": "approved",
                 "probability": approved_probability,
-                "terminal": approved_terminal,
-                "leaf": self._leaf_state(
-                    approved_value,
-                    confidence=1.0 if all_good_team else 0.65,
-                ),
-                "match_point": bool(good_successes == 2),
+                "terminal": bool(evil_surrender),
+                "leaf": self._leaf_state(0.5, confidence=0.85),
+                "belief_eval": {
+                    "entities": [str(member) for member in team],
+                    "target_labels": sorted(EVIL_LABELS),
+                    "required_count": required_failures,
+                    "sabotage_rate": sabotage_rate,
+                    "clean_value": 1.0 if actor_is_good else 0.10,
+                    "tainted_value": (0.02 if failures == 2 else 0.10)
+                    if actor_is_good
+                    else 0.95,
+                    "risk_scale": 0.15,
+                },
+                "match_point": bool(good_successes == 2 or failures == 2),
             },
             {
                 "outcome": "rejected",
                 "probability": 1.0 - approved_probability,
                 "terminal": False,
-                "leaf": self._leaf_state(rejected_value, confidence=0.6),
-                "match_point": bool(good_successes == 2),
+                "leaf": rejected_leaf,
+                "match_point": bool(good_successes == 2 or failures == 2),
             },
         )
 
@@ -732,40 +936,45 @@ class AvalonEnvPlugin:
     ) -> tuple[dict[str, Any], ...]:
         good_successes = self._good_successes()
         failures = self._failure_count()
-        team_evil_count = self._team_evil_count(team)
-        all_good_team = team_evil_count == 0
         required_failures = int(
             self.env.num_fails_for_quest[min(int(self.env.turn), len(self.env.num_fails_for_quest) - 1)]
         )
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
-        approved_terminal = bool(good_successes == 2 and all_good_team)
-        if failures == 2 and team_evil_count >= required_failures:
-            approved_terminal = True
-        approved_value = self._approved_team_value(
-            actor_is_good=actor_is_good,
-            team_evil_count=team_evil_count,
-            required_failures=required_failures,
+        evil_surrender = (
+            approved_action
+            and not actor_is_good
+            and good_successes == 2
+            and self._actor_knows_zero_evil(actor, team)
         )
-        rejected_value = self._rejection_continuation_value()
+        sabotage_rate = 0.95 if failures == 2 else (0.80 if actor_is_good else 0.85)
+        rejected_leaf = self._rejection_leaf(team_size=len(team))
         approved_probability = max(0.0, min(1.0, float(approval_probability)))
         return (
             {
                 "outcome": "approved",
                 "probability": approved_probability,
-                "terminal": approved_terminal,
-                "leaf": self._leaf_state(
-                    approved_value,
-                    confidence=1.0 if all_good_team else 0.65,
-                ),
-                "match_point": bool(good_successes == 2),
+                "terminal": bool(evil_surrender),
+                "leaf": self._leaf_state(0.5, confidence=0.85),
+                "belief_eval": {
+                    "entities": [str(member) for member in team],
+                    "target_labels": sorted(EVIL_LABELS),
+                    "required_count": required_failures,
+                    "sabotage_rate": sabotage_rate,
+                    "clean_value": 1.0 if actor_is_good else 0.10,
+                    "tainted_value": (0.02 if failures == 2 else 0.10)
+                    if actor_is_good
+                    else 0.95,
+                    "risk_scale": 0.15,
+                },
+                "match_point": bool(good_successes == 2 or failures == 2),
                 "ballot": bool(approved_action),
             },
             {
                 "outcome": "rejected",
                 "probability": 1.0 - approved_probability,
                 "terminal": False,
-                "leaf": self._leaf_state(rejected_value, confidence=0.6),
-                "match_point": bool(good_successes == 2),
+                "leaf": rejected_leaf,
+                "match_point": bool(good_successes == 2 or failures == 2),
                 "ballot": bool(approved_action),
             },
         )
@@ -776,41 +985,42 @@ class AvalonEnvPlugin:
         actor: str,
         team: Sequence[str],
         success_action: bool,
-        team_evil_count: int,
         required_failures: int,
     ) -> tuple[dict[str, Any], ...]:
         good_successes = self._good_successes()
         failures = self._failure_count()
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
-        if actor_is_good:
-            success_probability = 1.0 if success_action else 0.15
-        else:
-            success_probability = 0.15 if success_action else 0.85
-        if team_evil_count == 0 and success_action:
-            success_probability = 1.0
-        success_probability = max(0.0, min(1.0, float(success_probability)))
-        success_terminal = bool(good_successes == 2)
-        failure_terminal = bool(failures == 2)
+        needed_other_fails = max(0, int(required_failures) - (0 if success_action else 1))
+        other_members = [str(member) for member in team if str(member) != str(actor)]
         success_value = 1.0 if actor_is_good else 0.2
         failure_value = 0.2 if actor_is_good else 0.9
+        if needed_other_fails == 0:
+            # Actor's own failure card guarantees quest failure regardless of others.
+            return (
+                {
+                    "outcome": "quest_failure",
+                    "probability": 1.0,
+                    "terminal": False,
+                    "leaf": self._leaf_state(failure_value, confidence=1.0),
+                    "match_point": bool(failures == 2),
+                    "ballot": bool(success_action),
+                },
+            )
         return (
             {
-                "outcome": "quest_success",
-                "probability": success_probability,
-                "terminal": success_terminal,
-                "leaf": self._leaf_state(
-                    success_value,
-                    confidence=1.0 if team_evil_count == 0 else 0.65,
-                ),
-                "match_point": bool(good_successes == 2),
-                "ballot": bool(success_action),
-            },
-            {
-                "outcome": "quest_failure",
-                "probability": 1.0 - success_probability,
-                "terminal": failure_terminal,
-                "leaf": self._leaf_state(failure_value, confidence=0.65),
-                "match_point": bool(failures == 2),
+                "outcome": "quest_outcome",
+                "probability": 1.0,
+                "terminal": False,
+                "leaf": self._leaf_state(0.5, confidence=0.5),
+                "belief_eval": {
+                    "entities": other_members,
+                    "target_labels": sorted(EVIL_LABELS),
+                    "required_count": needed_other_fails,
+                    "sabotage_rate": 0.6,
+                    "clean_value": success_value,
+                    "tainted_value": failure_value,
+                },
+                "match_point": bool(good_successes == 2 or failures == 2),
                 "ballot": bool(success_action),
             },
         )
@@ -819,9 +1029,18 @@ class AvalonEnvPlugin:
         team = tuple(
             self.seat_ids[int(part)] for part in action_id.split(":", 1)[1].split(",") if part
         )
-        self_included = actor in team
-        likelihoods = self._likelihoods_for_self_inclusion(
-            self_included=self_included, action_kind="proposal"
+        round_index = int(stage.metadata.get("round", self.env.round))
+        likelihoods = self._action_label_likelihoods(
+            actor=actor,
+            team=team,
+            action_kind="proposal",
+            round_index=round_index,
+        )
+        actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
+        is_catastrophic = (
+            not actor_is_good
+            and self._good_successes() == 2
+            and self._actor_knows_zero_evil(actor, team)
         )
         summary = (
             f"{actor} proposes team {[self.seat_index(seat) for seat in team]} "
@@ -846,7 +1065,7 @@ class AvalonEnvPlugin:
                         "context": {
                             "team": list(team),
                             "quest": int(self.env.turn),
-                            "round": int(self.env.round),
+                            "round": round_index,
                         },
                     }
                 ],
@@ -856,17 +1075,26 @@ class AvalonEnvPlugin:
                 team=team,
                 approval_probability=self._proposal_approval_probability(actor, team),
             ),
-            catastrophic=bool(
-                not bool(self.env.is_good[self.seat_index(actor)])
-                and self._good_successes() == 2
-                and self._team_evil_count(team) == 0
-            ),
+            catastrophic=bool(is_catastrophic),
             metadata={
                 "phase": _PHASE_PROPOSAL,
                 "team": list(team),
                 "team_size": len(team),
                 "quest": int(self.env.turn),
-                "round": int(self.env.round),
+                "round": round_index,
+                **(
+                    {
+                        "catastrophic_if_zero_target": {
+                            "entities": list(team),
+                            "target_labels": sorted(EVIL_LABELS),
+                        }
+                    }
+                    if (
+                        not actor_is_good
+                        and self._good_successes() == 2
+                    )
+                    else {}
+                ),
             },
         )
 
@@ -875,10 +1103,19 @@ class AvalonEnvPlugin:
     ) -> ActionCandidate:
         team = tuple(str(member) for member in stage.metadata.get("team", ()))
         approved = action_id == "approve"
-        self_included = actor in team
-        likelihoods = self._likelihoods_for_self_inclusion(
-            self_included=self_included,
+        round_index = int(stage.metadata.get("round", self.env.round))
+        likelihoods = self._action_label_likelihoods(
+            actor=actor,
+            team=team,
             action_kind="vote_approve" if approved else "vote_reject",
+            round_index=round_index,
+        )
+        actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
+        is_catastrophic = (
+            approved
+            and not actor_is_good
+            and self._good_successes() == 2
+            and self._actor_knows_zero_evil(actor, team)
         )
         summary = f"{actor} {'approves' if approved else 'rejects'} the current team."
         approval_probability = 0.62 if actor in team else 0.50
@@ -901,7 +1138,7 @@ class AvalonEnvPlugin:
                         "context": {
                             "team": list(team),
                             "quest": int(self.env.turn),
-                            "round": int(self.env.round),
+                            "round": round_index,
                         },
                     }
                 ],
@@ -912,22 +1149,31 @@ class AvalonEnvPlugin:
                 approved_action=approved,
                 approval_probability=(
                     1.0
-                    if int(self.env.round) >= int(self.env.config.MAX_ROUNDS) - 1
+                    if round_index >= int(self.env.config.MAX_ROUNDS) - 1
                     else (0.55 if approved else 0.45)
                 ),
             ),
-            catastrophic=bool(
-                approved
-                and not bool(self.env.is_good[self.seat_index(actor)])
-                and self._good_successes() == 2
-                and self._team_evil_count(team) == 0
-            ),
+            catastrophic=bool(is_catastrophic),
             metadata={
                 "phase": _PHASE_TEAM_VOTE,
                 "team": list(team),
                 "ballot": 1 if approved else 0,
                 "quest": int(self.env.turn),
-                "round": int(self.env.round),
+                "round": round_index,
+                **(
+                    {
+                        "catastrophic_if_zero_target": {
+                            "entities": list(team),
+                            "target_labels": sorted(EVIL_LABELS),
+                        }
+                    }
+                    if (
+                        approved
+                        and not actor_is_good
+                        and self._good_successes() == 2
+                    )
+                    else {}
+                ),
             },
         )
 
@@ -948,7 +1194,6 @@ class AvalonEnvPlugin:
                 actor=actor,
                 team=team,
                 success_action=success,
-                team_evil_count=self._team_evil_count(team),
                 required_failures=int(self.env.num_fails_for_quest[int(self.env.turn)]),
             ),
             catastrophic=bool(
@@ -1128,6 +1373,13 @@ class AvalonEnvPlugin:
             self._record_counter(actor, "self_excluding_proposals")
         self._record_counter(actor, "proposals")
         team_numbers = sorted(int(member) for member in indices)
+        round_index = int(stage.metadata.get("round", self.env.round))
+        proposal_likelihoods = self._action_label_likelihoods(
+            actor=actor,
+            team=team,
+            action_kind="proposal",
+            round_index=round_index,
+        )
         return [
             ObservationEvent(
                 event_id=f"proposal_{step}",
@@ -1142,22 +1394,17 @@ class AvalonEnvPlugin:
                     "leader": actor,
                     "team": team_numbers,
                     "quest": quest,
-                    "round": int(stage.metadata.get("round", self.env.round)),
+                    "round": round_index,
                     "action_observations": [
                         {
                             "actor_id": actor,
                             "action": decision.action_id,
                             "legal_actions": list(stage.action_ids),
-                            "public_label_likelihoods": self._likelihoods_for_self_inclusion(
-                                self_included=actor in team,
-                                action_kind="proposal",
-                            ),
+                            "public_label_likelihoods": proposal_likelihoods,
                             "context": {
                                 "team": team_numbers,
                                 "quest": quest,
-                                "round": int(
-                                    stage.metadata.get("round", self.env.round)
-                                ),
+                                "round": round_index,
                             },
                         }
                     ],
@@ -1183,20 +1430,23 @@ class AvalonEnvPlugin:
         )
         _phase, _done, approved = result
         team = tuple(str(member) for member in stage.metadata.get("team", ()))
+        round_index = int(stage.metadata.get("round", 0))
         action_observations = [
             {
                 "actor_id": seat,
                 "action": "approve" if ballots[seat] else "reject",
                 "legal_actions": ["approve", "reject"],
-                "public_label_likelihoods": self._likelihoods_for_self_inclusion(
-                    self_included=seat in team,
+                "public_label_likelihoods": self._action_label_likelihoods(
+                    actor=seat,
+                    team=team,
                     action_kind="vote_approve" if ballots[seat] else "vote_reject",
+                    round_index=round_index,
                 ),
                 "approval": bool(ballots[seat]),
                 "context": {
                     "team": list(team),
                     "quest": int(stage.metadata.get("quest", 0)),
-                    "round": int(stage.metadata.get("round", 0)),
+                    "round": round_index,
                     "approved": bool(approved),
                 },
             }
@@ -1256,11 +1506,16 @@ class AvalonEnvPlugin:
                 if card == 0:
                     self._record_counter(seat, "double_fail_quests")
         self._apply_public_task_constraint(team, int(num_fails))
-        self._record_belief_queries(quest_before)
         constraint_payload = {
             "entities": list(team),
             "target_labels": sorted(EVIL_LABELS),
             "min_count": int(num_fails),
+        }
+        likelihood_payload = {
+            "entities": list(team),
+            "target_labels": sorted(EVIL_LABELS),
+            "observed_count": int(num_fails),
+            "event_rate": 0.75,
         }
         return [
             ObservationEvent(
@@ -1281,6 +1536,7 @@ class AvalonEnvPlugin:
                     "num_fails": int(num_fails),
                     "success": bool(success),
                     "subset_constraint": constraint_payload,
+                    "subset_likelihood": likelihood_payload,
                 },
             )
         ]
@@ -1352,23 +1608,97 @@ class AvalonEnvPlugin:
         return tuple(events)
 
     # -- Calibrated per-round belief queries ----------------------------
-    def _record_belief_queries(self, quest: int) -> None:
-        """Scores current focal posteriors against truth without timeline writes."""
+    def _agent_marginals_for_belief_query(
+        self, observer: str, agent: Any | None
+    ) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+        """Returns ``(evil_probs, merlin_probs)`` from the seat's own belief state."""
+        tracker = getattr(agent, "belief_tracker", None) if agent is not None else None
+        if tracker is not None and hasattr(tracker, "posterior"):
+            marginals = tracker.posterior("focal")
+            evil_probs = {
+                target: sum(
+                    float(marginals.get(target, {}).get(label, 0.0))
+                    for label in EVIL_LABELS
+                )
+                for target in self.seat_ids
+            }
+            merlin_probs = {
+                target: float(marginals.get(target, {}).get("Merlin", 0.0))
+                for target in self.seat_ids
+            }
+            return evil_probs, merlin_probs
+
+        believed_fn = getattr(agent, "get_believed_sides", None) if agent is not None else None
+        if not callable(believed_fn) and agent is not None:
+            inner = getattr(agent, "opponent", None)
+            believed_fn = getattr(inner, "get_believed_sides", None) if inner is not None else None
+        if callable(believed_fn):
+            try:
+                raw_good = list(believed_fn())
+            except Exception:  # noqa: BLE001 - opponent belief query failure falls back to prior
+                raw_good = []
+            if len(raw_good) == len(self.seat_ids):
+                evil_probs = {
+                    seat: max(0.0, min(1.0, 1.0 - float(raw_good[idx])))
+                    for idx, seat in enumerate(self.seat_ids)
+                }
+                return evil_probs, None
+
+        # Uninformed fallback prior for simple/random participants without belief models.
+        prior_evil = float(self.env.num_evil) / max(1, int(self.env.num_players))
+        return {seat: prior_evil for seat in self.seat_ids}, None
+
+    def record_agent_beliefs(
+        self,
+        agents: Mapping[str, Any],
+        events: Sequence[ObservationEvent],
+    ) -> None:
+        """Scores each seat's own posterior after quest outcomes are observed."""
+        for event in events:
+            if event.kind == "quest_outcome":
+                quest = int(event.payload.get("quest", 0))
+                self._record_belief_queries(quest, agents=agents)
+
+    def _record_belief_queries(
+        self, quest: int, *, agents: Mapping[str, Any] | None = None
+    ) -> None:
+        """Scores current per-agent focal posteriors against truth without timeline writes."""
         roles = self.seat_roles()
         factions = self.seat_factions()
         labels, _counts = self._labels_and_counts()
         has_merlin = "Merlin" in labels
         for observer in self.seat_ids:
-            marginals = self._focal_spaces[observer].marginals()
+            if agents is not None:
+                evil_probs, merlin_probs = self._agent_marginals_for_belief_query(
+                    observer, agents.get(observer)
+                )
+            else:
+                marginals = self._focal_spaces[observer].marginals()
+                evil_probs = {
+                    target: sum(
+                        float(marginals.get(target, {}).get(label, 0.0))
+                        for label in EVIL_LABELS
+                    )
+                    for target in self.seat_ids
+                }
+                merlin_probs = (
+                    {
+                        target: float(marginals.get(target, {}).get("Merlin", 0.0))
+                        for target in self.seat_ids
+                    }
+                    if has_merlin
+                    else None
+                )
             count = 0
             brier_total = 0.0
+            side_count = 0
+            side_total = 0.0
+            role_count = 0
+            role_total = 0.0
             for target in self.seat_ids:
                 if target == observer:
                     continue
-                probabilities = marginals.get(target, {})
-                evil_probability = sum(
-                    float(probabilities.get(label, 0.0)) for label in EVIL_LABELS
-                )
+                evil_probability = float((evil_probs or {}).get(target, 0.5))
                 side_truth = 1.0 if factions[target] == "evil" else 0.0
                 side_brier = (evil_probability - side_truth) ** 2
                 self.belief_queries.append(
@@ -1385,8 +1715,10 @@ class AvalonEnvPlugin:
                 )
                 count += 1
                 brier_total += side_brier
-                if has_merlin:
-                    merlin_probability = float(probabilities.get("Merlin", 0.0))
+                side_count += 1
+                side_total += side_brier
+                if has_merlin and merlin_probs is not None:
+                    merlin_probability = float(merlin_probs.get(target, 0.0))
                     merlin_truth = 1.0 if roles[target] == "Merlin" else 0.0
                     merlin_brier = (merlin_probability - merlin_truth) ** 2
                     self.belief_queries.append(
@@ -1403,9 +1735,20 @@ class AvalonEnvPlugin:
                     )
                     count += 1
                     brier_total += merlin_brier
+                    role_count += 1
+                    role_total += merlin_brier
             state = self._metrics[observer]
             state["brier_count"] = int(state["brier_count"]) + count
             state["brier_sum"] = float(state["brier_sum"]) + brier_total
+            state["counters"]["side_brier_count"] += side_count
+            state["sums"]["side_brier_sum"] = (
+                float(state["sums"].get("side_brier_sum", 0.0)) + side_total
+            )
+            if role_count > 0:
+                state["counters"]["role_brier_count"] += role_count
+                state["sums"]["role_brier_sum"] = (
+                    float(state["sums"].get("role_brier_sum", 0.0)) + role_total
+                )
 
     def belief_query_history(self) -> tuple[dict[str, Any], ...]:
         return tuple(dict(row) for row in self.belief_queries)
