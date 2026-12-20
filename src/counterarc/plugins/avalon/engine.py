@@ -1,4 +1,16 @@
-"""Vendored, instance-isolated rules state machine.
+"""Vendored, instance-isolated Avalon rules state machine.
+
+Adapted from the Avalon-LLM / AvalonBench environment implementation:
+- Repository: https://github.com/jonathanmli/Avalon-LLM
+- Original Authors: Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu
+  (with Weiqin Chen, Guanzhi Wang, Xiusi Chen, Wei Cheng, and Yisong Yue on
+  the Strategist follow-up).
+- Papers:
+  * Light, J., Cai, M., Shen, S., & Hu, Z. (2023). "AvalonBench: Evaluating
+    LLMs Playing the Game of Avalon." arXiv:2310.05036.
+  * Light, J., Cai, M., Chen, W., Wang, G., Chen, X., Cheng, W., Yue, Y., &
+    Hu, Z. (2025). "Strategist: Self-improvement of LLM Decision Making via
+    Bi-Level Tree Search." ICLR 2025, arXiv:2408.10635.
 
 The rules match the upstream engine: quest sizes, fail requirements, phase
 order, role visibility, and victory conditions are unchanged. Two upstream

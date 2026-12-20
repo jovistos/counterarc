@@ -19,7 +19,7 @@
 - **The Persuasion Paradox**: Merlin knows who Evil is, yet must persuade Good teammates using *only* publicly defensible arguments—because if Merlin appears suspiciously well-informed, the Assassin can win the game for Evil at the terminal assassination stage even after Good completes three quests.
 - **Simultaneous coalition coordination**: Two informed evil players on a 1-fail quest must coordinate without side-channel communication to avoid a catastrophic double-fail.
 
-CounterArc vendors an **instance-isolated** Avalon rules engine (`plugins/avalon/engine.py`) and wraps it in `AvalonEnvPlugin`, keeping every Avalon term strictly behind the plugin boundary.
+CounterArc vendors an **instance-isolated** Avalon rules engine (`plugins/avalon/engine.py`, adapted from `jonathanmli/Avalon-LLM` / AvalonBench, Light et al., 2023, arXiv:2310.05036; Light et al., ICLR 2025, arXiv:2408.10635) and wraps it in `AvalonEnvPlugin`, keeping every Avalon term strictly behind the plugin boundary.
 
 ---
 

@@ -1,8 +1,10 @@
 """Deterministic Avalon variant decks and locked splits.
 
-The role compositions and quest schedules match the upstream variant tables.
-Three disjoint splits are exposed: ``train``, ``val``, and ``holdout``. A
-compatibility loader reads the upstream
+The role compositions and quest schedules match the upstream Avalon-LLM /
+AvalonBench variant tables (https://github.com/jonathanmli/Avalon-LLM;
+Light et al., 2023, arXiv:2310.05036; Light et al., ICLR 2025,
+arXiv:2408.10635). Three disjoint splits are exposed: ``train``, ``val``,
+and ``holdout``. A compatibility loader reads the upstream
 ``presets_5p_crossplay_15_seed0.json`` file without rewriting its role order.
 """
 

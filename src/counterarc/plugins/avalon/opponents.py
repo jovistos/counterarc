@@ -1,9 +1,19 @@
 """Self-contained Avalon baseline anchors for external cross-play.
 
-``NaiveRuleOpponent`` vendors the upstream rule-based servants/Merlin/minions/
-assassins with two changes: each instance owns a ``random.Random`` instead of
-seeding the global RNG, and Morgana/Mordred/Oberon receive a deterministic
-extension of the naive policy so all supported variants have full anchors.
+``NaiveRuleOpponent`` vendors and extends the rule-based baseline agents
+(servants, Merlin, minions, assassins) from the Avalon-LLM / AvalonBench
+repository:
+- Repository: https://github.com/jonathanmli/Avalon-LLM
+- Original Authors: Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu
+- Paper: Light, J., Cai, M., Shen, S., & Hu, Z. (2023). "AvalonBench:
+  Evaluating LLMs Playing the Game of Avalon." arXiv:2310.05036 (and Light
+  et al., ICLR 2025, "Strategist: Self-improvement of LLM Decision Making via
+  Bi-Level Tree Search", arXiv:2408.10635).
+
+Two changes are made at the vendoring boundary: each instance owns a
+``random.Random`` instead of seeding the global RNG, and Morgana/Mordred/Oberon
+receive a deterministic extension of the naive policy so all supported variants
+have full anchors.
 
 ``FlatTranscriptLLMOpponent`` is the ``A0`` reference: a single rolling public
 transcript plus a private role header, with no memory engine and no CounterArc
