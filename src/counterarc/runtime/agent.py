@@ -543,7 +543,7 @@ class CounterArcAgent:
     def _default_query(self) -> RetrievalQuery:
         return RetrievalQuery(
             pov=POVSpec.single(self.seat_id),
-            top_k_episodes=32,
+            top_k_episodes=96,
             fallback_on_empty_mentions="all",
             skip_semantic_scoring=True,
         )
@@ -982,7 +982,7 @@ class CounterArcAgent:
         except (TypeError, ValueError):
             return int(self.timeline.info().head_step) + 1
 
-    def _timeline_context_text(self, step: int, limit: int = 10) -> str:
+    def _timeline_context_text(self, step: int, limit: int = 64) -> str:
         lines = ["Recent canonarc timeline:"]
         try:
             context = self.timeline.retrieve_context(
