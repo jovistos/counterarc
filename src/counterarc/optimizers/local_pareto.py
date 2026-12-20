@@ -153,21 +153,28 @@ class LocalParetoBackend:
         *,
         generation: int,
         parent_ids: Sequence[str],
+        val_evaluation: BatchEvalResult | None = None,
     ) -> CandidateRecord:
-        objectives = dict(evaluation.aggregate_objectives)
+        scored_eval = val_evaluation if val_evaluation is not None else evaluation
+        objectives = dict(scored_eval.aggregate_objectives)
         if not objectives:
-            objectives = {"score": float(evaluation.primary_score)}
+            objectives = {"score": float(scored_eval.primary_score)}
         candidate_id = f"gen_{int(generation):04d}_cand_{self._index:03d}"
         if self.archive is None:
             self._index += 1
+        meta = dict(evaluation.metadata)
+        if val_evaluation is not None:
+            meta["train_score"] = float(evaluation.primary_score)
+            meta["train_objectives"] = dict(evaluation.aggregate_objectives)
+            meta["val_score"] = float(val_evaluation.primary_score)
         return CandidateRecord(
             candidate_id=candidate_id,
             genome=genome,
             objective_scores=objectives,
-            score=float(evaluation.primary_score),
+            score=float(scored_eval.primary_score),
             generation=int(generation),
             parent_ids=tuple(str(parent) for parent in parent_ids),
-            metadata=dict(evaluation.metadata),
+            metadata=meta,
         )
 
     def _select_parent(
@@ -221,13 +228,18 @@ class LocalParetoBackend:
             self._index = self._next_archive_index()
 
         slots = tuple(config.target_slots)
+        has_val = bool(config.val_scenarios)
         initial_eval = evaluate(initial_genome, config.scenarios)
+        initial_val = (
+            evaluate(initial_genome, config.val_scenarios) if has_val else None
+        )
         self._evaluations[initial_genome.genome_id] = initial_eval
         initial_record = self._record(
             initial_genome,
             initial_eval,
             generation=0,
             parent_ids=initial_genome.parent_ids,
+            val_evaluation=initial_val,
         )
         initial_ref = self._archive_candidate(initial_record, initial_eval)
         if initial_ref is not None:
@@ -276,12 +288,16 @@ class LocalParetoBackend:
                 parent_ids=(parent.genome.genome_id,),
             )
             child_eval = evaluate(child, config.scenarios)
+            child_val = (
+                evaluate(child, config.val_scenarios) if has_val else None
+            )
             self._evaluations[child.genome_id] = child_eval
             child_record = self._record(
                 child,
                 child_eval,
                 generation=generation,
                 parent_ids=child.parent_ids,
+                val_evaluation=child_val,
             )
             child_ref = self._archive_candidate(child_record, child_eval)
             if child_ref is not None:

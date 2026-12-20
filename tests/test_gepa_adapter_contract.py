@@ -66,6 +66,58 @@ def test_local_pareto_backend_runs_multigeneration_evolution(tmp_path: Path) -> 
     assert archive.list_pareto_elites()
 
 
+def test_local_pareto_backend_selects_champion_on_val_scenarios(tmp_path: Path) -> None:
+    archive = TraceArchive(tmp_path)
+    proposer = MetaHarnessProposer(archive=archive)
+    backend = LocalParetoBackend(proposer, archive=archive)
+
+    def eval_overfit(genome, scenarios):
+        gen = genome.generation
+        is_val = any(str(s).startswith("v") for s in scenarios)
+        # Generation 1 generalizes best on val; generation 2 overfits train.
+        if is_val:
+            score = {0: 0.40, 1: 0.85, 2: 0.50}.get(gen, 0.50)
+        else:
+            score = 0.50 + 0.20 * gen
+        return BatchEvalResult.from_scenarios(
+            genome.genome_id,
+            [
+                ScenarioResult(
+                    scenario_id=str(s),
+                    score=score,
+                    objectives={"win_rate": score},
+                    reflective_cases=(
+                        ()
+                        if is_val
+                        else (
+                            ReflectiveCase(
+                                case_id=f"c-{gen}",
+                                target_slot="strategic_playbook.md",
+                                category="tactics",
+                                summary="Refine cover.",
+                            ),
+                        )
+                    ),
+                )
+                for s in scenarios
+            ],
+        )
+
+    result = backend.optimize(
+        GEN0_GENOME,
+        eval_overfit,
+        config=OptimizationConfig(
+            generations=2,
+            scenarios=("s1", "s2"),
+            val_scenarios=("v1",),
+            target_slots=("strategic_playbook.md",),
+        ),
+    )
+    assert result.champion.generation == 1
+    assert result.best.score == pytest.approx(0.85)
+    assert result.best.metadata["train_score"] == pytest.approx(0.70)
+
+
 @dataclass
 class _MockEvaluationBatch:
     outputs: list[Any]
