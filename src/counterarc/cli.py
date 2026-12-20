@@ -24,6 +24,22 @@ from counterarc.plugins.avalon.presets import (
     load_preset_file,
     split_deck,
 )
+from counterarc.plugins.decrypto.experiment import DecryptoBenchmark
+from counterarc.plugins.decrypto.presets import (
+    SPLIT_NAMES as DECRYPTO_SPLIT_NAMES,
+)
+from counterarc.plugins.decrypto.presets import (
+    VARIANT_NAMES as DECRYPTO_VARIANT_NAMES,
+)
+from counterarc.plugins.decrypto.presets import (
+    generate_presets as generate_decrypto_presets,
+)
+from counterarc.plugins.decrypto.presets import (
+    load_preset_file as load_decrypto_preset_file,
+)
+from counterarc.plugins.decrypto.presets import (
+    split_deck as decrypto_split_deck,
+)
 from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
 
 _JSON = json.dumps
@@ -167,23 +183,42 @@ def _read_genome_metadata(path: Path) -> dict[str, Any]:
     return {}
 
 
-def load_presets(deck: str, *, max_presets: int | None = None, seed: int = 0) -> list[dict[str, Any]]:
+def load_presets(
+    deck: str,
+    *,
+    env: str = "avalon",
+    max_presets: int | None = None,
+    seed: int = 0,
+) -> list[dict[str, Any]]:
     """Loads a named split/variant, the upstream crossplay deck, or a JSON file."""
     key = str(deck).strip()
     lowered = key.lower()
-    if lowered in SPLIT_NAMES:
-        presets = split_deck(lowered, seed=seed)
-    elif lowered in {"crossplay15", "crossplay_15", "upstream_crossplay_15"}:
-        presets = load_crossplay_15_presets()
-    elif key in VARIANT_NAMES:
-        presets = generate_presets(
-            max_presets or 2,
-            scenario="self_play",
-            variant=key,
-            seed=seed,
-        )
+    env_name = str(env).strip().lower()
+    if env_name == "decrypto":
+        if lowered in DECRYPTO_SPLIT_NAMES:
+            presets = decrypto_split_deck(lowered, seed=seed)
+        elif key in DECRYPTO_VARIANT_NAMES:
+            presets = generate_decrypto_presets(
+                max_presets or 2,
+                variant=key,
+                seed=seed,
+            )
+        else:
+            presets = load_decrypto_preset_file(key)
     else:
-        presets = load_preset_file(key)
+        if lowered in SPLIT_NAMES:
+            presets = split_deck(lowered, seed=seed)
+        elif lowered in {"crossplay15", "crossplay_15", "upstream_crossplay_15"}:
+            presets = load_crossplay_15_presets()
+        elif key in VARIANT_NAMES:
+            presets = generate_presets(
+                max_presets or 2,
+                scenario="self_play",
+                variant=key,
+                seed=seed,
+            )
+        else:
+            presets = load_preset_file(key)
     if max_presets is not None:
         presets = presets[: max(0, int(max_presets))]
     if not presets:
@@ -202,10 +237,47 @@ def _write_result(run_dir: Path, payload: Mapping[str, Any]) -> Path:
     return target
 
 
+def _build_benchmark(
+    env: str,
+    *,
+    mode: str,
+    opponent: str,
+    client: LLMClient,
+    embedder: Any | None,
+    seed: int,
+    best_of_n: int,
+    archive: TraceArchive | None = None,
+) -> AvalonBenchmark | DecryptoBenchmark:
+    env_name = str(env).strip().lower()
+    if env_name == "decrypto":
+        return DecryptoBenchmark(
+            mode=mode,
+            opponent=opponent,
+            client=client,
+            embedder=embedder,
+            seed=seed,
+            best_of_n=best_of_n,
+            archive=archive,
+        )
+    if env_name == "avalon":
+        return AvalonBenchmark(
+            mode=mode,
+            opponent=opponent,
+            client=client,
+            embedder=embedder,
+            seed=seed,
+            best_of_n=best_of_n,
+            archive=archive,
+        )
+    raise ValueError(f"unsupported env {env!r}; expected 'avalon' or 'decrypto'")
+
+
 # -- Commands -----------------------------------------------------------
 def _cmd_crossplay(args: argparse.Namespace) -> int:
     genome = load_genome(args.genome)
-    presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
+    presets = load_presets(
+        args.presets, env=args.env, max_presets=args.max_presets, seed=args.seed
+    )
     client = _build_client(
         args.provider,
         args.model,
@@ -213,7 +285,8 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         reasoning_effort=getattr(args, "reasoning_effort", None),
     )
     embedder = _build_embedder(args.provider, getattr(args, "embedder_model", None))
-    benchmark = AvalonBenchmark(
+    benchmark = _build_benchmark(
+        args.env,
         mode="crossplay",
         opponent=args.opponent,
         client=client,
@@ -238,6 +311,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "opponent_metrics": result.opponent.as_dict(),
         "mcnemar_p": result.mcnemar_p,
         "anti_cipher_passed": result.anti_cipher_passed,
+        "anti_cipher_violations": list(result.anti_cipher_violations),
     }
     if args.output:
         output = Path(args.output)
@@ -252,8 +326,9 @@ def _benchmark_for_mode(
     client: LLMClient,
     *,
     archive: TraceArchive | None = None,
-) -> AvalonBenchmark:
-    return AvalonBenchmark(
+) -> AvalonBenchmark | DecryptoBenchmark:
+    return _build_benchmark(
+        args.env,
         mode=args.mode,
         opponent=args.opponent,
         client=client,
@@ -266,11 +341,13 @@ def _benchmark_for_mode(
 
 def _cmd_evolve(args: argparse.Namespace) -> int:
     genome = load_genome(args.genome)
-    presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
+    presets = load_presets(
+        args.presets, env=args.env, max_presets=args.max_presets, seed=args.seed
+    )
     val_presets: list[dict[str, Any]] = []
     if getattr(args, "val_presets", None):
         val_presets = load_presets(
-            args.val_presets, max_presets=args.max_presets, seed=args.seed
+            args.val_presets, env=args.env, max_presets=args.max_presets, seed=args.seed
         )
     client = _build_client(
         args.provider,
@@ -350,7 +427,9 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
     from counterarc.league.exploiter import ExploitabilityEvaluator
 
     target = load_genome(args.target)
-    presets = load_presets(args.presets, max_presets=args.max_presets, seed=args.seed)
+    presets = load_presets(
+        args.presets, env=args.env, max_presets=args.max_presets, seed=args.seed
+    )
     client = _build_client(
         args.provider,
         args.model,
@@ -359,7 +438,8 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
     )
     proposer_client = _build_proposer_client(args, client)
     proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
-    benchmark = AvalonBenchmark(
+    benchmark = _build_benchmark(
+        args.env,
         mode="crossplay",
         opponent="counterarc",
         client=client,
@@ -436,7 +516,7 @@ def _cmd_inspect_archive(args: argparse.Namespace) -> int:
 
 # -- Parser -------------------------------------------------------------
 def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--env", default="avalon", choices=("avalon",))
+    parser.add_argument("--env", default="avalon", choices=("avalon", "decrypto"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--provider", default="stub")
     parser.add_argument("--model", default=None)
