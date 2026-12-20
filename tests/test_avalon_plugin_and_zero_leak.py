@@ -258,6 +258,23 @@ def test_legal_actions_invariant_to_unknown_hidden_role_permutations() -> None:
         plugin_b, "seat_0", quest_stage
     )
 
+    assassinate_stage = StageSpec(
+        stage_id="assassinate_final",
+        kind="sequential",
+        actor_ids=("seat_3",),
+        action_ids=tuple(f"target:{seat}" for seat in plugin_a.seat_ids if seat != "seat_3"),
+        metadata={"phase": "assassination"},
+    )
+    preset_c = {
+        "num_players": 5,
+        "role_names": ["Merlin", "Servant", "Servant", "Assassin", "Minion"],
+        "quest_leader": 0,
+    }
+    plugin_c = AvalonEnvPlugin(preset_c)
+    assert _dump_actions(plugin_a, "seat_3", assassinate_stage) == _dump_actions(
+        plugin_c, "seat_3", assassinate_stage
+    )
+
 
 def test_record_agent_beliefs_scores_each_agents_own_posterior() -> None:
     from counterarc.core.types import ObservationEvent
@@ -489,5 +506,46 @@ def test_merlin_round_zero_cover_option_preserved() -> None:
         )
     finally:
         merlin.world.close()
+
+
+def test_assassin_ranks_targets_by_merlin_belief() -> None:
+    preset = {
+        "num_players": 5,
+        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
+        "quest_leader": 1,
+    }
+    plugin = AvalonEnvPlugin(preset)
+
+    # Assassination planning for seat_1 (Assassin, Evil teammate seat_2):
+    # Evil seats (seat_1, seat_2) have P(Merlin)=0 and must be pruned as catastrophic,
+    # while all 3 Good candidates remain unpruned and ranked by live P(Merlin).
+    assassin = CounterArcAgent(
+        "seat_1",
+        seat_ids=plugin.participants(),
+        public_space=plugin.public_space,
+        focal_space=plugin.focal_space("seat_1"),
+    )
+    try:
+        assassin.observe(plugin.initial_observations("seat_1"))
+        assert assassin.belief_tracker is not None and assassin.planner is not None
+        assassin.belief_tracker.observe_private_labels(
+            "seat_0", {"Merlin": 0.85, "Servant": 0.15}
+        )
+        plugin.env.phase = 3
+        assassinate_stage = plugin.current_stage()
+        assert assassinate_stage is not None
+        shot_cands = plugin.legal_actions("seat_1", assassinate_stage)
+        shot_plan = assassin.planner.evaluate(
+            shot_cands, step=40, actor_id="seat_1"
+        )
+        kept_shots = {c.action_id for c in shot_plan.candidates}
+        assert "target:seat_2" in shot_plan.pruned_action_ids
+        assert kept_shots == {"target:seat_0", "target:seat_3", "target:seat_4"}
+        assert (
+            shot_plan.by_id("target:seat_0").total_value
+            > shot_plan.by_id("target:seat_3").total_value
+        )
+    finally:
+        assassin.world.close()
 
 
