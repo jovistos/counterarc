@@ -69,6 +69,7 @@ During `apply(decisions)`, the plugin emits domain-general payloads that automat
 - **Quest voting $\to$ Coordination Metadata**: Quest `ActionCandidate`s include `coordination` metadata (`required_failures`, `on_team`, `fail_action`, `pass_action`) so informed evil seats invoke `CommonKnowledgeCoordinator.sabotage_assignments()` without the core runtime ever knowing what a "quest" is.
 - **Discussion $\to$ Per-Stage Sanitizer**: `sanitizer_for(actor, stage)` supplies `AvalonDraftSanitizer` configured with the current `num_players` and legal `team_size`, ensuring both unconditional boundary cleanup (stripping role names like *Merlin* or *Morgana* and private phrases like *"my hidden teammate"*) and issue-driven roster-size repair.
 - **Assassination $\to$ Terminal Discipline**: Assassination candidates are flagged `terminal=True`, forcing `SpeculativeSignalingPlanner` to assign zero continuation value and focus purely on calibrated posterior identification.
+- **Loss & Assassination Post-Mortems**: When candidate Good completes 3 quests but loses to a terminal assassination, `AvalonBenchmark` emits a targeted `merlin_cover_pierced` reflective case routed directly to `persuasion_framer.md` alongside the game's `public_events` digest, teaching the genome to disguise Merlin's public rhetoric while letting uninformed Good seats carry focal accusations.
 
 ---
 
