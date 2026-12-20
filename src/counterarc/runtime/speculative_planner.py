@@ -17,6 +17,7 @@ the reasoning model with the calibration summary.
 from __future__ import annotations
 
 import hashlib
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,13 +48,29 @@ class PlannedAction:
     catastrophic: bool = False
     commitment_breach_ids: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    continuation_lower: float | None = None
+    continuation_upper: float | None = None
 
     def shield_candidate(self) -> dict[str, Any]:
+        lower = (
+            self.continuation_value
+            if self.continuation_lower is None
+            else float(self.continuation_lower)
+        )
+        upper = (
+            self.continuation_value
+            if self.continuation_upper is None
+            else float(self.continuation_upper)
+        )
         return {
             "action_id": self.action_id,
             "total_value": self.total_value,
+            "total_value_lower": self.unconditional_signal + lower,
+            "total_value_upper": self.unconditional_signal + upper,
             "unconditional_signal": self.unconditional_signal,
             "continuation_value": self.continuation_value,
+            "continuation_value_lower": lower,
+            "continuation_value_upper": upper,
             "terminal_risk": -1.0 if self.terminal_transition else 0.0,
             "terminal_transition": self.terminal_transition,
             "catastrophic": self.catastrophic,
@@ -225,32 +242,167 @@ class SpeculativeSignalingPlanner:
             for branch, weight in zip(branches, raw_weights, strict=True)
         ]
 
-    def _continuation_value(self, candidate: ActionCandidate) -> float:
+    def _resolve_belief_leaf_bounds(
+        self, branch: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        base_leaf = dict(branch.get("leaf") or {})
+        spec = branch.get("belief_eval")
+        if not isinstance(spec, Mapping):
+            return base_leaf, dict(base_leaf), dict(base_leaf)
+        entities = tuple(str(item) for item in (spec.get("entities") or ()))
+        target_labels = tuple(str(item) for item in (spec.get("target_labels") or ()))
+        required = max(1, int(spec.get("required_count", 1)))
+        sabotage_rate = max(0.0, min(1.0, float(spec.get("sabotage_rate", 0.75))))
+        clean_value = float(spec.get("clean_value", base_leaf.get("value", 0.5)))
+        tainted_value = float(spec.get("tainted_value", base_leaf.get("value", 0.5)))
+        risk_scale = max(0.0, float(spec.get("risk_scale", 0.15)))
+
+        def _build_leaf(f_prob: float) -> dict[str, Any]:
+            fp = max(0.0, min(1.0, float(f_prob)))
+            expected = (1.0 - fp) * clean_value + fp * tainted_value
+            confidence = 0.85 + 0.15 * abs(1.0 - 2.0 * fp)
+            bad_prob = fp if clean_value >= tainted_value else (1.0 - fp)
+            out = dict(base_leaf)
+            out["value"] = float(expected)
+            out["confidence"] = float(confidence)
+            out["risk"] = float(risk_scale * bad_prob)
+            out["fail_probability"] = float(fp)
+            return out
+
+        space = self.tracker.focal_space
+        known_entities = [entity for entity in entities if entity in space.entities]
+        known_labels = [label for label in target_labels if label in space.labels]
+        if not known_entities or not known_labels:
+            clean_leaf = _build_leaf(0.0)
+            clean_leaf["confidence"] = 1.0
+            return clean_leaf, dict(clean_leaf), dict(clean_leaf)
+
+        fail_prob = 0.0
+        supported_fails: list[float] = []
+        for count in range(0, len(known_entities) + 1):
+            p_count = float(
+                space.prob_subset_count(
+                    known_entities,
+                    known_labels,
+                    min_count=count,
+                    max_count=count,
+                )
+            )
+            if p_count <= 1e-12:
+                continue
+            if count < required:
+                cond_fail = 0.0
+            else:
+                survival = 0.0
+                for fails in range(required):
+                    survival += (
+                        math.comb(count, fails)
+                        * (sabotage_rate**fails)
+                        * ((1.0 - sabotage_rate) ** (count - fails))
+                    )
+                cond_fail = max(0.0, min(1.0, 1.0 - survival))
+            fail_prob += p_count * cond_fail
+            supported_fails.append(cond_fail)
+
+        fail_prob = max(0.0, min(1.0, fail_prob))
+        expected_leaf = _build_leaf(fail_prob)
+        if not supported_fails:
+            return expected_leaf, dict(expected_leaf), dict(expected_leaf)
+        min_fail = min(supported_fails)
+        max_fail = max(supported_fails)
+        if clean_value >= tainted_value:
+            worst_leaf = _build_leaf(max_fail)
+            best_leaf = _build_leaf(min_fail)
+        else:
+            worst_leaf = _build_leaf(min_fail)
+            best_leaf = _build_leaf(max_fail)
+        return expected_leaf, worst_leaf, best_leaf
+
+    def _resolve_belief_leaf(self, branch: Mapping[str, Any]) -> dict[str, Any]:
+        expected_leaf, _, _ = self._resolve_belief_leaf_bounds(branch)
+        return expected_leaf
+
+    def _is_belief_catastrophic(self, candidate: ActionCandidate) -> bool:
+        spec = candidate.metadata.get("catastrophic_if_zero_target")
+        if not isinstance(spec, Mapping):
+            return False
+        entities = [
+            str(item)
+            for item in (spec.get("entities") or ())
+            if str(item) in self.tracker.focal_space.entities
+        ]
+        target_labels = [
+            str(item)
+            for item in (spec.get("target_labels") or ())
+            if str(item) in self.tracker.focal_space.labels
+        ]
+        if not entities or not target_labels:
+            return False
+        prob_zero = float(
+            self.tracker.focal_space.prob_subset_count(
+                entities, target_labels, max_count=0
+            )
+        )
+        return prob_zero >= 1.0 - 1e-9
+
+    def _score_leaf(
+        self,
+        leaf: Mapping[str, Any],
+        branch: Mapping[str, Any],
+        action_id: str,
+    ) -> float:
+        payload_leaf = dict(leaf)
+        payload_leaf.setdefault("terminal", False)
+        value = self.slot_runner.call(
+            "rollout_scorer.py",
+            "score_leaf_state",
+            {
+                "leaf": payload_leaf,
+                "branch": branch,
+                "action": action_id,
+                "focal_id": self.focal_id,
+            },
+            timeout_s=self.rollout_timeout_s,
+        )
+        return float(value)
+
+    def _continuation_bounds(
+        self, candidate: ActionCandidate
+    ) -> tuple[float, float, float]:
         if candidate.terminal:
-            return 0.0
+            return 0.0, 0.0, 0.0
         branches = self._branch_weights(candidate)
         if not branches:
-            return 0.0
+            return 0.0, 0.0, 0.0
         total = 0.0
+        lower_total = 0.0
+        upper_total = 0.0
         for branch, weight in branches:
             terminal = bool(branch.get("terminal", candidate.terminal))
             if terminal:
                 continue
-            leaf = dict(branch.get("leaf") or {})
-            leaf.setdefault("terminal", False)
-            value = self.slot_runner.call(
-                "rollout_scorer.py",
-                "score_leaf_state",
-                {
-                    "leaf": leaf,
-                    "branch": branch,
-                    "action": candidate.action_id,
-                    "focal_id": self.focal_id,
-                },
-                timeout_s=self.rollout_timeout_s,
+            expected_leaf, worst_leaf, best_leaf = self._resolve_belief_leaf_bounds(
+                branch
             )
-            total += float(weight) * float(value)
-        return float(total)
+            val_exp = self._score_leaf(expected_leaf, branch, candidate.action_id)
+            if worst_leaf == expected_leaf and best_leaf == expected_leaf:
+                val_low = val_high = val_exp
+            else:
+                val_worst = self._score_leaf(worst_leaf, branch, candidate.action_id)
+                val_best = self._score_leaf(best_leaf, branch, candidate.action_id)
+                lo = min(val_worst, val_best, val_exp)
+                hi = max(val_worst, val_best, val_exp)
+                val_low = 0.25 * val_exp + 0.75 * lo
+                val_high = 0.25 * val_exp + 0.75 * hi
+            w = float(weight)
+            total += w * val_exp
+            lower_total += w * val_low
+            upper_total += w * val_high
+        return float(total), float(lower_total), float(upper_total)
+
+    def _continuation_value(self, candidate: ActionCandidate) -> float:
+        total, _, _ = self._continuation_bounds(candidate)
+        return total
 
     def _active_commitments(self, actor_id: str, step: int) -> tuple[CommitmentRecord, ...]:
         if self.timeline is None:
@@ -413,7 +565,7 @@ class SpeculativeSignalingPlanner:
                 unconditional_signal = float(override) - self.exposure_weight * penalty
             else:
                 unconditional_signal = -self.exposure_weight * public_exposure
-            continuation = self._continuation_value(candidate)
+            continuation, cont_lower, cont_upper = self._continuation_bounds(candidate)
             total = unconditional_signal + continuation
             scored.append(
                 PlannedAction(
@@ -425,9 +577,11 @@ class SpeculativeSignalingPlanner:
                     continuation_value=float(continuation),
                     total_value=float(total),
                     terminal_transition=bool(candidate.terminal),
-                    catastrophic=bool(candidate.catastrophic),
+                    catastrophic=bool(candidate.catastrophic) or self._is_belief_catastrophic(candidate),
                     commitment_breach_ids=breaches,
                     metadata=dict(candidate.metadata),
+                    continuation_lower=float(cont_lower),
+                    continuation_upper=float(cont_upper),
                 )
             )
         kept, pruned = self._apply_shield(scored)

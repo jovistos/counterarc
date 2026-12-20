@@ -48,11 +48,13 @@ DOMINANCE_SHIELD_PY = '''def filter_dominated_actions(payload):
             if other.get("catastrophic"):
                 continue
             at_least = all(
-                float(other.get(objective, 0.0)) >= float(candidate.get(objective, 0.0))
+                float(other.get(objective + "_lower", other.get(objective, 0.0)))
+                >= float(candidate.get(objective + "_upper", candidate.get(objective, 0.0)))
                 for objective in objectives
             )
             strictly_better = any(
-                float(other.get(objective, 0.0)) > float(candidate.get(objective, 0.0))
+                float(other.get(objective + "_lower", other.get(objective, 0.0)))
+                > float(candidate.get(objective + "_upper", candidate.get(objective, 0.0)))
                 for objective in objectives
             )
             if at_least and strictly_better:
@@ -99,6 +101,8 @@ PERSUASION_FRAMER_MD = """# Credible persuasion framing (Generation 0)
   audited for continuity.
 - Prefer concrete public evidence over rhetorical presuppositions; a question
   that assumes a secret still leaks the secret.
+- Refer to participants by their public seat identifiers and public alignment
+  rather than naming hidden card titles or private vision mechanics.
 """
 
 GEN0_SLOTS: Mapping[str, str] = MappingProxyType(
@@ -133,8 +137,8 @@ GENOME_SLOT_CONTRACTS: Mapping[str, str] = MappingProxyType(
             "Pure function `filter_dominated_actions(payload: dict) -> list[str]` (sandboxed: no imports, no I/O).\n"
             "Input `payload`: {'actions': list[dict], 'objectives': list[str], 'focal_id': str}, where each action "
             "dict has {'action_id': str, 'total_value': float, 'unconditional_signal': float, "
-            "'continuation_value': float, 'terminal_risk': float (-1.0 if terminal else 0.0), "
-            "'terminal_transition': bool, 'catastrophic': bool}.\n"
+            "'continuation_value': float, 'continuation_value_lower': float, 'continuation_value_upper': float, "
+            "'terminal_risk': float (-1.0 if terminal else 0.0), 'terminal_transition': bool, 'catastrophic': bool}.\n"
             "Return value: list[str] of kept `action_id`s presented to the action selector (if empty, runtime "
             "falls back to all non-catastrophic actions)."
         ),

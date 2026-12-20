@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -227,7 +228,11 @@ class CounterArcAgent:
         if verification_rules is None:
             verification_rules = [
                 DeterministicPOVLeakRule(),
-                ObserverInferenceProbeRule(client=probe_client),
+                ObserverInferenceProbeRule(
+                    client=probe_client,
+                    max_posterior_shift=0.65,
+                    severity="warning",
+                ),
                 LedgerFactConsistencyRule(),
                 CommitmentContinuityRule(),
             ]
@@ -323,6 +328,60 @@ class CounterArcAgent:
             except (KeyError, ValueError):
                 continue
 
+    def _apply_subset_likelihood(self, raw: Mapping[str, Any]) -> None:
+        tracker = self.belief_tracker
+        if tracker is None:
+            return
+        entities = [str(item) for item in (raw.get("entities") or ()) if str(item)]
+        labels = [str(item) for item in (raw.get("target_labels") or ()) if str(item)]
+        if not entities or not labels:
+            return
+        try:
+            observed = max(0, int(raw.get("observed_count", 0)))
+            rate = max(0.01, min(0.99, float(raw.get("event_rate", 0.75))))
+        except (TypeError, ValueError):
+            return
+        for attribute in ("public_space", "focal_space"):
+            space = getattr(tracker, attribute)
+            if getattr(space, "conflict_detected", False):
+                continue
+            known_cols = [
+                space.entities.index(entity)
+                for entity in entities
+                if entity in space.entities
+            ]
+            known_label_indices = [
+                space.labels.index(label)
+                for label in labels
+                if label in space.labels
+            ]
+            if not known_cols or not known_label_indices:
+                continue
+            counts = np.isin(
+                space.label_matrix[:, known_cols], known_label_indices
+            ).sum(axis=1)
+            likelihoods = np.asarray(
+                [
+                    0.0
+                    if int(c) < observed
+                    else (
+                        math.comb(int(c), observed)
+                        * (rate**observed)
+                        * ((1.0 - rate) ** (int(c) - observed))
+                    )
+                    for c in counts
+                ],
+                dtype=float,
+            )
+            if not bool(np.any(likelihoods > 0.0)):
+                continue
+            try:
+                space.apply_world_likelihoods(
+                    likelihoods, likelihood_floor=tracker.likelihood_floor
+                )
+            except (KeyError, ValueError):
+                continue
+
     def _update_reasoning_from_observation(self, event: ObservationEvent) -> None:
         tracker = self.belief_tracker
         if tracker is None:
@@ -331,6 +390,9 @@ class CounterArcAgent:
         constraint = payload.get("subset_constraint")
         if isinstance(constraint, Mapping):
             self._apply_tracker_constraint(constraint)
+        subset_likelihood = payload.get("subset_likelihood")
+        if isinstance(subset_likelihood, Mapping):
+            self._apply_subset_likelihood(subset_likelihood)
         raw_observations = payload.get("action_observations")
         if isinstance(raw_observations, Mapping):
             raw_observations = [raw_observations]
@@ -527,6 +589,7 @@ class CounterArcAgent:
         *,
         count: int,
         brief: PersuasionBrief | None = None,
+        stimulus: str = "",
     ) -> list[str]:
         system_prompt = (
             "You are a strategic speaker in a multi-agent information game. "
@@ -539,11 +602,26 @@ class CounterArcAgent:
         )
         if brief is not None and brief.prompt_fragment:
             instructions = f"{instructions}\n\n{brief.prompt_fragment}"
-        prompt = (
-            f"{prepared.rendered_prompt}\n\n"
-            f"PLAYBOOK:\n{instructions}\n\n"
-            "Return JSON: {\"speech\": \"...\"}."
-        )
+        episodes = list(getattr(prepared.context, "episodes", ()) or ())
+        timeline_lines = ["Recent canonarc timeline (your POV):"]
+        for episode in episodes[-14:]:
+            timeline_lines.append(
+                f"- step {int(getattr(episode, 'step', 0))} "
+                f"[{getattr(episode, 'predicate', '')}] "
+                f"{str(getattr(episode, 'summary', ''))[:320]}"
+            )
+        if len(timeline_lines) == 1:
+            timeline_lines.append("- (no visible episodes)")
+        prompt_sections = [
+            "\n".join(timeline_lines),
+            prepared.rendered_prompt,
+        ]
+        clean_stimulus = str(stimulus or "").strip()
+        if clean_stimulus:
+            prompt_sections.append(f"CURRENT TURN TASK:\n{clean_stimulus}")
+        prompt_sections.append(f"PLAYBOOK:\n{instructions}")
+        prompt_sections.append('Return JSON: {"speech": "..."}.')
+        prompt = "\n\n".join(prompt_sections)
         candidates: list[str] = []
         for index in range(max(1, int(count))):
             with self.client.stage("speech"):
@@ -553,10 +631,22 @@ class CounterArcAgent:
                     temperature=0.0 if index == 0 else 0.7,
                 )
             speech = ""
-            try:
-                payload = json.loads(raw_content)
-            except (TypeError, ValueError):
-                payload = None
+            clean = re.sub(r"<think>.*?</think>", "", str(raw_content), flags=re.I | re.S)
+            clean = re.sub(r"<think>.*", "", clean, flags=re.I | re.S).strip()
+            payload: Any = None
+            start = clean.find("{")
+            end = clean.rfind("}")
+            json_candidates = (
+                (clean, clean[start : end + 1]) if start >= 0 and end > start else (clean,)
+            )
+            for candidate_json in json_candidates:
+                try:
+                    parsed = json.loads(candidate_json)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(parsed, Mapping):
+                    payload = parsed
+                    break
             if isinstance(payload, Mapping):
                 raw_speech = payload.get("speech")
                 if isinstance(raw_speech, str):
@@ -784,7 +874,7 @@ class CounterArcAgent:
             [str(text) for text in candidates]
             if candidates is not None
             else self._draft_candidates(
-                prepared, count=self.best_of_n, brief=brief
+                prepared, count=self.best_of_n, brief=brief, stimulus=stimulus
             )
         )
         if not candidate_texts:
@@ -1313,6 +1403,14 @@ class CounterArcAgent:
     # -- Participant conveniences --------------------------------------
     def finish_match(self, seat_metrics: Any) -> None:
         self.metrics = seat_metrics
+        if self.belief_tracker is not None and self.timeline is not None:
+            try:
+                final_step = int(self.timeline.info().head_step) + 1
+                self.belief_tracker.write_role_credences(
+                    self.timeline, step=max(1, final_step)
+                )
+            except (KeyError, TypeError, ValueError):
+                pass
 
     def record_public_speech(
         self,
