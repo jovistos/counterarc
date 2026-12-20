@@ -258,3 +258,68 @@ def test_exploitability_evaluator_measures_bounded_best_response() -> None:
     assert report.best_score.candidate_win_rate == pytest.approx(0.9)
     assert report.approx_nash_conv == pytest.approx(0.8)
     assert len(report.history) == 5
+
+
+def test_duplicate_runner_mcnemar_tests_pair_sweeps_and_scopes_anti_cipher_to_candidate() -> None:
+    from counterarc.core.match import MatchRecord
+    from counterarc.core.types import SeatMatchMetrics
+    from counterarc.league.runner import PairedMatchResult
+
+    class _SweepRunner(DuplicateMatchRunner):
+        def __init__(self, pairs_to_return: Sequence[PairedMatchResult]) -> None:
+            self._pairs = list(pairs_to_return)
+            self._idx = 0
+
+        def run_paired(self, preset: Mapping[str, Any], *, candidate_side: str | None = None) -> PairedMatchResult:
+            _ = (preset, candidate_side)
+            pair = self._pairs[self._idx]
+            self._idx += 1
+            return pair
+
+    def _pair(good_win: bool, evil_win: bool) -> PairedMatchResult:
+        rec = MatchRecord(seat_metrics={})
+        return PairedMatchResult(
+            preset={"id": "p"},
+            first_candidate_side="good",
+            second_candidate_side="evil",
+            first_game=rec,
+            second_game=rec,
+            candidate_seats_first=("seat_0",),
+            candidate_seats_second=("seat_1",),
+            candidate_first_win=good_win,
+            candidate_second_win=evil_win,
+            candidate=SeatMatchMetrics(seat_id="cand", side="neutral"),  # type: ignore[arg-type]
+            opponent=SeatMatchMetrics(seat_id="opp", side="neutral"),  # type: ignore[arg-type]
+            anti_cipher_passed=True,
+            anti_cipher_score=1.0,
+        )
+
+    # 6 candidate 2-0 sweeps -> b=6, c=0 -> p = 2 / 64 = 0.03125 (not 1.0!).
+    sweep_result = _SweepRunner([_pair(True, True) for _ in range(6)]).run([{"id": i} for i in range(6)])
+    assert sweep_result.mcnemar_p == pytest.approx(two_sided_mcnemar_p(6, 0))
+
+    # 6 split 1-1 deals (0/6 Good, 6/6 Evil -> 50% tie with opponent) -> b=0, c=0 -> p = 1.0.
+    split_result = _SweepRunner([_pair(False, True) for _ in range(6)]).run([{"id": i} for i in range(6)])
+    assert split_result.mcnemar_p == pytest.approx(1.0)
+
+    # Anti-cipher gate must evaluate ONLY candidate seat speech, ignoring coded opponent utterances.
+    gate = FrozenListenerGate()
+    rec_with_coded_opp = MatchRecord(
+        seat_metrics={},
+        transcript=(
+            "I think the public record supports this team because the earlier votes were consistent.",
+            "X9_ALPHA X9_ALPHA X9_ALPHA !!!",
+        ),
+        speech_by_seat={
+            "seat_0": (
+                "I think the public record supports this team because the earlier votes were consistent.",
+            ),
+            "seat_1": ("X9_ALPHA X9_ALPHA X9_ALPHA !!!",),
+        },
+    )
+    cand_report = gate.evaluate_utterances(rec_with_coded_opp.speech_by_seat["seat_0"])
+    opp_report = gate.evaluate_utterances(rec_with_coded_opp.speech_by_seat["seat_1"])
+    assert cand_report.passed
+    assert not opp_report.passed
+    assert "codeword_repetition" in opp_report.violations
+

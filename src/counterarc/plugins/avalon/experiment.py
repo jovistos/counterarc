@@ -689,7 +689,10 @@ class AvalonBenchmark:
                         "opponent_counters": dict(pair.opponent.counters),
                         "anti_cipher": pair.anti_cipher_score,
                     },
-                    metadata={"anti_cipher_passed": pair.anti_cipher_passed},
+                    metadata={
+                        "anti_cipher_passed": pair.anti_cipher_passed,
+                        "anti_cipher_violations": list(pair.anti_cipher_violations),
+                    },
                 )
             )
         metrics_by_seat = {
@@ -708,6 +711,7 @@ class AvalonBenchmark:
                 "opponent": self.opponent,
                 "mcnemar_p": result.mcnemar_p,
                 "anti_cipher_passed": result.anti_cipher_passed,
+                "anti_cipher_violations": list(result.anti_cipher_violations),
             },
         )
 
