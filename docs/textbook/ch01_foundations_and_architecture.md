@@ -57,20 +57,22 @@ flowchart LR
     end
 
     subgraph Adapters["Isolated Adapters"]
-        Avalon["plugins/avalon\n(Rules, Variants, Sanitizer)"]
+        Avalon["plugins/avalon\n(Social Deduction)"]
+        Decrypto["plugins/decrypto\n(Encryption & Codebreaking)"]
         GEPA["optimizers/gepa_backend\n(Single-File GEPA Bridge)"]
     end
 
     Core --- Ports
     EnvPort --- Avalon
+    EnvPort --- Decrypto
     OptPort --- GEPA
 ```
 
 > [!IMPORTANT]
 > **Static Architectural Invariants**
 > CounterArc does not treat architectural isolation as an informal style guideline—it enforces it statically via automated AST and regex boundary tests:
-> 1. **Zero Domain Vocabulary in Core**: No file outside `plugins/avalon/` may contain Avalon role or phase terms.
-> 2. **Zero Runtime-to-Plugin Imports**: The `runtime/` layer may never import any environment plugin.
+> 1. **Zero Domain Vocabulary in Core**: No file outside its own environment plugin directory (e.g., `plugins/avalon/` or `plugins/decrypto/`) may leak game-specific role or phase terms into the core layers.
+> 2. **Zero Runtime-to-Plugin Imports**: The `runtime/` layer may never import any `plugins.*` module.
 > 3. **Single-File Optimizer Isolation**: External `gepa` is imported in *exactly one* adapter module (`optimizers/gepa_backend.py`); all other layers depend only on the zero-dependency `EvolutionBackend` protocol.
 > 4. **Public Engine API Only**: CounterArc interacts with `canonarc` strictly through its public API—never reaching into private attributes such as `._runtime` or `timeline.store`.
 
@@ -120,7 +122,7 @@ CounterArc enforces **physical epistemic isolation**:
 1. **One Private `World` per Seat**: Every `CounterArcAgent` owns its own isolated in-memory `canonarc.World` and timeline. Seat $A$'s world literally does not contain Seat $B$'s private `chain` observations or another coalition's `group` observations.
 2. **Scope-Filtered Delivery**: The universal match driver (`drive_match`) sits between the environment plugin and the agents. Whenever the plugin emits a batch of `ObservationEvent`s—both at match initialization (`initial_observations`) and after each `apply(decisions)` call—the driver filters the batch per seat using a pure predicate:
    $$\text{visible}(e, i) \iff \begin{cases} \text{true} & \text{if } \text{scope}(e) = \text{public}, \\ i \in \text{group\_members}(e) & \text{if } \text{scope}(e) = \text{group}, \\ i \in \text{chain}(e) & \text{if } \text{scope}(e) = \text{chain}. \end{cases}$$
-3. **Seat-Scoped Diagnostics**: At termination, the environment emits a `SeatMatchMetrics` record for each seat independently, carrying wins, losses, Brier calibration sums, and arbitrary domain counters. This ensures that evaluation layers can attribute failures strictly to candidate-controlled seats without ever conflating them with opponent mistakes.
+3. **Seat-Scoped Diagnostics and Structured Public Traces**: During execution, the driver records public speech per seat (`speech_by_seat`), non-speech public action summaries (`public_events`), and the combined public `transcript` inside `MatchRecord`. At termination, the environment emits a `SeatMatchMetrics` record for each seat independently, carrying wins, losses, Brier calibration sums, and arbitrary domain counters. This ensures that evaluation, anti-cipher gating, and post-mortem layers can attribute both speech and tactical outcomes strictly to candidate-controlled seats without ever conflating them with opponent mistakes.
 
 ```mermaid
 sequenceDiagram

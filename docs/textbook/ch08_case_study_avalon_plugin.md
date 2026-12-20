@@ -19,7 +19,7 @@
 - **The Persuasion Paradox**: Merlin knows who Evil is, yet must persuade Good teammates using *only* publicly defensible arguments—because if Merlin appears suspiciously well-informed, the Assassin can win the game for Evil at the terminal assassination stage even after Good completes three quests.
 - **Simultaneous coalition coordination**: Two informed evil players on a 1-fail quest must coordinate without side-channel communication to avoid a catastrophic double-fail.
 
-CounterArc vendors an **instance-isolated** Avalon rules engine (`plugins/avalon/engine.py`) and wraps it in `AvalonEnvPlugin`, keeping every Avalon term strictly behind the plugin boundary.
+CounterArc vendors an **instance-isolated** Avalon rules engine (`plugins/avalon/engine.py`, adapted from `jonathanmli/Avalon-LLM` / AvalonBench, Light et al., 2023, arXiv:2310.05036; Light et al., ICLR 2025, arXiv:2408.10635) and wraps it in `AvalonEnvPlugin`, keeping every Avalon term strictly behind the plugin boundary.
 
 ---
 
@@ -69,6 +69,7 @@ During `apply(decisions)`, the plugin emits domain-general payloads that automat
 - **Quest voting $\to$ Coordination Metadata**: Quest `ActionCandidate`s include `coordination` metadata (`required_failures`, `on_team`, `fail_action`, `pass_action`) so informed evil seats invoke `CommonKnowledgeCoordinator.sabotage_assignments()` without the core runtime ever knowing what a "quest" is.
 - **Discussion $\to$ Per-Stage Sanitizer**: `sanitizer_for(actor, stage)` supplies `AvalonDraftSanitizer` configured with the current `num_players` and legal `team_size`, ensuring both unconditional boundary cleanup (stripping role names like *Merlin* or *Morgana* and private phrases like *"my hidden teammate"*) and issue-driven roster-size repair.
 - **Assassination $\to$ Terminal Discipline**: Assassination candidates are flagged `terminal=True`, forcing `SpeculativeSignalingPlanner` to assign zero continuation value and focus purely on calibrated posterior identification.
+- **Loss & Assassination Post-Mortems**: When candidate Good completes 3 quests but loses to a terminal assassination, `AvalonBenchmark` emits a targeted `merlin_cover_pierced` reflective case routed directly to `persuasion_framer.md` alongside the game's `public_events` digest, teaching the genome to disguise Merlin's public rhetoric while letting uninformed Good seats carry focal accusations.
 
 ---
 
@@ -115,8 +116,10 @@ Putting all eight chapters together, CounterArc exposes four high-level experime
 ## 8.6 Summary
 
 The Avalon plugin demonstrates the full power of CounterArc's hexagonal design:
-- Complex domain rules—five variants, asymmetric night vision, secret quest ballots, and terminal assassination—are expressed cleanly through universal stages, scopes, constraints, and likelihood payloads.
+- Complex domain rules—four canonical variants, asymmetric night vision, secret quest ballots, and terminal assassination—are expressed cleanly through universal stages, scopes, constraints, and likelihood payloads.
 - Disjoint splits (including unseen 7-player holdout variants), paired duplicate deals, external `Naive`/`A0` anchors, and five-objective Pareto evaluation turn a notoriously noisy social-deduction game into a rigorous, reproducible benchmark for epistemic multi-agent reasoning.
+
+In Chapter 9, we verify CounterArc's domain-generality directly by examining a second, structurally distinct environment plugin: **Decrypto**.
 
 ---
 
@@ -124,7 +127,7 @@ The Avalon plugin demonstrates the full power of CounterArc's hexagonal design:
 
 1. Why does the `holdout` split include `7p_mordred` and `7p_oberon` variants that have $0$ presets in `train` and `val`? What property of CounterArc's architecture does this test?
 2. Trace how a 5-player Avalon game with Merlin and Assassin exercises *all five* objectives in $\mathbf{f}(\mathcal{G})$ (`Good_WR`, `Evil_WR`, `Assassin_Acc`, `Calibration_1_minus_Brier`, `Clean_Draft_Rate`).
-3. Suppose you wanted to add a second environment plugin to CounterArc—for example, a multi-party negotiation or secret-agenda diplomacy game. Which components of CounterArc would you reuse unchanged, and what exact methods and data structures would your new plugin need to implement?
+3. Suppose you wanted to add a *third* environment plugin to CounterArc—for example, a multi-party negotiation or secret-agenda diplomacy game. Which components of CounterArc would you reuse unchanged, and what exact methods and data structures would your new plugin need to implement?
 
 ---
 

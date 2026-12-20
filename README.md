@@ -15,10 +15,16 @@ optimizer layers contain no game-specific vocabulary.
   stage types, `MultiAgentEnvPlugin` / `AgentParticipant` protocols, match
   driver, and AST/sandbox execution for evolved pure-function slots.
 - **Avalon plugin (`counterarc.plugins.avalon`)** — vendored instance-isolated
-  rules engine, deterministic train/validation/holdout decks, baseline anchors
-  (`A0` flat transcript, rule-based opponents), public-POV zero-leak
-  verification, a deterministic draft sanitizer, and the `AvalonEnvPlugin`
-  stage adapter.
+  rules engine (adapted from `jonathanmli/Avalon-LLM`), deterministic
+  train/validation/holdout decks, baseline anchors (`A0` flat transcript,
+  rule-based opponents), public-POV zero-leak verification, a deterministic
+  draft sanitizer, and the `AvalonEnvPlugin` stage adapter.
+- **Decrypto plugin (`counterarc.plugins.decrypto`)** — vendored official
+  `facebookresearch/decrypto` Python engine and 680-word keyword bank
+  (Lupu, Willi & Foerster, 2025), disjoint train/val/holdout keyword splits,
+  Hungarian-assignment (`naive`) and flat-transcript (`A0`) anchors, zero-leak
+  keyword/code draft sanitization, POV-strict Interceptor invariance, and the
+  `DecryptoEnvPlugin` + `DecryptoBenchmark` bridge.
 - **League (`counterarc.league`)** — PSRO policy pool with exact SciPy LP
   Meta-Nash mixtures, paired duplicate match execution, strictly seat-scoped
   metrics, exact two-sided McNemar tests, frozen-listener anti-cipher gate, and
@@ -47,8 +53,14 @@ python -m venv .venv
 counterarc crossplay --env avalon --opponent naive \
   --presets train --genome gen0
 
+counterarc crossplay --env decrypto --opponent naive \
+  --presets train --genome gen0
+
 counterarc evolve --env avalon --backend local --mode crossplay \
   --opponent naive --presets train --generations 3 --run-id exp1
+
+counterarc evolve --env decrypto --backend local --mode crossplay \
+  --opponent naive --presets train --generations 3 --run-id exp_decrypto
 
 counterarc evolve --env avalon --backend gepa --mode psro \
   --presets train --generations 3      # requires: pip install -e '.[gepa]'
@@ -77,3 +89,20 @@ and delegates proposals to `MetaHarnessProposer`, so optimization uses GEPA's
 Pareto engine without forking the updater. Architecture tests enforce that no
 other source file imports `gepa`, and the adapter contract test can run against
 either an installed wheel or a local shim.
+
+## Upstream Environment Attributions
+
+- **Avalon (`counterarc.plugins.avalon`)**: Game state machine and rule-based
+  baseline agents adapted from
+  [jonathanmli/Avalon-LLM](https://github.com/jonathanmli/Avalon-LLM) by
+  Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu (*"AvalonBench: Evaluating
+  LLMs Playing the Game of Avalon"*, arXiv:2310.05036; and Light et al.,
+  *"Strategist: Self-improvement of LLM Decision Making via Bi-Level Tree
+  Search"*, ICLR 2025, arXiv:2408.10635).
+- **Decrypto (`counterarc.plugins.decrypto`)**: Simulation engine, wordlist,
+  and baseline/prompt conventions reused from
+  [facebookresearch/decrypto](https://github.com/facebookresearch/decrypto)
+  (Copyright Meta Platforms, Inc. and affiliates, CC-BY-NC 4.0) by Andrei Lupu,
+  Timon Willi, and Jakob Nicolaus Foerster (*"The Decrypto Benchmark for
+  Multi-Agent Reasoning and Theory of Mind"*, FAIR / University of Oxford,
+  arXiv:2506.20664).

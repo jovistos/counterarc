@@ -23,8 +23,8 @@ This textbook explains the theoretical foundations, mathematical models, game-th
 
 ```mermaid
 flowchart TB
-    subgraph Env["Environment Boundary (Domain-Specific Plugin)"]
-        P["MultiAgentEnvPlugin\n(e.g., Avalon)"]
+    subgraph Env["Environment Boundary (Domain-Specific Plugins)"]
+        P["MultiAgentEnvPlugin\n(e.g., Avalon, Decrypto)"]
     end
 
     subgraph Core["Universal Match & Safety Core"]
@@ -91,6 +91,7 @@ flowchart TB
 | **[Chapter 6](ch06_league_evaluation_and_game_theory.md)** | **Paired Evaluation, PSRO Leagues, and Empirical Game Theory** | Duplicate deals, strictly seat-scoped attribution, exact two-sided McNemar test, Policy-Space Response Oracles (PSRO), faction-split payoff matrices, exact LP Meta-Nash equilibrium, frozen-listener anti-cipher gate, bounded best-response `ApproxNashConv`. |
 | **[Chapter 7](ch07_epistemic_critics_and_harness_evolution.md)** | **Epistemic Post-Mortems, Meta-Harness Archives, and Reflective Evolution** | Dual gap-trajectory replay, turning-point taxonomy, deterministic slot credit assignment, immutable filesystem archive, Pareto-elite retrieval, rejected-diff memory, Local Pareto vs. isolated GEPA backends, dense RLVR reward export. |
 | **[Chapter 8](ch08_case_study_avalon_plugin.md)** | **Case Study: The Avalon Imperfect-Information Benchmark** | Translating social-deduction rules to universal stages, night-phase visibility and role pinning, quest cardinality constraints, disjoint `train`/`val`/`holdout` splits, baseline anchors (`Naive` and `A0`), five-objective evaluation. |
+| **[Chapter 9](ch09_case_study_decrypto_plugin.md)** | **Case Study: The Decrypto Theory-of-Mind & Codebreaking Benchmark** | Validating domain-generality across a second game family, 3-player cooperative-encryption vs. interception mechanics, POV-strict Interceptor invariance, lexical/embedding clue modeling, zero-leak keyword/code sanitization, Hungarian-assignment (`Naive`) and `A0` anchors, five-objective evaluation. |
 
 ---
 

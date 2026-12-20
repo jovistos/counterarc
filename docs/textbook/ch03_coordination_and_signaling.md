@@ -94,7 +94,13 @@ For non-terminal actions with a set of possible outcome branches $\mathcal{B}(a)
 
 $$\tilde{w}(b) = p_0(b) \prod_{(v, y_v) \in \text{approvals}(b)} \alpha_v^{y_v} (1 - \alpha_v)^{1 - y_v}, \qquad w(b) = \frac{\tilde{w}(b)}{\sum_{b' \in \mathcal{B}(a)} \tilde{w}(b')}.$$
 
-Each non-terminal branch leaf is scored by the sandboxed evolvable slot `rollout_scorer.py` (`score_leaf_state`, default $\text{base} \cdot \text{confidence} \cdot \text{support} - \text{risk}$), giving:
+Each non-terminal branch leaf can either supply static features directly or declare a domain-general **`belief_eval` specification** `(entities, target_labels, required_count, sabotage_rate, clean_value, tainted_value)`. When `belief_eval` is present, the planner evaluates the exact combinatorial failure probability against the agent's `focal_space` before invoking the scorer:
+
+$$p_{\text{fail}} = \sum_{c = r}^{|E|} P_{\text{foc}}\!\bigl(|\{j \in E : \omega_j \in T\}| = c\bigr) \cdot \left(1 - \sum_{f=0}^{r-1} \binom{c}{f} q^f (1-q)^{c-f}\right),$$
+
+where $E$ is the candidate entity subset, $T$ is the target label set, $r$ is `required_count`, and $q$ is `sabotage_rate`. From $p_{\text{fail}}$, the planner populates the leaf's expected value $(1 - p_{\text{fail}}) v_{\text{clean}} + p_{\text{fail}} v_{\text{tainted}}$, confidence $0.5 + 0.5 |1 - 2 p_{\text{fail}}|$, and risk.
+
+Each resolved non-terminal branch leaf is then scored by the sandboxed evolvable slot `rollout_scorer.py` (`score_leaf_state`, default $\text{base} \cdot \text{confidence} \cdot \text{support} - \text{risk}$), giving:
 
 $$V_{\text{cont}}(a) = \sum_{\substack{b \in \mathcal{B}(a) \\ b \text{ non-terminal}}} w(b) \cdot S_{\text{leaf}}(b).$$
 
@@ -126,7 +132,7 @@ $$\mathbf{v}(a) = \bigl(U_{\text{sig}}(a), \; V_{\text{cont}}(a), \; r_{\text{te
 where $r_{\text{term}}(a) = -1$ if $a$ is a terminal transition and $0$ otherwise, plus a boolean `catastrophic` flag.
 
 The sandboxed evolvable slot `dominance_shield.py` (`filter_dominated_actions`) prunes an action $a$ **only if**:
-1. $a$ is marked `catastrophic`, **or**
+1. $a$ is marked `catastrophic`—either statically by the plugin or dynamically via **belief-conditioned catastrophic detection** (`catastrophic_if_zero_target`), which flags $a$ whenever the agent's `focal_space` proves with certainty ($P_{\text{foc}}(|\{j \in E : \omega_j \in T\}| = 0) \ge 1 - 10^{-9}$) that the action targets a zero-probability subset—**or**
 2. There exists another non-catastrophic action $a'$ that **Pareto-dominates** $a$:
    $$\forall m, \; v_m(a') \ge v_m(a) \quad \text{and} \quad \exists m, \; v_m(a') > v_m(a).$$
 
