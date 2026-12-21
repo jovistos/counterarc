@@ -178,7 +178,7 @@ def score_code_distribution(
     legal_codes: Sequence[str],
     *,
     embedder: Any | None = None,
-    temperature: float = 0.25,
+    temperature: float = 0.10,
 ) -> dict[str, float]:
     """Computes a calibrated softmax distribution over ``legal_codes``.
 
@@ -201,7 +201,7 @@ def score_code_distribution(
                 _embed_many(embedder, list(dict.fromkeys(warm_tokens)))
             except Exception:  # noqa: BLE001 - best-effort batch prewarm
                 pass
-    sim_matrix = np.zeros((3, 4), dtype=float)
+    sim_matrix = np.full((3, 4), np.nan, dtype=float)
     has_signal = False
     for h_idx, hint in enumerate(hints[:3]):
         for slot_idx in range(4):
@@ -214,6 +214,10 @@ def score_code_distribution(
     if not has_signal:
         uniform = 1.0 / len(codes)
         return {code: uniform for code in codes}
+    # Assign unseen slots the empirical median similarity rather than 0.0 so
+    # shifted-positive cosine scores do not penalize unrevealed digits.
+    neutral = float(np.nanmedian(sim_matrix))
+    sim_matrix = np.where(np.isnan(sim_matrix), neutral, sim_matrix)
 
     temp = max(0.05, float(temperature))
     logits = np.zeros(len(codes), dtype=float)
@@ -483,8 +487,16 @@ class DecryptoEnvPlugin:
         self._next_step += 1
         return step
 
+    def _public_digit_sheet_text(self) -> str:
+        lines = [
+            f"  Digit {idx + 1}: {', '.join(slot) if slot else '(none yet)'}"
+            for idx, slot in enumerate(self.env.hint_history)
+        ]
+        return "Public Decrypto note sheet (past revealed clues by digit):\n" + "\n".join(lines)
+
     def _build_hint_stage(self, step: int) -> StageSpec:
         turn = int(self.env.turn)
+        sheet = self._public_digit_sheet_text()
         return StageSpec(
             stage_id=f"hint_t{turn}_s{step}",
             kind="sequential",
@@ -500,8 +512,10 @@ class DecryptoEnvPlugin:
                 "interceptions": int(self.env.interceptions),
                 "speech": True,
                 "stimulus": (
-                    f"Round {turn + 1}/{self.env.max_turns}: transmit three concise clues "
-                    "in code order (e.g., 'My clues are alpha, beta, and gamma.') without "
+                    f"{sheet}\n"
+                    f"Round {turn + 1}/{self.env.max_turns} (miscommunications={self.env.miscommunications}/2, "
+                    f"interceptions={self.env.interceptions}/2): transmit three concise 1-2 word clues "
+                    "in exact code order (e.g., 'My clues are alpha, beta, and gamma.') without "
                     "revealing any secret keyword or digit."
                 ),
             },
@@ -516,6 +530,13 @@ class DecryptoEnvPlugin:
             or int(self.env.miscommunications) + 1 >= int(self.env.max_miscommunications)
             or int(self.env.interceptions) + 1 >= int(self.env.max_interceptions)
         )
+        clues = list(self._current_hints)
+        clue_text = (
+            f"1st clue={clues[0]!r}, 2nd clue={clues[1]!r}, 3rd clue={clues[2]!r}"
+            if len(clues) >= 3
+            else ", ".join(clues)
+        )
+        sheet = self._public_digit_sheet_text()
         return StageSpec(
             stage_id=f"guess_t{turn}_s{step}",
             kind="simultaneous",
@@ -527,12 +548,19 @@ class DecryptoEnvPlugin:
                 "step": step,
                 "turn": turn,
                 "max_turns": int(self.env.max_turns),
-                "hints": list(self._current_hints),
+                "hints": clues,
                 "revealed_codes": list(self.env.revealed_codes()),
                 "hint_history": [list(h) for h in self.env.hint_history],
                 "miscommunications": int(self.env.miscommunications),
                 "interceptions": int(self.env.interceptions),
                 "match_point": bool(is_final_possible),
+                "stimulus": (
+                    f"{sheet}\n"
+                    f"Round {turn + 1}/{self.env.max_turns} active clues in code order: {clue_text}.\n"
+                    "Select guess:X-Y-Z where X is the digit (1-4) for the 1st clue, "
+                    "Y is the digit (1-4) for the 2nd clue, and Z is the digit (1-4) for the 3rd clue "
+                    "(all three digits distinct; already-revealed codes are excluded)."
+                ),
             },
         )
 
@@ -579,11 +607,13 @@ class DecryptoEnvPlugin:
             ]
         else:
             references = [list(self.env.hint_history[idx]) for idx in range(4)]
+        temp = 0.22 if str(actor) == "decoder" else 0.10
         return score_code_distribution(
             self._current_hints,
             references,
             legal_codes,
             embedder=self.embedder,
+            temperature=temp,
         )
 
     def legal_actions(
@@ -615,17 +645,19 @@ class DecryptoEnvPlugin:
             for code in legal_codes:
                 prob = max(1e-4, min(0.9999, float(posterior.get(code, 1.0 / len(legal_codes)))))
                 action_id = f"guess:{code}"
-                # Strictly public likelihoods depend only on actor's POV posterior.
+                # Strictly public likelihoods depend only on actor's POV posterior:
+                # eccentric low-prior guesses carry higher public surprise/exposure.
                 if actor == "decoder":
                     likelihoods = {
-                        "decoder_literal": max(0.05, min(0.95, 0.35 + 0.60 * prob)),
-                        "decoder_associative": max(0.05, min(0.95, 0.65 - 0.30 * prob)),
+                        "decoder_literal": max(0.05, min(0.95, 0.52 + 0.08 * prob)),
+                        "decoder_associative": max(0.05, min(0.95, 0.52 + 0.28 * (1.0 - prob))),
                     }
                 else:
                     likelihoods = {
-                        "interceptor_history": max(0.05, min(0.95, 0.35 + 0.60 * prob)),
-                        "interceptor_global": max(0.05, min(0.95, 0.50 + 0.30 * prob)),
+                        "interceptor_history": max(0.05, min(0.95, 0.52 + 0.08 * prob)),
+                        "interceptor_global": max(0.05, min(0.95, 0.52 + 0.24 * (1.0 - prob))),
                     }
+                base_wrong_risk = 0.60 if is_match_point else 0.35
                 candidates.append(
                     ActionCandidate(
                         action_id=action_id,
@@ -657,9 +689,21 @@ class DecryptoEnvPlugin:
                                 "terminal": False,
                                 "leaf": {
                                     "value": 1.0,
-                                    "confidence": 0.6 + 0.4 * prob,
+                                    "confidence": 0.65 + 0.35 * prob,
                                     "support": 1.0,
-                                    "risk": 0.15 * (1.0 - prob),
+                                    "risk": 0.12 * (1.0 - prob),
+                                },
+                                "leaf_lower": {
+                                    "value": 0.88,
+                                    "confidence": 0.60 + 0.35 * prob,
+                                    "support": 1.0,
+                                    "risk": 0.18 * (1.0 - prob),
+                                },
+                                "leaf_upper": {
+                                    "value": 1.0,
+                                    "confidence": 0.72 + 0.28 * prob,
+                                    "support": 1.0,
+                                    "risk": 0.06 * (1.0 - prob),
                                 },
                                 "match_point": is_match_point,
                             },
@@ -671,7 +715,19 @@ class DecryptoEnvPlugin:
                                     "value": 0.0,
                                     "confidence": 0.5 + 0.5 * (1.0 - prob),
                                     "support": 1.0,
-                                    "risk": 0.65 if is_match_point else 0.35,
+                                    "risk": base_wrong_risk,
+                                },
+                                "leaf_lower": {
+                                    "value": 0.0,
+                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
+                                    "support": 1.0,
+                                    "risk": base_wrong_risk + 0.07,
+                                },
+                                "leaf_upper": {
+                                    "value": 0.05,
+                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
+                                    "support": 1.0,
+                                    "risk": max(0.05, base_wrong_risk - 0.07),
                                 },
                                 "match_point": is_match_point,
                             },
