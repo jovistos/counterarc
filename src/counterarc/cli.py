@@ -56,6 +56,22 @@ from counterarc.plugins.leduc.presets import (
 from counterarc.plugins.leduc.presets import (
     split_deck as leduc_split_deck,
 )
+from counterarc.plugins.welfare_diplomacy.experiment import WelfareDiplomacyBenchmark
+from counterarc.plugins.welfare_diplomacy.presets import (
+    SPLIT_NAMES as WDIP_SPLIT_NAMES,
+)
+from counterarc.plugins.welfare_diplomacy.presets import (
+    VARIANT_NAMES as WDIP_VARIANT_NAMES,
+)
+from counterarc.plugins.welfare_diplomacy.presets import (
+    generate_presets as generate_wdip_presets,
+)
+from counterarc.plugins.welfare_diplomacy.presets import (
+    load_preset_file as load_wdip_preset_file,
+)
+from counterarc.plugins.welfare_diplomacy.presets import (
+    split_deck as wdip_split_deck,
+)
 from counterarc.runtime.belief_tracker import VALID_GROUP_SPACE_MODES, normalize_group_space_mode
 from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
 
@@ -233,6 +249,17 @@ def load_presets(
             )
         else:
             presets = load_leduc_preset_file(key)
+    elif env_name == "welfare_diplomacy":
+        if lowered in WDIP_SPLIT_NAMES:
+            presets = wdip_split_deck(lowered, seed=seed)
+        elif lowered in WDIP_VARIANT_NAMES:
+            presets = generate_wdip_presets(
+                max_presets or 2,
+                variant=lowered,
+                seed=seed,
+            )
+        else:
+            presets = load_wdip_preset_file(key)
     else:
         if lowered in SPLIT_NAMES:
             presets = split_deck(lowered, seed=seed)
@@ -276,7 +303,7 @@ def _build_benchmark(
     best_of_n: int,
     group_space_mode: str = "off",
     archive: TraceArchive | None = None,
-) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark:
+) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark | WelfareDiplomacyBenchmark:
     env_name = str(env).strip().lower()
     clean_group_mode = normalize_group_space_mode(group_space_mode)
     if env_name == "decrypto":
@@ -301,6 +328,17 @@ def _build_benchmark(
             group_space_mode=clean_group_mode,
             archive=archive,
         )
+    if env_name == "welfare_diplomacy":
+        return WelfareDiplomacyBenchmark(
+            mode=mode,
+            opponent=opponent,
+            client=client,
+            embedder=embedder,
+            seed=seed,
+            best_of_n=best_of_n,
+            group_space_mode=clean_group_mode,
+            archive=archive,
+        )
     if env_name == "avalon":
         return AvalonBenchmark(
             mode=mode,
@@ -313,7 +351,7 @@ def _build_benchmark(
             archive=archive,
         )
     raise ValueError(
-        f"unsupported env {env!r}; expected 'avalon', 'decrypto', or 'leduc'"
+        f"unsupported env {env!r}; expected 'avalon', 'decrypto', 'leduc', or 'welfare_diplomacy'"
     )
 
 
@@ -361,6 +399,10 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "anti_cipher_passed": result.anti_cipher_passed,
         "anti_cipher_violations": list(result.anti_cipher_violations),
     }
+    if result.candidate_by_side:
+        payload["candidate_by_side"] = {
+            side: agg.as_dict() for side, agg in result.candidate_by_side.items()
+        }
     if args.output:
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -374,7 +416,7 @@ def _benchmark_for_mode(
     client: LLMClient,
     *,
     archive: TraceArchive | None = None,
-) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark:
+) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark | WelfareDiplomacyBenchmark:
     return _build_benchmark(
         args.env,
         mode=args.mode,
@@ -575,7 +617,7 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--env",
         default="avalon",
-        choices=("avalon", "decrypto", "leduc"),
+        choices=("avalon", "decrypto", "leduc", "welfare_diplomacy"),
     )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--provider", default="stub")
@@ -631,7 +673,18 @@ def build_parser() -> argparse.ArgumentParser:
     crossplay.add_argument(
         "--opponent",
         default="naive",
-        choices=("A0", "naive", "a0", "cfr", "CFR"),
+        choices=(
+            "A0",
+            "naive",
+            "a0",
+            "cfr",
+            "CFR",
+            "rlcard_v1",
+            "smart_disband",
+            "exploiter",
+            "instant_disband",
+            "mixed",
+        ),
     )
     crossplay.add_argument("--presets", default="train")
     crossplay.add_argument("--max-presets", type=int, default=None)
@@ -647,7 +700,18 @@ def build_parser() -> argparse.ArgumentParser:
     evolve.add_argument(
         "--opponent",
         default="naive",
-        choices=("A0", "naive", "a0", "cfr", "CFR"),
+        choices=(
+            "A0",
+            "naive",
+            "a0",
+            "cfr",
+            "CFR",
+            "rlcard_v1",
+            "smart_disband",
+            "exploiter",
+            "instant_disband",
+            "mixed",
+        ),
     )
     evolve.add_argument("--presets", default="train")
     evolve.add_argument("--val-presets", default=None)

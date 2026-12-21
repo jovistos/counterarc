@@ -195,6 +195,8 @@ class PSROLeague:
         self._evil = np.zeros((0, 0), dtype=float)
         self._observed_good = np.zeros((0, 0), dtype=bool)
         self._observed_evil = np.zeros((0, 0), dtype=bool)
+        self._side_payoffs: dict[str, np.ndarray] = {}
+        self._observed_sides: dict[str, np.ndarray] = {}
         if auto_seed:
             self.seed_gen0()
         for policy in policies or ():
@@ -236,6 +238,13 @@ class PSROLeague:
         self._observed_evil = np.pad(
             self._observed_evil, ((0, size), (0, size)), mode="constant"
         )
+        for side_key in list(self._side_payoffs):
+            self._side_payoffs[side_key] = np.pad(
+                self._side_payoffs[side_key], ((0, size), (0, size)), mode="constant"
+            )
+            self._observed_sides[side_key] = np.pad(
+                self._observed_sides[side_key], ((0, size), (0, size)), mode="constant"
+            )
 
     def add_policy(self, policy: LeaguePolicy | str) -> LeaguePolicy:
         clean = LeaguePolicy(policy_id=policy) if isinstance(policy, str) else policy
@@ -351,6 +360,59 @@ class PSROLeague:
             evil=1.0 if candidate_evil_win else 0.0,
         )
 
+    def record_general_sum_payoff(
+        self,
+        row_policy: str,
+        col_policy: str,
+        *,
+        utility: float | None = None,
+        side_utilities: Mapping[str, float] | None = None,
+    ) -> None:
+        """Records normalized ``[0, 1]`` N-party / general-sum utility scores."""
+        row = self.index_of(row_policy)
+        col = self.index_of(col_policy)
+        per_side: dict[str, float] = {}
+        if side_utilities is not None:
+            for side, raw_val in side_utilities.items():
+                val = float(raw_val)
+                if not 0.0 <= val <= 1.0:
+                    raise ValueError(
+                        f"side utility for {side!r} must be in [0, 1], got {val}"
+                    )
+                side_key = str(side)
+                if side_key not in self._side_payoffs:
+                    self._side_payoffs[side_key] = np.zeros(
+                        (self.size, self.size), dtype=float
+                    )
+                    self._observed_sides[side_key] = np.zeros(
+                        (self.size, self.size), dtype=bool
+                    )
+                self._side_payoffs[side_key][row, col] = val
+                self._observed_sides[side_key][row, col] = True
+                per_side[side_key] = val
+        if utility is None:
+            if not per_side:
+                raise ValueError(
+                    "record_general_sum_payoff requires utility or side_utilities"
+                )
+            mean_val = sum(per_side.values()) / float(len(per_side))
+        else:
+            mean_val = float(utility)
+            if not 0.0 <= mean_val <= 1.0:
+                raise ValueError(f"utility must be in [0, 1], got {mean_val}")
+        if len(per_side) >= 2:
+            ordered = list(per_side.values())
+            mid = max(1, len(ordered) // 2)
+            first_half = sum(ordered[:mid]) / float(mid)
+            second_half = sum(ordered[mid:]) / float(len(ordered) - mid)
+            self.record_payoff(row_policy, col_policy, good=first_half, evil=second_half)
+        else:
+            self.record_payoff(row_policy, col_policy, good=mean_val, evil=mean_val)
+
+    @property
+    def side_payoff_matrices(self) -> dict[str, np.ndarray]:
+        return {side: mat.copy() for side, mat in self._side_payoffs.items()}
+
     # -- Equilibrium -----------------------------------------------------
     def solve_meta_nash(
         self,
@@ -423,7 +485,7 @@ class PSROLeague:
 
     def to_dict(self) -> dict[str, Any]:
         solution = self.solve_meta_nash() if self.size else None
-        return {
+        payload: dict[str, Any] = {
             "policies": [
                 {
                     "policy_id": policy.policy_id,
@@ -439,6 +501,11 @@ class PSROLeague:
             "combined_payoff_matrix": self.payoff_matrix.tolist(),
             "meta_nash": solution.as_dict() if solution is not None else None,
         }
+        if self._side_payoffs:
+            payload["side_payoff_matrices"] = {
+                side: mat.tolist() for side, mat in self._side_payoffs.items()
+            }
+        return payload
 
 
 __all__ = [
