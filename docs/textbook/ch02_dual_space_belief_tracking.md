@@ -2,9 +2,9 @@
 
 > **Chapter Objectives**
 > After reading this chapter, you should be able to:
-> 1. Explain why an agent in an imperfect-information game must maintain *two* parallel belief distributions (`public_space` and `focal_space`) rather than one.
+> 1. Explain why an agent in an imperfect-information game must maintain *at least two* parallel belief distributions (`public_space` and `focal_space`)—and derive the strict epistemic nesting condition $\mathcal{I}_{\text{pub}} \subsetneq \mathcal{I}_G \subsetneq \mathcal{I}_{\text{foc}}^{(i)}$ under which additional subgroup spaces ($P_G$) carry non-redundant information.
 > 2. Formulate exact tabular inference over a finite `ConstraintSpace` combining hard cardinality constraints with soft behavioral likelihoods.
-> 3. Derive the three-component ($L_0 / L_1 / L_2$) heterogeneous behavioral mixture model and trace its online Bayesian model-averaging update by hand.
+> 3. Derive the three-component ($L_0 / L_1 / L_2$) heterogeneous behavioral mixture model, trace its online Bayesian model-averaging update by hand, and explain why each subgroup space requires isolated mixture weights $w_j^{(G)}$ to preserve common-knowledge symmetry.
 > 4. Compute and interpret action Bayes factors, total-variation belief shift, and Beta-Bernoulli approval propensities.
 > 5. Understand how posteriors and dyadic trust credences are synchronized back into the `canonarc` timeline and why focal entropy gates expensive Theory-of-Mind goal inversion.
 
@@ -209,14 +209,52 @@ Finally, remember that downstream components—such as `CrediblePersuasionFramer
 
 ---
 
-## 2.6 Summary
+## 2.6 Beyond Duality: Opt-In Subgroup Belief Lattices (`--group-spaces`)
 
-Chapter 2 equipped each isolated agent with a **calibrated, dual-perspective Bayesian mind**:
-- **`public_space` ($P_{\text{pub}}$)** tracks what an ideal neutral spectator should believe from the public record alone, while **`focal_space` ($P_{\text{foc}}^{(i)}$)** tracks private truth given all visible knowledge.
-- **Hard `SubsetCountConstraint`s** prune logically impossible worlds to exact zero probability, while **soft $L_0/L_1/L_2$ behavioral mixtures** learn online whether each counterpart is noisy, consensus-imitating, or strategically informed—protected from posterior collapse by a positive likelihood floor $\epsilon$.
-- **Approval propensities ($\alpha_j$)**, **total-variation public shifts ($\text{TV}$)**, **Bayes factors**, and **timeline write-backs** translate raw world probabilities into actionable strategic signals.
+So far we have contrasted the two endpoints of an agent's epistemic world: the **public table** ($\mathcal{I}_{\text{pub}}$, `scope="public"`) and Seat $i$'s **full private mind** ($\mathcal{I}_{\text{foc}}^{(i)}$, combining `public` + `group` + `chain`). What happens when a game introduces an **intermediate coalition** $G \subset \mathcal{N}$ ($1 < |G| < |\mathcal{N}|$) whose members share common-knowledge `scope="group"` facts while Seat $i$ *additionally* holds `scope="chain"` secrets unseen even by its teammates in $G$?
 
-Knowing the odds, however, is still passive. An agent can hold razor-sharp beliefs and still lose if it collides with its own teammate on a simultaneous vote, or blows its cover by picking a greedy move without weighing the public fallout. Turning dual-space beliefs into coordinated, forward-looking action is the subject of **Chapter 3**.
+Three strategic examples illustrate why intermediate spaces arise naturally:
+1. **Three-Tier Pragmatic Encryption (*Decrypto*, Chapters 9 & 12)**: Eavesdropper Eve sees only public clue history ($\mathcal{I}_{\text{pub}}$); Decryptor Bob shares the four secret `scope="group"` keywords with Alice ($\mathcal{I}_{G_{\text{Team}}}$); Encryptor Alice additionally holds the active round's `scope="chain"` 3-digit code ($\mathcal{I}_{\text{foc}}^{(\text{Alice})}$). Because Alice's `focal_space` already knows the active code with certainty, Alice cannot gauge how clear or cryptic her clues look *to Bob* from `focal_space` alone—she needs $P_{G_{\text{Team}}}$ alongside $P_{\text{pub}}$!
+2. **Multi-Member Undercover Coalitions (*7-Player Avalon with Mordred*, Chapter 8)**: Three Evil teammates share `scope="group"` awareness of *who* belongs to `informed_evil` without common knowledge of *which* teammate holds `Mordred` (invisible to Merlin) vs. `Morgana` vs. `Assassin`, while each Evil seat's private `chain` card pins its own exact role.
+3. **Projected Adversary Coalitions ($i \notin G'$)**: In 5- and 6-player *Avalon* (without Mordred or Oberon), Merlin's Night-0 `chain` vision logically determines the exact membership of the opposing `informed_evil` coalition $G'$. The Assassin at the end of the match does *not* judge Merlin from $P_{\text{pub}}$; the Assassin shoots from $P_{G'}$, where all informed Evil seats already have $0\%$ probability of being Merlin!
+
+### 2.6.1 The Strict Nesting Criterion and Automatic Collapse Pruning
+
+Adding extra probability tables indiscriminately would waste work whenever a subgroup carries no independent epistemic state. Observe how clean the collapse conditions are along the nested information lattice $\mathcal{I}_{\text{pub}} \subseteq \mathcal{I}_G \subseteq \mathcal{I}_{\text{foc}}^{(i)}$:
+- If coalition $G$ shares no `group` pins or `group` events beyond the public record ($\mathcal{I}_G = \mathcal{I}_{\text{pub}}$), then **$P_G \equiv P_{\text{pub}}$**.
+- If Seat $i \in G$ holds no `chain` pins or `chain` events beyond what $G$ shares ($\mathcal{I}_{\text{foc}}^{(i)} = \mathcal{I}_G$), then **$P_G \equiv P_{\text{foc}}^{(i)}$**.
+
+Therefore, an own-coalition space $P_G$ represents a distinct belief state **if and only if strict double inclusion holds** ($\mathcal{I}_{\text{pub}} \subsetneq \mathcal{I}_G \subsetneq \mathcal{I}_{\text{foc}}^{(i)}$), or when mid-match `scope="group"` observations will split $P_G$ from $P_{\text{pub}}$ on subsequent turns (`keep_when_equal=True`). CounterArc formalizes auxiliary spaces via domain-agnostic **`GroupSpaceSpec`** descriptors gated by `group_space_mode` (`--group-spaces {off,own,all}`, defaulting to `"off"` for bit-for-bit dual-space baseline parity):
+
+| `--group-spaces` Mode | Registered Spaces | Update Visibility & Collapse Rule |
+| :--- | :--- | :--- |
+| **`off`** *(default)* | `public_space`, `focal_space` | Pure dual-space tracker; zero auxiliary spaces allocated. |
+| **`own`** | `+ kind="own"` member spaces ($i \in G$) | Updated on `scope="public"` and `scope="group"` events where $G \subseteq \text{event.group\_members}$ (**never** `scope="chain"`). Automatically skipped if $P_G = P_{\text{pub}}$ or $P_G = P_{\text{foc}}$ unless `keep_when_equal=True`. |
+| **`all`** | `+ kind="own"` and `kind="projected"` ($i \notin G'$) | Also registers external/adversary spaces (`role="adversary_observer"`) when Seat $i$'s initial observations logically determine $G'$'s common-knowledge pins. |
+
+### 2.6.2 Four Architectural Safeguards Against Multi-Space Pitfalls
+
+Naively bolting extra `ConstraintSpace` arrays onto an LLM agent introduces four subtle failure modes. CounterArc guards against all four by construction:
+
+1. **Per-Space Isolated Behavioral Weights ($w_j^{(G)}$) to Preserve Common Knowledge**:
+   Recall from Section 2.3.2 that actor $j$'s online mixture weights $w_j \in \Delta^2$ are updated via marginal evidence $E_k(a)$ against `focal_space`. Because two teammates $i, i' \in G$ hold *different* private `chain` pins in their respective focal spaces ($P_{\text{foc}}^{(i)} \neq P_{\text{foc}}^{(i')}$), their focal-conditioned mixture weights $w_j^{(\text{foc}, i)}$ and $w_j^{(\text{foc}, i')}$ diverge slightly over turns! If $P_G$ reused $w_j^{(\text{foc}, i)}$, teammates would compute slightly different group posteriors—breaking common-knowledge symmetry. Every `_ManagedGroupSpace` therefore maintains its **own isolated `ActorBeliefState` table $w_j^{(G)}$ and `seen_actions` history** (keyed by `space_id` rather than `focal_id`), guaranteeing **bit-for-bit identical** $P_G$ tables across all members of $G$ even under arbitrary evolved `belief_features.py` rules.
+2. **Exact-Knowledge Gating Under Partial Cloaks**:
+   A `projected` adversary space $P_{G'}$ is registered *only* when Seat $i$'s Night-0 knowledge determines $G'$'s pins with mathematical certainty (e.g., blocked automatically when unseen `Mordred` or isolated `Oberon` cards exist in the deck, Chapter 8.2).
+3. **Symbolic-Only Consumption (Zero LLM Prompt Bloat)**:
+   Dumping three or four raw posterior matrices into an LLM prompt increases token overhead and invites smaller 12B models to confuse public and private columns (Chapter 10.5). `CounterArcAgent` keeps the LLM prompt strictly dual-table (`public` and `focal`), consuming `group_spaces` inside the symbolic math layers (`SpeculativeSignalingPlanner`, `CrediblePersuasionFramer`, and `scope="group"` clue-margin summaries).
+4. **Scale-Preserving Convex Exposure Blending**:
+   As we will see in Chapter 3.2, adversary-observer exposure is combined via a convex blend $(1 - \beta)\Delta_{\text{pub}} + \beta \max_{G'} \Delta_{G'}$ ($\beta \in [0, 1]$) rather than additive stacking, keeping `dominance_shield.py` thresholds calibrated without over-conservative signal paralysis.
+
+---
+
+## 2.7 Summary
+
+Chapter 2 equipped each isolated agent with a **calibrated, dual- (and opt-in multi-) perspective Bayesian mind**:
+- **`public_space` ($P_{\text{pub}}$)** tracks what an ideal neutral spectator should believe from the public record alone, **`focal_space` ($P_{\text{foc}}^{(i)}$)** tracks private truth given all visible knowledge, and opt-in **`group_spaces` ($P_G$, `--group-spaces {off,own,all}`)** track intermediate subgroup or projected adversary posteriors with isolated per-space behavioral weights.
+- **Hard `SubsetCountConstraint`s** prune logically impossible worlds to exact zero probability across matching visibility scopes, while **soft $L_0/L_1/L_2$ behavioral mixtures** learn online whether each counterpart is noisy, consensus-imitating, or strategically informed—protected from posterior collapse by a positive likelihood floor $\epsilon$.
+- **Approval propensities ($\alpha_j$)**, **total-variation public/group shifts ($\text{TV}$)**, **Bayes factors**, and **timeline write-backs** translate raw world probabilities into actionable strategic signals.
+
+Knowing the odds, however, is still passive. An agent can hold razor-sharp beliefs and still lose if it collides with its own teammate on a simultaneous vote, or blows its cover by picking a greedy move without weighing the public fallout. Turning epistemic spaces into coordinated, forward-looking action is the subject of **Chapter 3**.
 
 ---
 
@@ -233,14 +271,15 @@ Knowing the odds, however, is still passive. An agent can hold razor-sharp belie
 1. **Conceptual (Dual-Space Contamination)**: Suppose a bug caused `observe()` to apply a private Night-0 vision event (`scope="chain"`) to *both* `focal_space` and `public_space`. Walk through what happens two chapters ahead when Merlin evaluates how surprising an accusation against a secret saboteur looks via `tracker.public_shift(a)`. Would Merlin overestimate or underestimate its public exposure, and what fatal tactical mistake would result?
 2. **Analytical (Likelihood Floor vs. Hard Constraints)**: Consider our 3-seat toy world from Section 2.3. Suppose we mistakenly set $\epsilon = 0$ and our strategic model assigned $p_{\text{strat}}(\text{reject} \mid \text{G}) = 0$ and $p_{\text{pub}}(\text{reject} \mid \text{G}) = 0$, while `S2` (who is genuinely `E`, making `S1` genuinely `G`) happens to have $w_{\text{S1},0} = 0$. Calculate what happens to $\log P_{\text{foc}}(\omega_2)$ after `S1` casts one sloppy `reject` vote, and explain why even the subsequent hard quest failure in Step 2 can no longer rescue the tracker!
 3. **Analytical (Hand Calculation of $\text{TV}$ Shift)**: Using the 3-seat walkthrough in Section 2.3, check the public marginal probability of Evil (`E`) for each of the three seats before Step 1 ($P_{\text{pub}} = (\frac{1}{3}, \frac{1}{3}, \frac{1}{3})$) and after Step 1 ($P'_{\text{pub}} = (0.25, 0.50, 0.25)$). Since each seat only has two labels (`E` and `G` with $P_i(\text{G}) = 1 - P_i(\text{E})$), compute the exact average per-entity total-variation shift $\text{TV}(P_{\text{pub}}, P'_{\text{pub}})$.
+4. **Systems & Game Theory (Why Subgroup Spaces Need Isolated Mixture Weights)**: Suppose Seat 1 (`Assassin`) and Seat 2 (`Mordred`) share an `own` group space $P_G$ (`group:informed_evil`), where $P_G$ assigns $\frac{1}{3}$ to each of `{Assassin, Morgana, Mordred}` across three Evil seats while Seat 1's `focal_space` pins `Seat 1 = Assassin` and Seat 2's `focal_space` pins `Seat 2 = Mordred`. Trace two sequential actions in which reusing `focal_space`-updated mixture weights $w_j^{(\text{foc})}$ inside $P_G$ causes Seat 1 and Seat 2 to compute different posteriors $P_G^{(1)} \neq P_G^{(2)}$, and explain how `_ManagedGroupSpace` prevents this divergence.
 
 ---
 
 ## Implementation Pointers
 
-- Dual-space heterogeneous tracker, $L_0/L_1/L_2$ mixture updates, Bayes factors, $\text{TV}$ shift, and timeline write-back: [`src/counterarc/runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)
+- Dual- and multi-space heterogeneous tracker (`GroupSpaceSpec`, `group_space_mode`), $L_0/L_1/L_2$ mixture updates, Bayes factors, $\text{TV}$ shift, and timeline write-back: [`src/counterarc/runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)
 - Evolvable feature extraction slot (`belief_features.py`): [`src/counterarc/runtime/genome.py`](../../src/counterarc/runtime/genome.py)
-- Heterogeneous belief-filter unit tests: [`tests/test_heterogeneous_belief_filter.py`](../../tests/test_heterogeneous_belief_filter.py)
+- Heterogeneous belief-filter and subgroup belief-space unit tests: [`tests/test_heterogeneous_belief_filter.py`](../../tests/test_heterogeneous_belief_filter.py), [`tests/test_group_belief_spaces.py`](../../tests/test_group_belief_spaces.py)
 
 ---
 

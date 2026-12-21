@@ -31,11 +31,11 @@ To persuade credibly while keeping cover intact, CounterArc **inverts the genera
 
 Before drafting public speech, `CrediblePersuasionFramer` compiles a structured **`PersuasionBrief`** in four deliberate stages. Let us trace how each stage prevents a specific failure mode.
 
-### Step 1: Grounding Public Plausibility in `public_space`
+### Step 1: Grounding Audience Plausibility in `public_space` (or an Active Subgroup Channel)
 Suppose the agent has several candidate communicative goals $g \in \mathcal{G}_{\text{cand}}$ (derived from its `SituatedIntent` or the surviving actions from Chapter 3). Each `GoalOption` carries:
 - a **private focal utility** $u_{\text{foc}}(g)$ (how much achieving $g$ helps under private truth $P_{\text{foc}}$),
 - an **`undominated` boolean** (whether $g$ corresponds to a Pareto-undominated plan), and
-- target entities and labels whose **public plausibility** $p_{\text{pub}}(g)$ is queried directly from `tracker.public_space.group_marginals(...)`—that is, *how believable $g$'s premise already looks to a neutral public spectator!*
+- target entities and labels whose **audience plausibility** $p_{\text{aud}}(g)$ is queried directly from `tracker.get_space(audience_space).group_marginals(...)`—defaulting to `audience_space="public"` ($p_{\text{pub}}(g)$, *how believable $g$'s premise already looks to a neutral public spectator*), while seamlessly accepting any registered `channel` or `own` subgroup space ID (`--group-spaces`, Section 2.6) when framing utterances inside a private coalition sub-channel!
 
 ### Step 2: Lexicographic Goal Selection (Plausibility Before Private Greed)
 How should the agent choose *which* goal to champion aloud right now? CounterArc ranks candidate goals **lexicographically** by the tuple:

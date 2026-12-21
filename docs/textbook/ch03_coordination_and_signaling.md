@@ -89,9 +89,11 @@ How do we measure the immediate public cost (or signaling value) $U_{\text{sig}}
 
 Combining surprise exposure and unjustified flip-flopping gives the total public exposure $E_{\text{pub}}(a)$ and unconditional signal score $U_{\text{sig}}(a)$:
 
-$$E_{\text{pub}}(a) = \Delta_{\text{TV}}(a) + \lambda_{\text{breach}} \cdot |\text{breaches}(a)|, \qquad U_{\text{sig}}(a) = -\lambda_{\text{exp}} \cdot E_{\text{pub}}(a),$$
+$$E_{\text{pub}}(a) = \Delta_{\text{eff}}(a) + \lambda_{\text{breach}} \cdot |\text{breaches}(a)|, \qquad U_{\text{sig}}(a) = -\lambda_{\text{exp}} \cdot E_{\text{pub}}(a) + B_{\text{ally}}(a),$$
 
-with defaults $\lambda_{\text{breach}} = 0.25$ and $\lambda_{\text{exp}} = 1.0$ (or using an explicit plugin `signal_value` minus the breach penalty in cooperative signaling stages where moving $P_{\text{pub}}$ is desirable).
+with defaults $\lambda_{\text{breach}} = 0.25$ and $\lambda_{\text{exp}} = 1.0$ (or using an explicit plugin `signal_value` minus the breach penalty in cooperative signaling stages). Notice how cleanly $\Delta_{\text{eff}}(a)$ and $B_{\text{ally}}(a)$ generalize when opt-in subgroup spaces (`--group-spaces`, Section 2.6) are active:
+- **Dual-Space Default (`--group-spaces off`)**: $\Delta_{\text{eff}}(a) = \Delta_{\text{pub}}(a)$ (`tracker.self_exposure_shift`) and $B_{\text{ally}}(a) = 0$.
+- **Convex Adversary-Observer Blending (`--group-spaces all`)**: When one or more `role="adversary_observer"` spaces $\mathcal{G}_{\text{adv}}$ are registered (such as an informed seer modeling the opposing coalition's conditioned posterior), the planner evaluates worst-case adversary exposure $\Delta_{\text{adv}}(a) = \max_{G' \in \mathcal{G}_{\text{adv}}} \Delta_{G'}(a)$ and forms the **scale-preserving convex combination** $\Delta_{\text{eff}}(a) = (1 - \beta)\Delta_{\text{pub}}(a) + \beta \Delta_{\text{adv}}(a)$ ($\beta \in [0, 1]$, default $0.5$). Using a convex combination rather than an unnormalized sum preserves the numerical scale of $U_{\text{sig}}(a)$ and keeps `dominance_shield.py`'s three-objective contract untouched! Meanwhile, when `role="ally_audience"` spaces are active and a candidate requests `ally_signal_bonus_scale` $\gamma > 0$, $B_{\text{ally}}(a) = \gamma \max(0, \; \Delta_{\text{ally}}(a) - \Delta_{\text{pub}}(a))$ rewards actions that communicate more to informed teammates than to the public table.
 
 ---
 
