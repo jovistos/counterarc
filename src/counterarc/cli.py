@@ -56,6 +56,7 @@ from counterarc.plugins.leduc.presets import (
 from counterarc.plugins.leduc.presets import (
     split_deck as leduc_split_deck,
 )
+from counterarc.runtime.belief_tracker import VALID_GROUP_SPACE_MODES, normalize_group_space_mode
 from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
 
 _JSON = json.dumps
@@ -273,9 +274,11 @@ def _build_benchmark(
     embedder: Any | None,
     seed: int,
     best_of_n: int,
+    group_space_mode: str = "off",
     archive: TraceArchive | None = None,
 ) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark:
     env_name = str(env).strip().lower()
+    clean_group_mode = normalize_group_space_mode(group_space_mode)
     if env_name == "decrypto":
         return DecryptoBenchmark(
             mode=mode,
@@ -284,6 +287,7 @@ def _build_benchmark(
             embedder=embedder,
             seed=seed,
             best_of_n=best_of_n,
+            group_space_mode=clean_group_mode,
             archive=archive,
         )
     if env_name == "leduc":
@@ -294,6 +298,7 @@ def _build_benchmark(
             embedder=embedder,
             seed=seed,
             best_of_n=best_of_n,
+            group_space_mode=clean_group_mode,
             archive=archive,
         )
     if env_name == "avalon":
@@ -304,9 +309,12 @@ def _build_benchmark(
             embedder=embedder,
             seed=seed,
             best_of_n=best_of_n,
+            group_space_mode=clean_group_mode,
             archive=archive,
         )
-    raise ValueError(f"unsupported env {env!r}; expected 'avalon', 'decrypto', or 'leduc'")
+    raise ValueError(
+        f"unsupported env {env!r}; expected 'avalon', 'decrypto', or 'leduc'"
+    )
 
 
 # -- Commands -----------------------------------------------------------
@@ -322,6 +330,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         reasoning_effort=getattr(args, "reasoning_effort", None),
     )
     embedder = _build_embedder(args.provider, getattr(args, "embedder_model", None))
+    group_mode = normalize_group_space_mode(getattr(args, "group_spaces", "off"))
     benchmark = _build_benchmark(
         args.env,
         mode="crossplay",
@@ -330,6 +339,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         embedder=embedder,
         seed=args.seed,
         best_of_n=args.best_of_n,
+        group_space_mode=group_mode,
     )
     result = benchmark.run_duplicate(genome, presets)
     payload = {
@@ -337,6 +347,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "env": args.env,
         "genome_id": genome.genome_id,
         "opponent": args.opponent,
+        "group_spaces": group_mode,
         "presets": len(presets),
         "provider": client.provider,
         "model": client.model,
@@ -372,6 +383,7 @@ def _benchmark_for_mode(
         embedder=_build_embedder(args.provider, getattr(args, "embedder_model", None)),
         seed=args.seed,
         best_of_n=args.best_of_n,
+        group_space_mode=getattr(args, "group_spaces", "off"),
         archive=archive,
     )
 
@@ -440,6 +452,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "backend": args.backend,
         "mode": args.mode,
         "opponent": args.opponent,
+        "group_spaces": normalize_group_space_mode(getattr(args, "group_spaces", "off")),
         "generations": result.generations_completed,
         "pareto_size": len(result.pareto_front),
         "history_size": len(result.history),
@@ -475,6 +488,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
     )
     proposer_client = _build_proposer_client(args, client)
     proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
+    group_mode = normalize_group_space_mode(getattr(args, "group_spaces", "off"))
     benchmark = _build_benchmark(
         args.env,
         mode="crossplay",
@@ -483,6 +497,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
         embedder=_build_embedder(args.provider, getattr(args, "embedder_model", None)),
         seed=args.seed,
         best_of_n=args.best_of_n,
+        group_space_mode=group_mode,
     )
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
@@ -519,6 +534,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
         "command": "exploit",
         "env": args.env,
         "target_genome_id": target.genome_id,
+        "group_spaces": group_mode,
         "steps": report.steps,
         "approx_nash_conv": report.approx_nash_conv,
         "best_score": {
@@ -556,7 +572,11 @@ def _cmd_inspect_archive(args: argparse.Namespace) -> int:
 
 # -- Parser -------------------------------------------------------------
 def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--env", default="avalon", choices=("avalon", "decrypto", "leduc"))
+    parser.add_argument(
+        "--env",
+        default="avalon",
+        choices=("avalon", "decrypto", "leduc"),
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--provider", default="stub")
     parser.add_argument("--model", default=None)
@@ -568,6 +588,12 @@ def _common(parser: argparse.ArgumentParser) -> None:
         help="Optional reasoning effort passed to compatible providers (e.g. none, low, medium, high)",
     )
     parser.add_argument("--best-of-n", type=int, default=1)
+    parser.add_argument(
+        "--group-spaces",
+        default="off",
+        choices=VALID_GROUP_SPACE_MODES,
+        help="Auxiliary subgroup belief spaces: off (default), own, or all (own + projected adversary)",
+    )
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--run-id", default=None)
 
@@ -602,7 +628,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     crossplay = subparsers.add_parser("crossplay", help="paired cross-play against an anchor")
     _common(crossplay)
-    crossplay.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0", "cfr", "CFR"))
+    crossplay.add_argument(
+        "--opponent",
+        default="naive",
+        choices=("A0", "naive", "a0", "cfr", "CFR"),
+    )
     crossplay.add_argument("--presets", default="train")
     crossplay.add_argument("--max-presets", type=int, default=None)
     crossplay.add_argument("--genome", default="gen0")
@@ -614,7 +644,11 @@ def build_parser() -> argparse.ArgumentParser:
     _proposer_args(evolve)
     evolve.add_argument("--backend", default="local", choices=("local", "gepa"))
     evolve.add_argument("--mode", default="crossplay", choices=("psro", "crossplay"))
-    evolve.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0", "cfr", "CFR"))
+    evolve.add_argument(
+        "--opponent",
+        default="naive",
+        choices=("A0", "naive", "a0", "cfr", "CFR"),
+    )
     evolve.add_argument("--presets", default="train")
     evolve.add_argument("--val-presets", default=None)
     evolve.add_argument("--max-presets", type=int, default=None)
