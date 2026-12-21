@@ -157,15 +157,25 @@ def public_action_card_likelihoods(
 ) -> dict[str, float]:
     """Strictly public ``P(action | card=c, public_card, street, action_ctx)``.
 
-    Differentiates pre-flop vs post-flop, open-bet vs facing-bet, and first
-    raise vs re-raise so Round-1 re-raises concentrate posterior mass onto board
-    pairs and Kings while keeping bluffs plausible (never zeroing out).
+    Calibrated to 2-player 1/2-blind Leduc Hold'em pot-odds and equilibrium
+    defense frequencies:
+    - Pre-flop (``public_card is None``): facing a single raise (pot odds <= 25%),
+      even ``J`` (30% equity) defends at high frequency (~88-95%), whereas a
+      pre-flop re-raise (``raises_made >= 2``) polarizes heavily toward ``K``.
+    - Post-flop (``public_card is not None``): board pairs (100% equity) fast-play
+      raises; top unpaired cards (62.5% equity) call single bets and fold part of
+      their range to re-raises; bottom unpaired cards (12.5% equity, below pot
+      odds) fold at high frequency when facing a bet while providing the primary
+      post-flop bluffing candidates.
     """
-    _ = (round_idx, to_call)
+    _ = round_idx
     act = str(action).strip().casefold()
     pub_code = Card.from_index(public_card).get_index() if public_card is not None else None
-    is_reraise = int(raises_made) >= 1
-    preflop_eq = {"K": 0.70, "Q": 0.50, "J": 0.30}
+    if act == "fold" and int(to_call) <= 0:
+        return {code: (1e-3 if pub_code == code else 0.05) for code in LEDUC_DECK_CODES}
+
+    raises = int(raises_made)
+    is_reraise = raises >= 2
     likelihoods: dict[str, float] = {}
     for card_code in LEDUC_DECK_CODES:
         if pub_code is not None and card_code == pub_code:
@@ -175,39 +185,76 @@ def public_action_card_likelihoods(
             is_pair = card_code[1] == pub_code[1]
             if is_pair:
                 if act == "raise":
-                    prob = 0.92 if is_reraise else 0.86
+                    prob = 0.94 if is_reraise else 0.88
                 elif act == "call":
-                    prob = 0.78
+                    prob = 0.82
                 elif act == "check":
-                    prob = 0.24
+                    prob = 0.18
                 elif act == "fold":
                     prob = 0.05
                 else:
                     prob = 0.5
             else:
                 eq = pov_showdown_equity(card_code, pub_code)
+                if eq >= 0.50:
+                    # Top unpaired card (62.5% showdown equity vs uniform remaining deck).
+                    if act == "raise":
+                        prob = 0.14 if is_reraise else 0.34
+                    elif act == "call":
+                        prob = 0.52 if is_reraise else 0.80
+                    elif act == "check":
+                        prob = 0.56
+                    elif act == "fold":
+                        prob = 0.38 if is_reraise else 0.08
+                    else:
+                        prob = 0.5
+                else:
+                    # Bottom unpaired card (12.5% equity < post-flop pot odds).
+                    if act == "raise":
+                        prob = 0.08 if is_reraise else 0.18
+                    elif act == "call":
+                        prob = 0.08 if is_reraise else 0.16
+                    elif act == "check":
+                        prob = 0.80
+                    elif act == "fold":
+                        prob = 0.90 if is_reraise else 0.82
+                    else:
+                        prob = 0.5
+        else:
+            rank = card_code[1]
+            if rank == "K":
                 if act == "raise":
-                    prob = (0.06 + 0.38 * eq) if is_reraise else (0.12 + 0.62 * eq)
+                    prob = 0.82 if is_reraise else 0.86
                 elif act == "call":
-                    prob = 0.18 + 0.66 * eq
+                    prob = 0.45
                 elif act == "check":
-                    prob = 0.78 - 0.45 * eq
+                    prob = 0.32
                 elif act == "fold":
-                    prob = (0.93 - 0.72 * eq) if is_reraise else (0.88 - 0.78 * eq)
+                    prob = 0.05
                 else:
                     prob = 0.5
-        else:
-            eq = preflop_eq.get(card_code[1], 0.50)
-            if act == "raise":
-                prob = (0.08 + 0.72 * eq) if is_reraise else (0.14 + 0.78 * eq)
-            elif act == "call":
-                prob = 0.22 + 0.58 * eq
-            elif act == "check":
-                prob = 0.72 - 0.38 * eq
-            elif act == "fold":
-                prob = (0.88 - 0.76 * eq) if is_reraise else (0.80 - 0.72 * eq)
-            else:
-                prob = 0.5
+            elif rank == "Q":
+                if act == "raise":
+                    prob = 0.16 if is_reraise else 0.28
+                elif act == "call":
+                    prob = 0.74 if is_reraise else 0.84
+                elif act == "check":
+                    prob = 0.66
+                elif act == "fold":
+                    prob = 0.16 if is_reraise else 0.06
+                else:
+                    prob = 0.5
+            else:  # J (30% pre-flop equity > 25% single-raise pot odds)
+                if act == "raise":
+                    prob = 0.10 if is_reraise else 0.20
+                elif act == "call":
+                    prob = 0.36 if is_reraise else 0.78
+                elif act == "check":
+                    prob = 0.78
+                elif act == "fold":
+                    prob = 0.58 if is_reraise else 0.10
+                else:
+                    prob = 0.5
         likelihoods[card_code] = max(0.05, min(0.95, float(prob)))
     return likelihoods
 
@@ -683,8 +730,9 @@ class LeducEnvPlugin:
         equity_margin = eq - pot_odds
 
         def norm_delta(delta_chips: float) -> float:
-            # Sunk-cost delta relative to folding now (fold = 0.0 -> 0.50).
-            return max(0.0, min(1.0, 0.5 + (delta_chips / bb) / 8.0))
+            # Linear sunk-cost delta relative to folding now (fold = 0.0 -> 0.50)
+            # across [-6 BB, +6 BB] so deep_raises pots do not clip early.
+            return max(0.0, min(1.0, 0.5 + (delta_chips / bb) / 12.0))
 
         # Analytical Bayes' rule estimate of opponent fold/call response to a raise,
         # computed strictly from actor's POV opp_probs and public likelihoods.
@@ -718,7 +766,17 @@ class LeducEnvPlugin:
             call_mass += call_w
             called_probs[c_code] = call_w
         total_resp = fold_mass + call_mass
-        fold_prob = (fold_mass / total_resp) if total_resp > 0.0 else 0.25
+        raw_fold_prob = (fold_mass / total_resp) if total_resp > 0.0 else 0.25
+        # Adjust fold equity slightly using strictly public opponent fold/continue history
+        # observed so far in this hand (shrinkage toward Bayesian baseline).
+        opp_id = self._opponent_of(actor)
+        opp_counters = self._metrics[opp_id]["counters"]
+        opp_faced = int(opp_counters.get("action_call", 0)) + int(opp_counters.get("action_fold", 0))
+        if opp_faced > 0:
+            obs_fold_rate = float(opp_counters.get("action_fold", 0)) / float(opp_faced)
+            fold_prob = 0.75 * raw_fold_prob + 0.25 * obs_fold_rate
+        else:
+            fold_prob = raw_fold_prob
         eq_called = (
             pov_showdown_equity(my_card, pub_code, called_probs)
             if call_mass > 0.0
@@ -741,7 +799,9 @@ class LeducEnvPlugin:
         }
 
         can_check = "check" in legal
-        risk_map = {"fold": 0.14, "check": 0.15, "call": 0.16, "raise": 0.18}
+        base_conf = 0.80
+        base_risk = 0.15
+        credal_half_width = 0.11
         candidates: list[ActionCandidate] = []
         for action in legal:
             likelihoods = public_action_card_likelihoods(
@@ -754,7 +814,15 @@ class LeducEnvPlugin:
             is_free_fold = action == "fold" and can_check
             action_delta = float(ev_delta_map.get(action, 0.0))
             ev_delta_bb = action_delta / bb
-            risk = 0.95 if is_free_fold else float(risk_map.get(action, 0.16))
+            risk = 0.95 if is_free_fold else base_risk
+            # In a 2-round single-hand poker game, Round-1 showdown/fold actions leave
+            # little or no future street to exploit public exposure; keep signal_value
+            # zero-centered so continuation EV governs rankings cleanly.
+            signal_val = (
+                -0.25
+                if is_free_fold
+                else (-0.003 if (round_idx == 0 and action == "raise") else 0.0)
+            )
 
             if action == "fold":
                 if is_free_fold:
@@ -774,14 +842,15 @@ class LeducEnvPlugin:
                         f"Fold (cost=0, EV_vs_fold=+0.00 BB; "
                         f"pot_odds={pot_odds:.0%}, bayesian_eq={eq:.0%})"
                     )
+                    v_fold = norm_delta(0.0)
                     branches = (
                         {
                             "outcome": "fold_preserve_stack",
                             "probability": 1.0,
                             "terminal": False,
-                            "leaf": {"value": 0.50, "confidence": 0.90, "support": 1.0, "risk": risk},
-                            "leaf_lower": {"value": 0.48, "confidence": 0.85, "support": 1.0, "risk": risk},
-                            "leaf_upper": {"value": 0.52, "confidence": 0.95, "support": 1.0, "risk": risk},
+                            "leaf": {"value": v_fold, "confidence": base_conf, "support": 1.0, "risk": risk},
+                            "leaf_lower": {"value": max(0.0, v_fold - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                            "leaf_upper": {"value": min(1.0, v_fold + credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
                         },
                     )
             elif action == "check":
@@ -796,17 +865,17 @@ class LeducEnvPlugin:
                         "outcome": "win_showdown",
                         "probability": max(1e-4, eq),
                         "terminal": False,
-                        "leaf": {"value": v_win, "confidence": 0.72, "support": 1.0, "risk": risk},
-                        "leaf_lower": {"value": max(0.0, v_win - 0.12), "confidence": 0.65, "support": 1.0, "risk": risk},
-                        "leaf_upper": {"value": min(1.0, v_win + 0.12), "confidence": 0.80, "support": 1.0, "risk": risk},
+                        "leaf": {"value": v_win, "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_lower": {"value": max(0.0, v_win - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_upper": {"value": min(1.0, v_win + credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
                     },
                     {
                         "outcome": "lose_showdown",
                         "probability": max(1e-4, 1.0 - eq),
                         "terminal": False,
-                        "leaf": {"value": v_lose, "confidence": 0.72, "support": 1.0, "risk": risk},
-                        "leaf_lower": {"value": max(0.0, v_lose - 0.12), "confidence": 0.65, "support": 1.0, "risk": risk},
-                        "leaf_upper": {"value": min(1.0, v_lose + 0.12), "confidence": 0.80, "support": 1.0, "risk": risk},
+                        "leaf": {"value": v_lose, "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_lower": {"value": max(0.0, v_lose - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_upper": {"value": min(1.0, v_lose + credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
                     },
                 )
             elif action == "call":
@@ -821,17 +890,17 @@ class LeducEnvPlugin:
                         "outcome": "win_showdown",
                         "probability": max(1e-4, eq),
                         "terminal": False,
-                        "leaf": {"value": v_win, "confidence": 0.72, "support": 1.0, "risk": risk},
-                        "leaf_lower": {"value": max(0.0, v_win - 0.12), "confidence": 0.65, "support": 1.0, "risk": risk},
-                        "leaf_upper": {"value": min(1.0, v_win + 0.12), "confidence": 0.80, "support": 1.0, "risk": risk},
+                        "leaf": {"value": v_win, "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_lower": {"value": max(0.0, v_win - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_upper": {"value": min(1.0, v_win + credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
                     },
                     {
                         "outcome": "lose_showdown",
                         "probability": max(1e-4, 1.0 - eq),
                         "terminal": False,
-                        "leaf": {"value": v_lose, "confidence": 0.72, "support": 1.0, "risk": risk},
-                        "leaf_lower": {"value": max(0.0, v_lose - 0.12), "confidence": 0.65, "support": 1.0, "risk": risk},
-                        "leaf_upper": {"value": min(1.0, v_lose + 0.12), "confidence": 0.80, "support": 1.0, "risk": risk},
+                        "leaf": {"value": v_lose, "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_lower": {"value": max(0.0, v_lose - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_upper": {"value": min(1.0, v_lose + credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
                     },
                 )
             else:  # raise
@@ -850,17 +919,17 @@ class LeducEnvPlugin:
                         "outcome": "opponent_folds",
                         "probability": max(1e-4, fold_prob),
                         "terminal": False,
-                        "leaf": {"value": v_fold, "confidence": 0.70, "support": 1.0, "risk": risk},
-                        "leaf_lower": {"value": max(0.0, v_fold - 0.12), "confidence": 0.62, "support": 1.0, "risk": risk},
-                        "leaf_upper": {"value": min(1.0, v_fold + 0.12), "confidence": 0.78, "support": 1.0, "risk": risk},
+                        "leaf": {"value": v_fold, "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_lower": {"value": max(0.0, v_fold - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_upper": {"value": min(1.0, v_fold + credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
                     },
                     {
                         "outcome": "opponent_continues",
                         "probability": max(1e-4, 1.0 - fold_prob),
                         "terminal": False,
-                        "leaf": {"value": v_called, "confidence": 0.70, "support": 1.0, "risk": risk},
-                        "leaf_lower": {"value": max(0.0, v_called - 0.12), "confidence": 0.62, "support": 1.0, "risk": risk},
-                        "leaf_upper": {"value": min(1.0, v_called + 0.12), "confidence": 0.78, "support": 1.0, "risk": risk},
+                        "leaf": {"value": v_called, "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_lower": {"value": max(0.0, v_called - credal_half_width), "confidence": base_conf, "support": 1.0, "risk": risk},
+                        "leaf_upper": {"value": min(1.0, v_called + 0.12), "confidence": base_conf, "support": 1.0, "risk": risk},
                     },
                 )
 
@@ -901,6 +970,7 @@ class LeducEnvPlugin:
                         "called_eq": round(eq_called, 4) if action == "raise" else None,
                         "ev_vs_fold_bb": round(ev_delta_bb, 4),
                         "ev_chips": round(action_delta - my_chips, 4),
+                        "signal_value": float(signal_val),
                         "catastrophic": is_free_fold,
                     },
                 )
@@ -982,8 +1052,12 @@ class LeducEnvPlugin:
             to_call=to_call_before,
             raises_made=raises_before,
         )
+        tempered_likelihoods = {
+            code: (val if val <= 1e-3 else (0.15 * 0.50 + 0.85 * float(val)))
+            for code, val in likelihoods.items()
+        }
         for space in (self.public_space, *self._focal_spaces.values()):
-            space.apply_entity_likelihoods(actor, likelihoods)
+            space.apply_entity_likelihoods(actor, tempered_likelihoods)
 
         # Advance vendored RLCard engine.
         self.env.step(action)
