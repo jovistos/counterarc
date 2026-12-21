@@ -645,17 +645,19 @@ class DecryptoEnvPlugin:
             for code in legal_codes:
                 prob = max(1e-4, min(0.9999, float(posterior.get(code, 1.0 / len(legal_codes)))))
                 action_id = f"guess:{code}"
-                # Strictly public likelihoods depend only on actor's POV posterior.
+                # Strictly public likelihoods depend only on actor's POV posterior:
+                # eccentric low-prior guesses carry higher public surprise/exposure.
                 if actor == "decoder":
                     likelihoods = {
-                        "decoder_literal": max(0.05, min(0.95, 0.35 + 0.60 * prob)),
-                        "decoder_associative": max(0.05, min(0.95, 0.65 - 0.30 * prob)),
+                        "decoder_literal": max(0.05, min(0.95, 0.52 + 0.08 * prob)),
+                        "decoder_associative": max(0.05, min(0.95, 0.52 + 0.28 * (1.0 - prob))),
                     }
                 else:
                     likelihoods = {
-                        "interceptor_history": max(0.05, min(0.95, 0.35 + 0.60 * prob)),
-                        "interceptor_global": max(0.05, min(0.95, 0.50 + 0.30 * prob)),
+                        "interceptor_history": max(0.05, min(0.95, 0.52 + 0.08 * prob)),
+                        "interceptor_global": max(0.05, min(0.95, 0.52 + 0.24 * (1.0 - prob))),
                     }
+                base_wrong_risk = 0.60 if is_match_point else 0.35
                 candidates.append(
                     ActionCandidate(
                         action_id=action_id,
@@ -687,9 +689,21 @@ class DecryptoEnvPlugin:
                                 "terminal": False,
                                 "leaf": {
                                     "value": 1.0,
-                                    "confidence": 0.6 + 0.4 * prob,
+                                    "confidence": 0.65 + 0.35 * prob,
                                     "support": 1.0,
-                                    "risk": 0.15 * (1.0 - prob),
+                                    "risk": 0.12 * (1.0 - prob),
+                                },
+                                "leaf_lower": {
+                                    "value": 0.88,
+                                    "confidence": 0.60 + 0.35 * prob,
+                                    "support": 1.0,
+                                    "risk": 0.18 * (1.0 - prob),
+                                },
+                                "leaf_upper": {
+                                    "value": 1.0,
+                                    "confidence": 0.72 + 0.28 * prob,
+                                    "support": 1.0,
+                                    "risk": 0.06 * (1.0 - prob),
                                 },
                                 "match_point": is_match_point,
                             },
@@ -701,7 +715,19 @@ class DecryptoEnvPlugin:
                                     "value": 0.0,
                                     "confidence": 0.5 + 0.5 * (1.0 - prob),
                                     "support": 1.0,
-                                    "risk": 0.65 if is_match_point else 0.35,
+                                    "risk": base_wrong_risk,
+                                },
+                                "leaf_lower": {
+                                    "value": 0.0,
+                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
+                                    "support": 1.0,
+                                    "risk": base_wrong_risk + 0.07,
+                                },
+                                "leaf_upper": {
+                                    "value": 0.05,
+                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
+                                    "support": 1.0,
+                                    "risk": max(0.05, base_wrong_risk - 0.07),
                                 },
                                 "match_point": is_match_point,
                             },
