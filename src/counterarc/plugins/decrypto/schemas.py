@@ -20,9 +20,15 @@ _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*", flags=re.IGNORECASE | re.DOTALL)
 _CODE_PATTERN = re.compile(r"\b([1-4])\s*[-,/\s]\s*([1-4])\s*[-,/\s]\s*([1-4])\b")
 _COMPACT_CODE_PATTERN = re.compile(r"\b([1-4])([1-4])([1-4])\b")
+_COLON_CLUE_PREFIX_RE = re.compile(
+    r"(?:clues?|hints?|in\s+(?:code\s+)?order|transmission)[^:\n]{0,48}:\s*(.+)",
+    flags=re.IGNORECASE | re.DOTALL,
+)
 _CLUE_PREFIX_RE = re.compile(
     r"(?:"
-    r"(?:clues?|hints?)\s*(?:for\s+this\s+round\s*)?(?:are|:)"
+    r"(?:clues?|hints?)"
+    r"(?:\s*,?\s*(?:for\s+[^,:;.]{1,28}|in\s+(?:code\s+)?order|\(in\s+(?:code\s+)?order\)))*"
+    r"\s*,?\s*(?:are|is|:)\s*:?"
     r"|(?:brings\s+clues|highlights|points\s+toward|offers|pairs|features|conveys|sends|suggests|reads)"
     r")\s*(.+)",
     flags=re.IGNORECASE | re.DOTALL,
@@ -173,10 +179,17 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
 
 def _clean_hint_phrase(raw: str) -> str:
     text = str(raw or "").strip().strip(".,;:!?\"'`()[]{}")
-    text = re.sub(r"^(?:and\s+|or\s+|[1-3abcABC][.):-]\s*)", "", text).strip()
+    text = re.sub(
+        r"^(?:and\s+|or\s+|(?:clue|hint|slot|position)\s*[1-3abcABC]?[.):-]\s*|[1-3abcABC][.):-]\s*)",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    ).strip()
     words = _WORD_TOKEN_RE.findall(text)
     if not words:
         return ""
+    if len(words) >= 3 and words[0].casefold() in {"a", "an", "the"}:
+        words = words[1:]
     return " ".join(words[:2])
 
 
@@ -196,11 +209,16 @@ def parse_hints(raw: str) -> HintsOutput:
         if isinstance(obj.get("speech"), str):
             clean = obj["speech"].strip()
 
-    # Check natural-language phrasing: "My clues for this round are A, B, and C."
+    # Check natural-language phrasing, stripping preambles like
+    # "Round 1, my three clues, in order, are: A, B, and C."
     body = clean
-    prefix_match = _CLUE_PREFIX_RE.search(clean)
-    if prefix_match:
-        body = prefix_match.group(1).strip()
+    colon_match = _COLON_CLUE_PREFIX_RE.search(clean)
+    if colon_match:
+        body = colon_match.group(1).strip()
+    else:
+        prefix_match = _CLUE_PREFIX_RE.search(clean)
+        if prefix_match:
+            body = prefix_match.group(1).strip()
     body = re.split(r"[.!?](?:\s|$)", body, maxsplit=1)[0].strip()
 
     # Numbered or lettered list: "1: alpha, 2: beta, 3: gamma" or lines

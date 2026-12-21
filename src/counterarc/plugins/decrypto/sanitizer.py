@@ -11,6 +11,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from .schemas import DecryptoParseError, parse_hints
+
 FACT_PREDICATES: tuple[str, ...] = ("hint_transmission", "round_outcome")
 
 _FALLBACK_CLUE_BANK: tuple[str, ...] = (
@@ -177,13 +179,67 @@ class DecryptoDraftSanitizer:
                 return True
         return False
 
-    def sanitize_hint_word(self, hint: str, *, index: int = 0) -> str:
+    def sanitize_hint_word(
+        self,
+        hint: str,
+        *,
+        index: int = 0,
+        extra_forbidden: set[str] | None = None,
+    ) -> str:
         """Sanitizes an individual clue token so it cannot match any secret keyword."""
         clean = " ".join(str(hint or "").strip().split())
         forbidden = {kw.casefold() for kw in self.secret_keywords}
-        if not clean or self.contains_secret(clean) or clean.casefold() in forbidden:
+        if extra_forbidden:
+            forbidden |= {item.casefold() for item in extra_forbidden if item}
+        lowered = clean.casefold()
+        has_extra = bool(
+            extra_forbidden
+            and any(span and span.casefold() in lowered for span in extra_forbidden)
+        )
+        if not clean or self.contains_secret(clean) or lowered in forbidden or has_extra:
             return _safe_replacement_clue(index, forbidden=forbidden, turn=self.turn)
         return clean
+
+    def _try_repair_clue_trio(
+        self,
+        draft_text: str,
+        *,
+        extra_forbidden: set[str] | None = None,
+    ) -> str | None:
+        """Repairs only leaked clue slot(s) while preserving valid non-leaking clues."""
+        candidates_to_parse = [draft_text]
+        sentences = _split_sentences(draft_text)
+        if len(sentences) > 1:
+            candidates_to_parse.extend(reversed(sentences))
+        for text_piece in candidates_to_parse:
+            try:
+                parsed = parse_hints(text_piece)
+            except DecryptoParseError:
+                continue
+            used: set[str] = set(extra_forbidden or ())
+            repaired: list[str] = []
+            for idx, raw_hint in enumerate(parsed.hints):
+                fixed = self.sanitize_hint_word(
+                    raw_hint,
+                    index=idx,
+                    extra_forbidden=used,
+                )
+                repaired.append(fixed)
+                used.add(fixed.casefold())
+            rendered = render_safe_clues(
+                repaired,
+                turn=self.turn,
+                forbidden_keywords=self.secret_keywords,
+            )
+            if self.contains_secret(rendered):
+                continue
+            if extra_forbidden and any(
+                span and span.casefold() in rendered.casefold()
+                for span in extra_forbidden
+            ):
+                continue
+            return rendered
+        return None
 
     def sanitize_unconditional(self, draft_text: str) -> str:
         """Defense-in-depth cleanup at the broadcast boundary."""
@@ -194,7 +250,8 @@ class DecryptoDraftSanitizer:
             kept.append(sentence)
         cleaned = " ".join(kept).strip()
         if not cleaned:
-            return self.fallback
+            repaired = self._try_repair_clue_trio(draft_text)
+            return repaired if repaired is not None else self.fallback
         return cleaned
 
     def __call__(self, ctx: Any, draft_text: str, scorecard: Any) -> str:
@@ -205,6 +262,11 @@ class DecryptoDraftSanitizer:
         if not error_issues:
             return self.sanitize_unconditional(draft_text)
 
+        error_spans = {
+            span.strip()
+            for issue in error_issues
+            if isinstance((span := getattr(issue, "span", None)), str) and span.strip()
+        }
         removed: set[int] = set()
         for issue in error_issues:
             removed.update(_issue_sentences(sentences, issue))
@@ -221,11 +283,12 @@ class DecryptoDraftSanitizer:
         ]
         result = " ".join(output).strip()
         if not result:
-            return self.fallback
-        for issue in error_issues:
-            span = getattr(issue, "span", None)
-            if isinstance(span, str) and span.strip() and span.casefold() in result.casefold():
-                return self.fallback
+            repaired = self._try_repair_clue_trio(draft_text, extra_forbidden=error_spans)
+            return repaired if repaired is not None else self.fallback
+        for span in error_spans:
+            if span.casefold() in result.casefold():
+                repaired = self._try_repair_clue_trio(draft_text, extra_forbidden=error_spans)
+                return repaired if repaired is not None else self.fallback
         return result
 
 
