@@ -259,4 +259,4 @@ Evaluating multi-agent Theory of Mind in *Decrypto* requires tracking both sides
 
 ---
 
-**Previous**: [Chapter 11 — Understanding the Avalon Benchmark: An Intuitive Guide to Metrics and Final Results](ch11_avalon_benchmark_atlas_and_metrics.md) | **Back to Start**: [Preface & Overview](README.md)
+**Previous**: [Chapter 11 — Understanding the Avalon Benchmark: An Intuitive Guide to Metrics and Final Results](ch11_avalon_benchmark_atlas_and_metrics.md) | **Next**: [Chapter 13 — Understanding the Leduc Hold'em Benchmark: An Intuitive Guide to Poker EV, Exact Nash Oracles, and Final Results](ch13_leduc_benchmark_atlas_and_metrics.md)
