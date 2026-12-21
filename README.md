@@ -25,6 +25,12 @@ optimizer layers contain no game-specific vocabulary.
   Hungarian-assignment (`naive`) and flat-transcript (`A0`) anchors, zero-leak
   keyword/code draft sanitization, POV-strict Interceptor invariance, and the
   `DecryptoEnvPlugin` + `DecryptoBenchmark` bridge.
+- **Leduc Poker plugin (`counterarc.plugins.leduc`)** — vendored pure-Python
+  `datamllab/rlcard` Leduc Hold'em engine (`rlcard/games/leducholdem/`, MIT),
+  disjoint 240-deal train/val/holdout splits, exact combinatorics pot-odds
+  (`naive`) and RLCard V1 / flat-transcript (`A0`) anchors, dual
+  `ConstraintSpace` Bayesian card removal, optional sanitized `table_talk`
+  channel, and the `LeducEnvPlugin` + `LeducBenchmark` bridge.
 - **League (`counterarc.league`)** — PSRO policy pool with exact SciPy LP
   Meta-Nash mixtures, paired duplicate match execution, strictly seat-scoped
   metrics, exact two-sided McNemar tests, frozen-listener anti-cipher gate, and
@@ -56,11 +62,17 @@ counterarc crossplay --env avalon --opponent naive \
 counterarc crossplay --env decrypto --opponent naive \
   --presets train --genome gen0
 
+counterarc crossplay --env leduc --opponent naive \
+  --presets train --genome gen0
+
 counterarc evolve --env avalon --backend local --mode crossplay \
   --opponent naive --presets train --generations 3 --run-id exp1
 
 counterarc evolve --env decrypto --backend local --mode crossplay \
   --opponent naive --presets train --generations 3 --run-id exp_decrypto
+
+counterarc evolve --env leduc --backend local --mode crossplay \
+  --opponent naive --presets train --generations 3 --run-id exp_leduc
 
 counterarc evolve --env avalon --backend gepa --mode psro \
   --presets train --generations 3      # requires: pip install -e '.[gepa]'
@@ -106,3 +118,12 @@ either an installed wheel or a local shim.
   Timon Willi, and Jakob Nicolaus Foerster (*"The Decrypto Benchmark for
   Multi-Agent Reasoning and Theory of Mind"*, FAIR / University of Oxford,
   arXiv:2506.20664).
+- **Leduc Poker (`counterarc.plugins.leduc`)**: Pure-Python Leduc Hold'em
+  engine (`rlcard/games/leducholdem/`, `Card`, `LimitHoldemRound`, `rank2int`)
+  and rule-based baseline conventions reused from
+  [datamllab/rlcard](https://github.com/datamllab/rlcard)
+  (commit `d7d0a957baf4cc7225a50522adb0164bf130a9d0`, Copyright (c) 2019 DATA Lab
+  at Texas A&M University, MIT License) by Daochen Zha, Kwei-Herng Lai, Yuanpu
+  Cao, Songyi Huang, Ruzhe Wei, Junyu Guo, and Xia Hu (*"RLCard: A Toolkit for
+  Reinforcement Learning in Card Games"*, arXiv:1910.04376); game formulation
+  from Southey et al. (*"Bayes' Bluff: Opponent Modelling in Poker"*, UAI 2005).
