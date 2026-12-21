@@ -487,8 +487,16 @@ class DecryptoEnvPlugin:
         self._next_step += 1
         return step
 
+    def _public_digit_sheet_text(self) -> str:
+        lines = [
+            f"  Digit {idx + 1}: {', '.join(slot) if slot else '(none yet)'}"
+            for idx, slot in enumerate(self.env.hint_history)
+        ]
+        return "Public Decrypto note sheet (past revealed clues by digit):\n" + "\n".join(lines)
+
     def _build_hint_stage(self, step: int) -> StageSpec:
         turn = int(self.env.turn)
+        sheet = self._public_digit_sheet_text()
         return StageSpec(
             stage_id=f"hint_t{turn}_s{step}",
             kind="sequential",
@@ -504,8 +512,10 @@ class DecryptoEnvPlugin:
                 "interceptions": int(self.env.interceptions),
                 "speech": True,
                 "stimulus": (
-                    f"Round {turn + 1}/{self.env.max_turns}: transmit three concise clues "
-                    "in code order (e.g., 'My clues are alpha, beta, and gamma.') without "
+                    f"{sheet}\n"
+                    f"Round {turn + 1}/{self.env.max_turns} (miscommunications={self.env.miscommunications}/2, "
+                    f"interceptions={self.env.interceptions}/2): transmit three concise 1-2 word clues "
+                    "in exact code order (e.g., 'My clues are alpha, beta, and gamma.') without "
                     "revealing any secret keyword or digit."
                 ),
             },
@@ -520,6 +530,13 @@ class DecryptoEnvPlugin:
             or int(self.env.miscommunications) + 1 >= int(self.env.max_miscommunications)
             or int(self.env.interceptions) + 1 >= int(self.env.max_interceptions)
         )
+        clues = list(self._current_hints)
+        clue_text = (
+            f"1st clue={clues[0]!r}, 2nd clue={clues[1]!r}, 3rd clue={clues[2]!r}"
+            if len(clues) >= 3
+            else ", ".join(clues)
+        )
+        sheet = self._public_digit_sheet_text()
         return StageSpec(
             stage_id=f"guess_t{turn}_s{step}",
             kind="simultaneous",
@@ -531,12 +548,19 @@ class DecryptoEnvPlugin:
                 "step": step,
                 "turn": turn,
                 "max_turns": int(self.env.max_turns),
-                "hints": list(self._current_hints),
+                "hints": clues,
                 "revealed_codes": list(self.env.revealed_codes()),
                 "hint_history": [list(h) for h in self.env.hint_history],
                 "miscommunications": int(self.env.miscommunications),
                 "interceptions": int(self.env.interceptions),
                 "match_point": bool(is_final_possible),
+                "stimulus": (
+                    f"{sheet}\n"
+                    f"Round {turn + 1}/{self.env.max_turns} active clues in code order: {clue_text}.\n"
+                    "Select guess:X-Y-Z where X is the digit (1-4) for the 1st clue, "
+                    "Y is the digit (1-4) for the 2nd clue, and Z is the digit (1-4) for the 3rd clue "
+                    "(all three digits distinct; already-revealed codes are excluded)."
+                ),
             },
         )
 
