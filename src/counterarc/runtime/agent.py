@@ -1048,17 +1048,21 @@ class CounterArcAgent:
         return "\n".join(lines)
 
     def _planning_text(self, planning: PlanningResult) -> str:
-        lines = ["Speculative signaling planner:"]
+        ranked = sorted(
+            planning.candidates,
+            key=lambda plan: (-float(plan.total_value), str(plan.action_id)),
+        )
+        lines = ["Speculative signaling planner (ranked highest utility first):"]
         lines.append(
             "Undominated actions: "
-            + (", ".join(plan.action_id for plan in planning.candidates) or "(none)")
+            + (", ".join(plan.action_id for plan in ranked) or "(none)")
         )
         if planning.pruned_action_ids:
             lines.append(
                 "Pruned dominated/catastrophic actions: "
                 + ", ".join(planning.pruned_action_ids)
             )
-        for plan in planning.candidates:
+        for plan in ranked:
             lines.append(
                 f"- {plan.action_id}: total={plan.total_value:.3f}, "
                 f"exposure={plan.public_exposure:.3f}, "
