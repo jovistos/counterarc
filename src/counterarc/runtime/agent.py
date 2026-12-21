@@ -1082,17 +1082,21 @@ class CounterArcAgent:
         return "\n".join(lines)
 
     def _planning_text(self, planning: PlanningResult) -> str:
-        lines = ["Speculative signaling planner:"]
+        ranked = sorted(
+            planning.candidates,
+            key=lambda plan: (-float(plan.total_value), str(plan.action_id)),
+        )
+        lines = ["Speculative signaling planner (ranked highest utility first):"]
         lines.append(
             "Undominated actions: "
-            + (", ".join(plan.action_id for plan in planning.candidates) or "(none)")
+            + (", ".join(plan.action_id for plan in ranked) or "(none)")
         )
         if planning.pruned_action_ids:
             lines.append(
                 "Pruned dominated/catastrophic actions: "
                 + ", ".join(planning.pruned_action_ids)
             )
-        for plan in planning.candidates:
+        for plan in ranked:
             lines.append(
                 f"- {plan.action_id}: total={plan.total_value:.3f}, "
                 f"exposure={plan.public_exposure:.3f}, "
@@ -1129,8 +1133,11 @@ class CounterArcAgent:
         options = ", ".join(
             f"{candidate.action_id} ({candidate.label})" for candidate in legal_actions
         )
+        stimulus = str(stage.metadata.get("stimulus") or "").strip()
+        stimulus_line = f"{stimulus}\n" if stimulus else ""
         return (
             f"Stage {stage.stage_id} ({stage.kind}).\n"
+            f"{stimulus_line}"
             f"Available action ids: {options}.\n"
             "Choose one action id. Use only the supplied actions and do not invent hidden facts."
         )
