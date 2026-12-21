@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 415" width="900" height="415" role="img" aria-label="Empirical Decrypto GEPA Evolution and Cross-Model Transfer">
+  <title>Empirical Decrypto GEPA Evolution and Cross-Model Transfer</title>
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#2563eb"/></marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#0d9488"/></marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#d97706"/></marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#dc2626"/></marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#7c3aed"/></marker>
+  </defs>
+  <rect x="0" y="0" width="900" height="415" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="450.0" y="28.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700" fill="#1e293b" text-anchor="middle">Figure 10.2 — Decrypto GEPA Evolution Trajectory &amp; Cross-Model Capacity Co-Adaptation</text>
+  <rect x="20" y="46" width="465" height="348" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="252.0" y="68.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1e293b" text-anchor="middle">(a) GEPA Evolution on Decrypto (DeepSeek-Flash, gepa_v2)</text>
+  <rect x="72.0" y="96.0" width="390.0" height="222.0" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="72.0" y1="318.0" x2="462.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="64.0" y="322.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.20</text>
+  <line x1="72.0" y1="265.8" x2="462.0" y2="265.8" stroke="#e2e8f0"/>
+  <text x="64.0" y="269.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.40</text>
+  <line x1="72.0" y1="213.5" x2="462.0" y2="213.5" stroke="#e2e8f0"/>
+  <text x="64.0" y="217.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.60</text>
+  <line x1="72.0" y1="161.3" x2="462.0" y2="161.3" stroke="#e2e8f0"/>
+  <text x="64.0" y="165.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.80</text>
+  <line x1="72.0" y1="109.1" x2="462.0" y2="109.1" stroke="#e2e8f0"/>
+  <text x="64.0" y="113.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">1.00</text>
+  <line x1="72.0" y1="96.0" x2="72.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="72.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c0</text>
+  <line x1="137.0" y1="96.0" x2="137.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="137.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c3</text>
+  <line x1="202.0" y1="96.0" x2="202.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="202.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c6</text>
+  <line x1="267.0" y1="96.0" x2="267.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="267.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c9</text>
+  <line x1="332.0" y1="96.0" x2="332.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="332.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c12</text>
+  <line x1="397.0" y1="96.0" x2="397.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="397.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c15</text>
+  <line x1="462.0" y1="96.0" x2="462.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="462.0" y="336.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">c18</text>
+  <text x="267.0" y="354.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="middle">Evaluated Candidate Index (Archive Ledger gen_0000 → gen_0018)</text>
+  <line x1="72.0" y1="235.3" x2="93.7" y2="143.9" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="93.7" y1="143.9" x2="115.3" y2="109.1" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="115.3" y1="109.1" x2="137.0" y2="191.8" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="137.0" y1="191.8" x2="158.7" y2="157.8" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="158.7" y1="157.8" x2="180.3" y2="246.2" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="180.3" y1="246.2" x2="202.0" y2="165.7" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="202.0" y1="165.7" x2="223.7" y2="167.1" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="223.7" y1="167.1" x2="245.3" y2="254.2" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="245.3" y1="254.2" x2="267.0" y2="138.1" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="267.0" y1="138.1" x2="288.7" y2="133.0" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="288.7" y1="133.0" x2="310.3" y2="254.2" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="310.3" y1="254.2" x2="332.0" y2="209.2" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="332.0" y1="209.2" x2="353.7" y2="249.4" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="353.7" y1="249.4" x2="375.3" y2="239.6" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="375.3" y1="239.6" x2="397.0" y2="304.9" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="397.0" y1="304.9" x2="418.7" y2="167.1" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="418.7" y1="167.1" x2="440.3" y2="130.8" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <line x1="440.3" y1="130.8" x2="462.0" y2="122.1" stroke="#0d9488" stroke-width="1.5" opacity="0.65"/>
+  <circle cx="72.0" cy="235.3" r="3" fill="#0d9488"/>
+  <circle cx="93.7" cy="143.9" r="3" fill="#0d9488"/>
+  <circle cx="115.3" cy="109.1" r="3" fill="#0d9488"/>
+  <circle cx="137.0" cy="191.8" r="3" fill="#0d9488"/>
+  <circle cx="158.7" cy="157.8" r="3" fill="#0d9488"/>
+  <circle cx="180.3" cy="246.2" r="3" fill="#0d9488"/>
+  <circle cx="202.0" cy="165.7" r="3" fill="#0d9488"/>
+  <circle cx="223.7" cy="167.1" r="3" fill="#0d9488"/>
+  <circle cx="245.3" cy="254.2" r="3" fill="#0d9488"/>
+  <circle cx="267.0" cy="138.1" r="3" fill="#0d9488"/>
+  <circle cx="288.7" cy="133.0" r="3" fill="#0d9488"/>
+  <circle cx="310.3" cy="254.2" r="3" fill="#0d9488"/>
+  <circle cx="332.0" cy="209.2" r="3" fill="#0d9488"/>
+  <circle cx="353.7" cy="249.4" r="3" fill="#0d9488"/>
+  <circle cx="375.3" cy="239.6" r="3" fill="#0d9488"/>
+  <circle cx="397.0" cy="304.9" r="3" fill="#0d9488"/>
+  <circle cx="418.7" cy="167.1" r="3" fill="#0d9488"/>
+  <circle cx="440.3" cy="130.8" r="3" fill="#0d9488"/>
+  <circle cx="462.0" cy="122.1" r="3" fill="#0d9488"/>
+  <line x1="72.0" y1="235.5" x2="93.7" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="93.7" y1="222.4" x2="115.3" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="115.3" y1="222.4" x2="137.0" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="137.0" y1="222.4" x2="158.7" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="158.7" y1="222.4" x2="180.3" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="180.3" y1="222.4" x2="202.0" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="202.0" y1="222.4" x2="223.7" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="223.7" y1="222.4" x2="245.3" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="245.3" y1="222.4" x2="267.0" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="267.0" y1="222.4" x2="288.7" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="288.7" y1="222.4" x2="310.3" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="310.3" y1="222.4" x2="332.0" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="332.0" y1="222.4" x2="353.7" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="353.7" y1="222.4" x2="375.3" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="375.3" y1="222.4" x2="397.0" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="397.0" y1="222.4" x2="418.7" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="418.7" y1="222.4" x2="440.3" y2="222.4" stroke="#2563eb" stroke-width="2.8"/>
+  <line x1="440.3" y1="222.4" x2="462.0" y2="201.0" stroke="#2563eb" stroke-width="2.8"/>
+  <circle cx="72.0" cy="235.5" r="4.5" fill="#2563eb"/>
+  <circle cx="462.0" cy="201.0" r="5.5" fill="#16a34a" stroke="#fff" stroke-width="1.5"/>
+  <text x="454.0" y="191.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="700" fill="#16a34a" text-anchor="end">Two-Gate Breakthrough (0.648, Decode=95%)</text>
+  <line x1="82" y1="374" x2="106" y2="374" stroke="#2563eb" stroke-width="2.8"/>
+  <text x="112.0" y="378.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="start">Running-Best 5-Obj Mean (0.516 → 0.648; v3 hits 0.793)</text>
+  <circle cx="94" cy="390" r="3.5" fill="#0d9488"/>
+  <text x="112.0" y="394.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="start">Per-Candidate Decoder Accuracy (51.7% → 95.0%)</text>
+  <rect x="500" y="46" width="380" height="348" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="690.0" y="68.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Base-Model Co-Adaptation on Locked Holdout-16</text>
+  <rect x="555.0" y="96.0" width="300.0" height="222.0" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="555.0" y1="318.0" x2="855.0" y2="318.0" stroke="#e2e8f0"/>
+  <text x="547.0" y="322.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.00</text>
+  <line x1="555.0" y1="262.5" x2="855.0" y2="262.5" stroke="#e2e8f0"/>
+  <text x="547.0" y="266.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.25</text>
+  <line x1="555.0" y1="207.0" x2="855.0" y2="207.0" stroke="#e2e8f0"/>
+  <text x="547.0" y="211.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.50</text>
+  <line x1="555.0" y1="151.5" x2="855.0" y2="151.5" stroke="#e2e8f0"/>
+  <text x="547.0" y="155.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">0.75</text>
+  <line x1="555.0" y1="96.0" x2="855.0" y2="96.0" stroke="#e2e8f0"/>
+  <text x="547.0" y="100.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">1.00</text>
+  <rect x="572.0" y="207.0" width="46" height="111.0" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="595.0" y="189.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="700" fill="#2563eb" text-anchor="middle">0.500</text>
+  <text x="595.0" y="202.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8" font-weight="600" fill="#475569" text-anchor="middle">57 hits</text>
+  <text x="595.0" y="334.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">DeepSeek</text>
+  <text x="595.0" y="347.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">Gen0</text>
+  <rect x="637.0" y="200.1" width="46" height="117.9" rx="4" fill="#2563eb" stroke="#2563eb" stroke-width="1.6"/>
+  <text x="660.0" y="182.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="700" fill="#2563eb" text-anchor="middle">0.531</text>
+  <text x="660.0" y="195.1" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8" font-weight="600" fill="#475569" text-anchor="middle">85 hits (+49%)</text>
+  <text x="660.0" y="334.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">DeepSeek</text>
+  <text x="660.0" y="347.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">GEPA Champ</text>
+  <rect x="712.0" y="241.6" width="46" height="76.4" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1.6"/>
+  <text x="735.0" y="223.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="700" fill="#d97706" text-anchor="middle">0.344</text>
+  <text x="735.0" y="236.6" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8" font-weight="600" fill="#475569" text-anchor="middle">1-hop safe</text>
+  <text x="735.0" y="334.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">Gemma-12B</text>
+  <text x="735.0" y="347.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">Gen0</text>
+  <rect x="782.0" y="262.5" width="46" height="55.5" rx="4" fill="#fee2e2" stroke="#dc2626" stroke-width="1.6"/>
+  <text x="805.0" y="244.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="700" fill="#dc2626" text-anchor="middle">0.250</text>
+  <text x="805.0" y="257.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8" font-weight="600" fill="#475569" text-anchor="middle">Over-oblique!</text>
+  <text x="805.0" y="334.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">Gemma-12B +</text>
+  <text x="805.0" y="347.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#1e293b" text-anchor="middle">DS Champ</text>
+  <text x="690.0" y="372.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="middle">Two-hop prompts achieve ApproxNashConv = 0.00 on DeepSeek,</text>
+  <text x="690.0" y="387.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#475569" text-anchor="middle">yet exceed 12B decode horizon unless evolved natively in-loop.</text>
+</svg>
