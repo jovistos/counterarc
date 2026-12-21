@@ -15,7 +15,7 @@ from typing import Any
 
 from counterarc.archive.proposer import MetaHarnessProposer
 from counterarc.archive.store import TraceArchive
-from counterarc.core.sandbox import DEFAULT_EXPECTED_FUNCTIONS, SandboxValidator
+from counterarc.core.sandbox import SandboxValidator
 from counterarc.optimizers.local_pareto import pareto_front
 from counterarc.optimizers.protocol import (
     BatchEvalResult,
@@ -161,10 +161,7 @@ class GepaEvolutionBackend:
             slot_name = str(slot)
             if not slot_name.endswith(".py"):
                 continue
-            required = DEFAULT_EXPECTED_FUNCTIONS.get(slot_name)
-            validation = self.sandbox.validate(
-                str(text), required_functions=(required,) if required else ()
-            )
+            validation = self.sandbox.validate_runtime(slot_name, str(text))
             if not validation.ok:
                 errors.extend(f"{slot_name}: {error}" for error in validation.errors)
         return errors
