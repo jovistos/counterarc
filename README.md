@@ -8,7 +8,9 @@ optimizer layers contain no game-specific vocabulary.
 ## Implemented layers
 
 - **Core runtime (`counterarc.runtime`)** — per-seat private `canonarc.World`
-  timelines, dual `ConstraintSpace` belief tracking, group-scope coordination,
+  timelines, dual `ConstraintSpace` belief tracking (`public_space` +
+  `focal_space`) with opt-in subgroup and projected adversary belief lattices
+  (`GroupSpaceSpec`, `--group-spaces {off,own,all}`), group-scope coordination,
   speculative two-step signaling appraisal, credible persuasion, and verified
   public speech with a deterministic sanitizer fallback.
 - **Environment port (`counterarc.core`)** — universal sequential/simultaneous
@@ -61,6 +63,9 @@ counterarc crossplay --env avalon --opponent naive \
 
 counterarc crossplay --env decrypto --opponent naive \
   --presets train --genome gen0
+
+counterarc crossplay --env decrypto --opponent naive \
+  --presets holdout --genome gen0 --group-spaces own
 
 counterarc crossplay --env leduc --opponent naive \
   --presets train --genome gen0
