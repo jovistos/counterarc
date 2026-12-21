@@ -272,7 +272,11 @@ class SpeculativeSignalingPlanner:
         base_leaf = dict(branch.get("leaf") or {})
         spec = branch.get("belief_eval")
         if not isinstance(spec, Mapping):
-            return base_leaf, dict(base_leaf), dict(base_leaf)
+            raw_low = branch.get("leaf_lower")
+            raw_high = branch.get("leaf_upper")
+            low_leaf = dict(raw_low) if isinstance(raw_low, Mapping) else dict(base_leaf)
+            high_leaf = dict(raw_high) if isinstance(raw_high, Mapping) else dict(base_leaf)
+            return base_leaf, low_leaf, high_leaf
         entities = tuple(str(item) for item in (spec.get("entities") or ()))
         target_labels = tuple(str(item) for item in (spec.get("target_labels") or ()))
         required = max(1, int(spec.get("required_count", 1)))
