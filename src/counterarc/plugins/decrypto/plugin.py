@@ -178,7 +178,7 @@ def score_code_distribution(
     legal_codes: Sequence[str],
     *,
     embedder: Any | None = None,
-    temperature: float = 0.25,
+    temperature: float = 0.10,
 ) -> dict[str, float]:
     """Computes a calibrated softmax distribution over ``legal_codes``.
 
@@ -201,7 +201,7 @@ def score_code_distribution(
                 _embed_many(embedder, list(dict.fromkeys(warm_tokens)))
             except Exception:  # noqa: BLE001 - best-effort batch prewarm
                 pass
-    sim_matrix = np.zeros((3, 4), dtype=float)
+    sim_matrix = np.full((3, 4), np.nan, dtype=float)
     has_signal = False
     for h_idx, hint in enumerate(hints[:3]):
         for slot_idx in range(4):
@@ -214,6 +214,10 @@ def score_code_distribution(
     if not has_signal:
         uniform = 1.0 / len(codes)
         return {code: uniform for code in codes}
+    # Assign unseen slots the empirical median similarity rather than 0.0 so
+    # shifted-positive cosine scores do not penalize unrevealed digits.
+    neutral = float(np.nanmedian(sim_matrix))
+    sim_matrix = np.where(np.isnan(sim_matrix), neutral, sim_matrix)
 
     temp = max(0.05, float(temperature))
     logits = np.zeros(len(codes), dtype=float)
@@ -579,11 +583,13 @@ class DecryptoEnvPlugin:
             ]
         else:
             references = [list(self.env.hint_history[idx]) for idx in range(4)]
+        temp = 0.22 if str(actor) == "decoder" else 0.10
         return score_code_distribution(
             self._current_hints,
             references,
             legal_codes,
             embedder=self.embedder,
+            temperature=temp,
         )
 
     def legal_actions(
