@@ -1099,8 +1099,11 @@ class CounterArcAgent:
         options = ", ".join(
             f"{candidate.action_id} ({candidate.label})" for candidate in legal_actions
         )
+        stimulus = str(stage.metadata.get("stimulus") or "").strip()
+        stimulus_line = f"{stimulus}\n" if stimulus else ""
         return (
             f"Stage {stage.stage_id} ({stage.kind}).\n"
+            f"{stimulus_line}"
             f"Available action ids: {options}.\n"
             "Choose one action id. Use only the supplied actions and do not invent hidden facts."
         )
