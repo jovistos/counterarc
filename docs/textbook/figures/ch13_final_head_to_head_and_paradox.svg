@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 440" width="920" height="440" role="img" aria-label="Final Leduc Holdem Expected Value and Calling-Station Paradox">
+  <title>Figure 13.1 — Final Leduc Hold'em Expected Value (mbb/hand) on DeepSeek-Flash and the Calling-Station Paradox</title>
+  <rect x="0" y="0" width="920" height="440" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="460" y="27" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#1e293b" text-anchor="middle">Figure 13.1 — Final Leduc Hold&apos;em Benchmark on DeepSeek-Flash: Duplicate EV (mbb/hand) &amp; WR-vs-EV Paradox</text>
+  <rect x="18" y="44" width="486" height="378" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="261" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.6" font-weight="700" fill="#1e293b" text-anchor="middle">(a) Duplicate Expected Value (mbb/hand): Seed GEN0 vs. Evolved GEN1</text>
+  <rect x="68" y="90" width="420" height="224" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="68" y1="300.0" x2="488" y2="300.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="62" y="303.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.8" fill="#475569" text-anchor="end">-300</text>
+  <line x1="68" y1="258.0" x2="488" y2="258.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="62" y="261.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.8" fill="#475569" text-anchor="end">-150</text>
+  <line x1="68" y1="216.0" x2="488" y2="216.0" stroke="#64748b" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <text x="62" y="219.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.8" fill="#475569" text-anchor="end">0</text>
+  <line x1="68" y1="174.0" x2="488" y2="174.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="62" y="177.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.8" fill="#475569" text-anchor="end">+150</text>
+  <line x1="68" y1="132.0" x2="488" y2="132.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="62" y="135.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.8" fill="#475569" text-anchor="end">+300</text>
+  <line x1="68" y1="90.0" x2="488" y2="90.0" stroke="#e2e8f0" stroke-width="1.0"/>
+  <text x="62" y="93.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.8" fill="#475569" text-anchor="end">+450</text>
+  <rect x="89.0" y="216.0" width="15.5" height="80.5" rx="2.2" fill="#94a3b8"/>
+  <text x="96.8" y="306.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#475569" text-anchor="middle">-288</text>
+  <rect x="106.5" y="216.0" width="15.5" height="45.5" rx="2.2" fill="#0d9488"/>
+  <text x="114.2" y="271.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#0f766e" text-anchor="middle">-162</text>
+  <rect x="124.0" y="216.0" width="15.5" height="10.5" rx="2.2" fill="#2563eb"/>
+  <text x="131.8" y="236.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#2563eb" text-anchor="middle">-38</text>
+  <text x="114.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="700" fill="#1e293b" text-anchor="middle">vs. CFR+ Nash</text>
+  <text x="114.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">Holdout (40g)</text>
+  <rect x="171.0" y="216.0" width="15.5" height="72.9" rx="2.2" fill="#94a3b8"/>
+  <text x="178.8" y="298.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#475569" text-anchor="middle">-260</text>
+  <rect x="188.5" y="216.0" width="15.5" height="61.3" rx="2.2" fill="#0d9488"/>
+  <text x="196.2" y="286.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#0f766e" text-anchor="middle">-219</text>
+  <rect x="206.0" y="216.0" width="15.5" height="37.9" rx="2.2" fill="#2563eb"/>
+  <text x="213.8" y="263.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#2563eb" text-anchor="middle">-135</text>
+  <text x="196.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="700" fill="#1e293b" text-anchor="middle">vs. CFR+ Nash</text>
+  <text x="196.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">Strat-24 (48g)</text>
+  <rect x="253.0" y="202.0" width="15.5" height="14.0" rx="2.2" fill="#94a3b8"/>
+  <text x="260.8" y="198.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#475569" text-anchor="middle">+50</text>
+  <rect x="270.5" y="195.0" width="15.5" height="21.0" rx="2.2" fill="#0d9488"/>
+  <text x="278.2" y="191.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#0f766e" text-anchor="middle">+75</text>
+  <rect x="288.0" y="167.0" width="15.5" height="49.0" rx="2.2" fill="#2563eb"/>
+  <text x="295.8" y="163.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#2563eb" text-anchor="middle">+175</text>
+  <text x="278.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Naive</text>
+  <text x="278.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">Holdout (40g)</text>
+  <rect x="341.0" y="216.0" width="17.5" height="2.9" rx="2.2" fill="#94a3b8"/>
+  <text x="349.8" y="228.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#475569" text-anchor="middle">-10</text>
+  <rect x="361.5" y="143.1" width="17.5" height="72.9" rx="2.2" fill="#2563eb"/>
+  <text x="370.2" y="139.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#2563eb" text-anchor="middle">+260</text>
+  <text x="360.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="700" fill="#1e293b" text-anchor="middle">vs. DS-Flash A0</text>
+  <text x="360.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">Strat-24 (48g)</text>
+  <rect x="423.0" y="140.2" width="17.5" height="75.8" rx="2.2" fill="#94a3b8"/>
+  <text x="431.8" y="136.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#475569" text-anchor="middle">+271</text>
+  <rect x="443.5" y="99.3" width="17.5" height="116.7" rx="2.2" fill="#2563eb"/>
+  <text x="452.2" y="95.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.3" font-weight="700" fill="#2563eb" text-anchor="middle">+417</text>
+  <text x="442.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="700" fill="#1e293b" text-anchor="middle">vs. RLCard V1</text>
+  <text x="442.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">Strat-24 (48g)</text>
+  <rect x="42" y="362" width="10.5" height="10.5" rx="2" fill="#94a3b8"/>
+  <text x="56" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="600" fill="#1e293b">Seed GEN0</text>
+  <rect x="136" y="362" width="10.5" height="10.5" rx="2" fill="#0d9488"/>
+  <text x="150" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="600" fill="#1e293b">PSRO League Champ (g3)</text>
+  <rect x="296" y="362" width="10.5" height="10.5" rx="2" fill="#2563eb"/>
+  <text x="310" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="600" fill="#1e293b">CFR-Oracle Champ (GEN1)</text>
+  <text x="261" y="396" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" fill="#475569" text-anchor="middle">GEN1 reaches -37.5 mbb/h vs. CFR+ on OOD Holdout while beating A0 (+260) &amp; Naive (+208).</text>
+  <rect x="518" y="44" width="384" height="378" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="710" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Calling-Station Paradox vs. Naive (Strat-24, 48g)</text>
+  <rect x="564" y="90" width="320" height="224" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="564" y1="314.0" x2="884" y2="314.0" stroke="#e2e8f0"/>
+  <text x="558" y="317.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.5" fill="#475569" text-anchor="end">0%</text>
+  <line x1="564" y1="258.0" x2="884" y2="258.0" stroke="#e2e8f0"/>
+  <text x="558" y="261.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.5" fill="#475569" text-anchor="end">25%</text>
+  <line x1="564" y1="202.0" x2="884" y2="202.0" stroke="#94a3b8" stroke-dasharray="4,3"/>
+  <text x="558" y="205.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.5" fill="#475569" text-anchor="end">50%</text>
+  <line x1="564" y1="146.0" x2="884" y2="146.0" stroke="#e2e8f0"/>
+  <text x="558" y="149.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.5" fill="#475569" text-anchor="end">75%</text>
+  <line x1="564" y1="90.0" x2="884" y2="90.0" stroke="#e2e8f0"/>
+  <text x="558" y="93.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.5" fill="#475569" text-anchor="end">100%</text>
+  <line x1="564" y1="139.0" x2="884" y2="139.0" stroke="#7c3aed" stroke-dasharray="3,3"/>
+  <text x="879" y="134.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.9" font-weight="700" fill="#7c3aed" text-anchor="end">Exact CFR+ vs. Naive: +281.2 mbb/h (37.5% WR)</text>
+  <rect x="593.0" y="174.0" width="20" height="140.0" rx="2.3" fill="#cbd5e1"/>
+  <text x="603.0" y="170.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">62.5%</text>
+  <rect x="617.0" y="248.7" width="20" height="65.3" rx="2.3" fill="#dc2626"/>
+  <text x="627.0" y="244.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.5" font-weight="700" fill="#dc2626" text-anchor="middle">-208</text>
+  <text x="615.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="700" fill="#1e293b" text-anchor="middle">Naive Opp.</text>
+  <text x="615.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.9" fill="#64748b" text-anchor="middle">(Calling Stn)</text>
+  <rect x="687.0" y="230.0" width="20" height="84.0" rx="2.3" fill="#cbd5e1"/>
+  <text x="697.0" y="226.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">37.5%</text>
+  <rect x="711.0" y="160.0" width="20" height="154.0" rx="2.3" fill="#0d9488"/>
+  <text x="721.0" y="156.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.5" font-weight="700" fill="#0d9488" text-anchor="middle">+188</text>
+  <text x="709.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="700" fill="#1e293b" text-anchor="middle">CArc GEN0</text>
+  <text x="709.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.9" fill="#64748b" text-anchor="middle">(DS-Flash)</text>
+  <rect x="781.0" y="230.0" width="20" height="84.0" rx="2.3" fill="#cbd5e1"/>
+  <text x="791.0" y="226.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">37.5%</text>
+  <rect x="805.0" y="155.3" width="20" height="158.7" rx="2.3" fill="#2563eb"/>
+  <text x="815.0" y="151.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.5" font-weight="700" fill="#2563eb" text-anchor="middle">+208</text>
+  <text x="803.0" y="329" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="700" fill="#1e293b" text-anchor="middle">CArc GEN1</text>
+  <text x="803.0" y="341" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.9" fill="#64748b" text-anchor="middle">(Evolved)</text>
+  <rect x="542" y="362" width="10.5" height="10.5" rx="2" fill="#cbd5e1"/>
+  <text x="556" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#1e293b">Binary Hand WR (%)</text>
+  <rect x="678" y="362" width="10.5" height="10.5" rx="2" fill="#2563eb"/>
+  <text x="692" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="600" fill="#1e293b">Chip Payoff EV (mbb/hand, 50% = 0)</text>
+  <text x="710" y="396" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.5" fill="#475569" text-anchor="middle">Naive wins 62.5% of small pots (46 calls) yet loses -10.0 BB (-208 mbb/h)!</text>
+</svg>
