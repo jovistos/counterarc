@@ -40,6 +40,22 @@ from counterarc.plugins.decrypto.presets import (
 from counterarc.plugins.decrypto.presets import (
     split_deck as decrypto_split_deck,
 )
+from counterarc.plugins.leduc.experiment import LeducBenchmark
+from counterarc.plugins.leduc.presets import (
+    SPLIT_NAMES as LEDUC_SPLIT_NAMES,
+)
+from counterarc.plugins.leduc.presets import (
+    VARIANT_NAMES as LEDUC_VARIANT_NAMES,
+)
+from counterarc.plugins.leduc.presets import (
+    generate_presets as generate_leduc_presets,
+)
+from counterarc.plugins.leduc.presets import (
+    load_preset_file as load_leduc_preset_file,
+)
+from counterarc.plugins.leduc.presets import (
+    split_deck as leduc_split_deck,
+)
 from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
 
 _JSON = json.dumps
@@ -205,6 +221,17 @@ def load_presets(
             )
         else:
             presets = load_decrypto_preset_file(key)
+    elif env_name == "leduc":
+        if lowered in LEDUC_SPLIT_NAMES:
+            presets = leduc_split_deck(lowered, seed=seed)
+        elif key in LEDUC_VARIANT_NAMES:
+            presets = generate_leduc_presets(
+                max_presets or 2,
+                variant=key,
+                seed=seed,
+            )
+        else:
+            presets = load_leduc_preset_file(key)
     else:
         if lowered in SPLIT_NAMES:
             presets = split_deck(lowered, seed=seed)
@@ -247,10 +274,20 @@ def _build_benchmark(
     seed: int,
     best_of_n: int,
     archive: TraceArchive | None = None,
-) -> AvalonBenchmark | DecryptoBenchmark:
+) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark:
     env_name = str(env).strip().lower()
     if env_name == "decrypto":
         return DecryptoBenchmark(
+            mode=mode,
+            opponent=opponent,
+            client=client,
+            embedder=embedder,
+            seed=seed,
+            best_of_n=best_of_n,
+            archive=archive,
+        )
+    if env_name == "leduc":
+        return LeducBenchmark(
             mode=mode,
             opponent=opponent,
             client=client,
@@ -269,7 +306,7 @@ def _build_benchmark(
             best_of_n=best_of_n,
             archive=archive,
         )
-    raise ValueError(f"unsupported env {env!r}; expected 'avalon' or 'decrypto'")
+    raise ValueError(f"unsupported env {env!r}; expected 'avalon', 'decrypto', or 'leduc'")
 
 
 # -- Commands -----------------------------------------------------------
@@ -326,7 +363,7 @@ def _benchmark_for_mode(
     client: LLMClient,
     *,
     archive: TraceArchive | None = None,
-) -> AvalonBenchmark | DecryptoBenchmark:
+) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark:
     return _build_benchmark(
         args.env,
         mode=args.mode,
@@ -463,6 +500,9 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
             opponent_kind="counterarc",
             opponent_genome=target,
         )
+        exploit_fn = getattr(benchmark, "exploit_scores", None)
+        if callable(exploit_fn):
+            return dict(exploit_fn(result))
         return {
             "candidate_good_win_rate": result.candidate_good.win_rate,
             "candidate_evil_win_rate": result.candidate_evil.win_rate,
@@ -516,7 +556,7 @@ def _cmd_inspect_archive(args: argparse.Namespace) -> int:
 
 # -- Parser -------------------------------------------------------------
 def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--env", default="avalon", choices=("avalon", "decrypto"))
+    parser.add_argument("--env", default="avalon", choices=("avalon", "decrypto", "leduc"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--provider", default="stub")
     parser.add_argument("--model", default=None)
@@ -562,7 +602,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     crossplay = subparsers.add_parser("crossplay", help="paired cross-play against an anchor")
     _common(crossplay)
-    crossplay.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0"))
+    crossplay.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0", "cfr", "CFR"))
     crossplay.add_argument("--presets", default="train")
     crossplay.add_argument("--max-presets", type=int, default=None)
     crossplay.add_argument("--genome", default="gen0")
@@ -574,7 +614,7 @@ def build_parser() -> argparse.ArgumentParser:
     _proposer_args(evolve)
     evolve.add_argument("--backend", default="local", choices=("local", "gepa"))
     evolve.add_argument("--mode", default="crossplay", choices=("psro", "crossplay"))
-    evolve.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0"))
+    evolve.add_argument("--opponent", default="naive", choices=("A0", "naive", "a0", "cfr", "CFR"))
     evolve.add_argument("--presets", default="train")
     evolve.add_argument("--val-presets", default=None)
     evolve.add_argument("--max-presets", type=int, default=None)
