@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 435" width="920" height="435" role="img" aria-label="Final Decrypto Benchmark Win Rates and Encryptor Pragmatic Tightrope">
   <title>Figure 12.1 — Final Decrypto Head-to-Head Win Rates and Encryptor Clarity-vs-Stealth Tightrope</title>
   <rect x="0" y="0" width="920" height="435" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
-  <text x="460.0" y="27" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="700" fill="#1e293b" text-anchor="middle">Figure 12.1 — Final Decrypto Benchmark on DeepSeek-Flash (32-Game Holdout): Win Rates &amp; Pragmatic Tightrope</text>
+  <text x="460.0" y="27" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.8" font-weight="700" fill="#1e293b" text-anchor="middle">Figure 12.1 — Final Decrypto Benchmark on DeepSeek-Flash (32-Game Holdout): Evolution × Subgroup Belief Spaces</text>
   <rect x="18" y="44" width="464" height="373" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="250" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#1e293b" text-anchor="middle">(a) Paired Duplicate Win Rates (16 Disjoint Keyword Deals, 32g)</text>
+  <text x="250" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.6" font-weight="700" fill="#1e293b" text-anchor="middle">(a) Paired Duplicate Win Rates (16 Disjoint Keyword Deals, 32g)</text>
   <rect x="62.0" y="92.0" width="404.0" height="218.0" fill="#ffffff" stroke="#cbd5e1"/>
   <line x1="62.0" y1="310.0" x2="466.0" y2="310.0" stroke="#e2e8f0"/>
   <text x="55.0" y="313.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">0%</text>
@@ -15,46 +15,67 @@
   <text x="55.0" y="150.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">75%</text>
   <line x1="62.0" y1="92.0" x2="466.0" y2="92.0" stroke="#e2e8f0"/>
   <text x="55.0" y="95.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">100%</text>
-  <rect x="78.0" y="201.0" width="17.5" height="109.0" rx="2.2" fill="#2563eb"/>
-  <text x="86.8" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">50%</text>
-  <rect x="97.5" y="307.5" width="17.5" height="2.5" rx="2.2" fill="#0d9488"/>
-  <text x="106.2" y="303.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#0d9488" text-anchor="middle">0%</text>
-  <rect x="117.0" y="92.0" width="17.5" height="218.0" rx="2.2" fill="#7c3aed"/>
-  <text x="125.8" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
-  <rect x="136.5" y="201.0" width="17.5" height="109.0" rx="2.2" fill="#94a3b8"/>
-  <text x="145.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">50%</text>
-  <text x="116.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">Seed (GEN0)</text>
-  <text x="116.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" font-weight="400" fill="#64748b" text-anchor="middle">vs. Naive (32g)</text>
-  <rect x="176.0" y="194.2" width="17.5" height="115.8" rx="2.2" fill="#2563eb"/>
-  <text x="184.8" y="190.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">53%</text>
-  <rect x="195.5" y="296.4" width="17.5" height="13.6" rx="2.2" fill="#0d9488"/>
-  <text x="204.2" y="292.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#0d9488" text-anchor="middle">6.2%</text>
-  <rect x="215.0" y="92.0" width="17.5" height="218.0" rx="2.2" fill="#7c3aed"/>
-  <text x="223.8" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
-  <rect x="234.5" y="207.8" width="17.5" height="102.2" rx="2.2" fill="#94a3b8"/>
-  <text x="243.2" y="203.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">47%</text>
-  <text x="214.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">GEPA v1 Champ</text>
-  <text x="214.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" font-weight="400" fill="#64748b" text-anchor="middle">vs. Naive (32g)</text>
-  <rect x="276.0" y="167.0" width="17.5" height="143.0" rx="2.2" fill="#2563eb"/>
-  <text x="284.8" y="163.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">66%</text>
-  <rect x="295.5" y="241.9" width="17.5" height="68.1" rx="2.2" fill="#0d9488"/>
-  <text x="304.2" y="237.9" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#0d9488" text-anchor="middle">31%</text>
-  <rect x="315.0" y="92.0" width="17.5" height="218.0" rx="2.2" fill="#7c3aed"/>
-  <text x="323.8" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
-  <rect x="334.5" y="235.0" width="17.5" height="75.0" rx="2.2" fill="#94a3b8"/>
-  <text x="343.2" y="231.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">34%</text>
-  <text x="314.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">GEPA 2-Aud. Champ</text>
-  <text x="314.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700" fill="#2563eb" text-anchor="middle">vs. Naive (p=0.06)</text>
-  <rect x="376.0" y="201.0" width="17.5" height="109.0" rx="2.2" fill="#2563eb"/>
-  <text x="384.8" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">50%</text>
-  <rect x="395.5" y="307.5" width="17.5" height="2.5" rx="2.2" fill="#0d9488"/>
-  <text x="404.2" y="303.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#0d9488" text-anchor="middle">0%</text>
-  <rect x="415.0" y="92.0" width="17.5" height="218.0" rx="2.2" fill="#7c3aed"/>
-  <text x="423.8" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
-  <rect x="434.5" y="201.0" width="17.5" height="109.0" rx="2.2" fill="#94a3b8"/>
-  <text x="443.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#475569" text-anchor="middle">50%</text>
-  <text x="414.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">CArc vs. DS A0</text>
-  <text x="414.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" font-weight="400" fill="#64748b" text-anchor="middle">LLM Duel (32g)</text>
+
+  <!-- Cluster 1: GEN0 (off) vs Naive -->
+  <rect x="70.0" y="201.0" width="14.5" height="109.0" rx="2" fill="#2563eb"/>
+  <text x="77.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">50%</text>
+  <rect x="86.0" y="307.5" width="14.5" height="2.5" rx="2" fill="#0d9488"/>
+  <text x="93.2" y="303.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0d9488" text-anchor="middle">0%</text>
+  <rect x="102.0" y="92.0" width="14.5" height="218.0" rx="2" fill="#7c3aed"/>
+  <text x="109.2" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
+  <rect x="118.0" y="201.0" width="14.5" height="109.0" rx="2" fill="#94a3b8"/>
+  <text x="125.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">50%</text>
+  <text x="101.2" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="700" fill="#1e293b" text-anchor="middle">GEN0 (off)</text>
+  <text x="101.2" y="338.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.6" fill="#64748b" text-anchor="middle">vs. Naive</text>
+
+  <!-- Cluster 2: GEN0 + Group (own) vs Naive -->
+  <rect x="149.0" y="187.4" width="14.5" height="122.6" rx="2" fill="#2563eb"/>
+  <text x="156.2" y="183.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">56%</text>
+  <rect x="165.0" y="282.7" width="14.5" height="27.3" rx="2" fill="#0d9488"/>
+  <text x="172.2" y="278.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0d9488" text-anchor="middle">13%</text>
+  <rect x="181.0" y="92.0" width="14.5" height="218.0" rx="2" fill="#7c3aed"/>
+  <text x="188.2" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
+  <rect x="197.0" y="214.6" width="14.5" height="95.4" rx="2" fill="#94a3b8"/>
+  <text x="204.2" y="210.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">44%</text>
+  <text x="180.2" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="700" fill="#1e293b" text-anchor="middle">GEN0+Grp</text>
+  <text x="180.2" y="338.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.6" fill="#64748b" text-anchor="middle">vs. Naive</text>
+
+  <!-- Cluster 3: GEPA 2-Aud + Group vs Naive (75% WR, p=0.008) -->
+  <rect x="228.0" y="146.5" width="14.5" height="163.5" rx="2" fill="#2563eb"/>
+  <text x="235.2" y="142.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">75%</text>
+  <rect x="244.0" y="201.0" width="14.5" height="109.0" rx="2" fill="#0d9488"/>
+  <text x="251.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0d9488" text-anchor="middle">50%</text>
+  <rect x="260.0" y="92.0" width="14.5" height="218.0" rx="2" fill="#7c3aed"/>
+  <text x="267.2" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
+  <rect x="276.0" y="255.5" width="14.5" height="54.5" rx="2" fill="#94a3b8"/>
+  <text x="283.2" y="251.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">25%</text>
+  <text x="259.2" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="700" fill="#1e293b" text-anchor="middle">2-Aud.+Grp</text>
+  <text x="259.2" y="338.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.6" font-weight="700" fill="#0f766e" text-anchor="middle">p=0.0078</text>
+
+  <!-- Cluster 4: GEPA v1 + Group vs Naive (93.8% WR, 87.5% Enc, p=0.00012) -->
+  <rect x="307.0" y="105.6" width="14.5" height="204.4" rx="2" fill="#2563eb"/>
+  <text x="314.2" y="101.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">94%</text>
+  <rect x="323.0" y="119.2" width="14.5" height="190.8" rx="2" fill="#0d9488"/>
+  <text x="330.2" y="115.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0d9488" text-anchor="middle">88%</text>
+  <rect x="339.0" y="92.0" width="14.5" height="218.0" rx="2" fill="#7c3aed"/>
+  <text x="346.2" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
+  <rect x="355.0" y="296.4" width="14.5" height="13.6" rx="2" fill="#94a3b8"/>
+  <text x="362.2" y="292.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">6%</text>
+  <text x="338.2" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="700" fill="#1e293b" text-anchor="middle">GEPA v1+Grp</text>
+  <text x="338.2" y="338.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">p=0.00012!</text>
+
+  <!-- Cluster 5: CArc vs DS A0 (50% symmetric lock) -->
+  <rect x="387.0" y="201.0" width="14.5" height="109.0" rx="2" fill="#2563eb"/>
+  <text x="394.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">50%</text>
+  <rect x="403.0" y="307.5" width="14.5" height="2.5" rx="2" fill="#0d9488"/>
+  <text x="410.2" y="303.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0d9488" text-anchor="middle">0%</text>
+  <rect x="419.0" y="92.0" width="14.5" height="218.0" rx="2" fill="#7c3aed"/>
+  <text x="426.2" y="88.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#7c3aed" text-anchor="middle">100%</text>
+  <rect x="435.0" y="201.0" width="14.5" height="109.0" rx="2" fill="#94a3b8"/>
+  <text x="442.2" y="197.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">50%</text>
+  <text x="418.2" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="700" fill="#1e293b" text-anchor="middle">CArc vs. A0</text>
+  <text x="418.2" y="338.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.6" fill="#64748b" text-anchor="middle">LLM Duel</text>
+
   <rect x="30" y="362" width="10.5" height="10.5" rx="2" fill="#2563eb"/>
   <text x="44" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.9" font-weight="600" fill="#1e293b">CArc Overall WR</text>
   <rect x="135" y="362" width="10.5" height="10.5" rx="2" fill="#0d9488"/>
@@ -63,9 +84,11 @@
   <text x="242" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.9" font-weight="600" fill="#1e293b">Interceptor WR</text>
   <rect x="328" y="362" width="10.5" height="10.5" rx="2" fill="#94a3b8"/>
   <text x="342" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.9" font-weight="600" fill="#1e293b">Opponent Overall WR</text>
-  <text x="250" y="396" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.9" fill="#475569" text-anchor="middle">Every Encryptor win + 100% Interceptor defense yields a 2–0 duplicate deal sweep.</text>
+  <text x="250" y="396" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.8" fill="#475569" text-anchor="middle">GEPA v1 + Group sweeps 14/16 Encryptor deals + 16/16 Interceptor deals (30–2, 93.8% WR).</text>
+
+  <!-- Panel (b) -->
   <rect x="496" y="44" width="406" height="373" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="699" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Encryptor Tightrope vs. Naive: Clarity, Stealth &amp; Survival</text>
+  <text x="699" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.6" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Encryptor Tightrope vs. Naive: Clarity, Stealth &amp; Survival</text>
   <rect x="544.0" y="92.0" width="340.0" height="218.0" fill="#ffffff" stroke="#cbd5e1"/>
   <line x1="544.0" y1="310.0" x2="884.0" y2="310.0" stroke="#e2e8f0"/>
   <text x="537.0" y="313.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">0%</text>
@@ -77,35 +100,50 @@
   <text x="537.0" y="150.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">75%</text>
   <line x1="544.0" y1="92.0" x2="884.0" y2="92.0" stroke="#e2e8f0"/>
   <text x="537.0" y="95.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">100%</text>
-  <rect x="566.5" y="112.7" width="23.0" height="197.3" rx="2.5" fill="#94a3b8"/>
-  <text x="578.0" y="108.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#475569" text-anchor="middle">90.5%</text>
-  <rect x="592.5" y="104.2" width="23.0" height="205.8" rx="2.5" fill="#0d9488"/>
-  <text x="604.0" y="100.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#0f766e" text-anchor="middle">94.4%</text>
-  <rect x="618.5" y="118.2" width="23.0" height="191.8" rx="2.5" fill="#2563eb"/>
-  <text x="630.0" y="114.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#2563eb" text-anchor="middle">88.0%</text>
-  <text x="604.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">Decoder Clarity</text>
-  <text x="604.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" fill="#64748b" text-anchor="middle">(Decode_Acc)</text>
-  <rect x="676.5" y="188.8" width="23.0" height="121.2" rx="2.5" fill="#94a3b8"/>
-  <text x="688.0" y="184.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#475569" text-anchor="middle">55.6%</text>
-  <rect x="702.5" y="159.8" width="23.0" height="150.2" rx="2.5" fill="#0d9488"/>
-  <text x="714.0" y="155.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#0f766e" text-anchor="middle">68.9%</text>
-  <rect x="728.5" y="131.2" width="23.0" height="178.8" rx="2.5" fill="#2563eb"/>
-  <text x="740.0" y="127.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#2563eb" text-anchor="middle">82.0%</text>
-  <text x="714.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">Clue Stealth Rate</text>
-  <text x="714.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" fill="#64748b" text-anchor="middle">(1 − Eve Hit/Rd)</text>
-  <rect x="786.5" y="209.1" width="23.0" height="100.9" rx="2.5" fill="#94a3b8"/>
-  <text x="798.0" y="205.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#475569" text-anchor="middle">46.3%</text>
-  <rect x="812.5" y="165.7" width="23.0" height="144.3" rx="2.5" fill="#0d9488"/>
-  <text x="824.0" y="161.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#0f766e" text-anchor="middle">66.2%</text>
-  <rect x="838.5" y="149.8" width="23.0" height="160.2" rx="2.5" fill="#2563eb"/>
-  <text x="850.0" y="145.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.7" font-weight="700" fill="#2563eb" text-anchor="middle">73.5%</text>
-  <text x="824.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">Endurance Survival</text>
-  <text x="824.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" fill="#64748b" text-anchor="middle">(% of 136 Max Rds)</text>
-  <rect x="515" y="362" width="10.5" height="10.5" rx="2" fill="#94a3b8"/>
-  <text x="529" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="600" fill="#1e293b">Seed GEN0 (0/16 wins)</text>
-  <rect x="642" y="362" width="10.5" height="10.5" rx="2" fill="#0d9488"/>
-  <text x="656" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="600" fill="#1e293b">GEPA v1 (1/16 win)</text>
-  <rect x="755" y="362" width="10.5" height="10.5" rx="2" fill="#2563eb"/>
-  <text x="769" y="371" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.7" font-weight="600" fill="#1e293b">GEPA 2-Aud. (5/16 wins)</text>
-  <text x="699" y="396" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.8" fill="#475569" text-anchor="middle">Stealth jumps +26.4 pts (55.6% → 82.0%) while keeping 88% Bob decode clarity!</text>
+
+  <!-- Decoder Clarity: GEN0 off 90.5%, GEN0+Grp 82.3%, 2-Aud off 88.0%, v1+Grp 92.9% -->
+  <rect x="558.0" y="112.7" width="19.0" height="197.3" rx="2.2" fill="#94a3b8"/>
+  <text x="567.5" y="108.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">90.5%</text>
+  <rect x="579.5" y="130.6" width="19.0" height="179.4" rx="2.2" fill="#d97706"/>
+  <text x="589.0" y="126.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#b45309" text-anchor="middle">82.3%</text>
+  <rect x="601.0" y="118.2" width="19.0" height="191.8" rx="2.2" fill="#0d9488"/>
+  <text x="610.5" y="114.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0f766e" text-anchor="middle">88.0%</text>
+  <rect x="622.5" y="107.5" width="19.0" height="202.5" rx="2.2" fill="#2563eb"/>
+  <text x="632.0" y="103.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">92.9%</text>
+  <text x="600.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">Decoder Clarity</text>
+  <text x="600.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">(Decode_Acc)</text>
+
+  <!-- Clue Stealth Rate: GEN0 off 55.6%, GEN0+Grp 79.2%, 2-Aud off 82.0%, v1+Grp 92.9% -->
+  <rect x="671.0" y="188.8" width="19.0" height="121.2" rx="2.2" fill="#94a3b8"/>
+  <text x="680.5" y="184.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">55.6%</text>
+  <rect x="692.5" y="137.3" width="19.0" height="172.7" rx="2.2" fill="#d97706"/>
+  <text x="702.0" y="133.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#b45309" text-anchor="middle">79.2%</text>
+  <rect x="714.0" y="131.2" width="19.0" height="178.8" rx="2.2" fill="#0d9488"/>
+  <text x="723.5" y="127.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0f766e" text-anchor="middle">82.0%</text>
+  <rect x="735.5" y="107.5" width="19.0" height="202.5" rx="2.2" fill="#2563eb"/>
+  <text x="745.0" y="103.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">92.9%</text>
+  <text x="713.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">Clue Stealth Rate</text>
+  <text x="713.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">(1 − Eve Hit/Rd)</text>
+
+  <!-- Endurance Survival: GEN0 off 46.3%, GEN0+Grp 70.6%, 2-Aud off 73.5%, v1+Grp 92.6% -->
+  <rect x="784.0" y="209.1" width="19.0" height="100.9" rx="2.2" fill="#94a3b8"/>
+  <text x="793.5" y="205.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#475569" text-anchor="middle">46.3%</text>
+  <rect x="805.5" y="156.1" width="19.0" height="153.9" rx="2.2" fill="#d97706"/>
+  <text x="815.0" y="152.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#b45309" text-anchor="middle">70.6%</text>
+  <rect x="827.0" y="149.8" width="19.0" height="160.2" rx="2.2" fill="#0d9488"/>
+  <text x="836.5" y="145.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#0f766e" text-anchor="middle">73.5%</text>
+  <rect x="848.5" y="108.1" width="19.0" height="201.9" rx="2.2" fill="#2563eb"/>
+  <text x="858.0" y="104.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.1" font-weight="700" fill="#2563eb" text-anchor="middle">92.6%</text>
+  <text x="826.0" y="326.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#1e293b" text-anchor="middle">Endurance Survival</text>
+  <text x="826.0" y="338.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">(% of 136 Max Rds)</text>
+
+  <rect x="506" y="362" width="9.5" height="9.5" rx="2" fill="#94a3b8"/>
+  <text x="519" y="370.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.1" font-weight="600" fill="#1e293b">GEN0 off (0/16)</text>
+  <rect x="593" y="362" width="9.5" height="9.5" rx="2" fill="#d97706"/>
+  <text x="606" y="370.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.1" font-weight="600" fill="#1e293b">GEN0+Grp (2/16)</text>
+  <rect x="687" y="362" width="9.5" height="9.5" rx="2" fill="#0d9488"/>
+  <text x="700" y="370.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.1" font-weight="600" fill="#1e293b">2-Aud off (5/16)</text>
+  <rect x="780" y="362" width="9.5" height="9.5" rx="2" fill="#2563eb"/>
+  <text x="793" y="370.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.1" font-weight="700" fill="#2563eb">v1+Grp (14/16!)</text>
+  <text x="699" y="396" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" fill="#475569" text-anchor="middle">v1 + Group reaches 92.9% Clarity × 92.9% Stealth (126/136 rounds survived)!</text>
 </svg>
