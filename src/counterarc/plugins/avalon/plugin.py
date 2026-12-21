@@ -362,6 +362,74 @@ class AvalonEnvPlugin:
             self._focal_spaces[seat] = ConstraintSpace.from_label_counts(
                 self.seat_ids, counts, pinned_labels=pins
             )
+        roles = self.seat_roles()
+        sides = self.seat_factions()
+        self._informed_evil_members: tuple[str, ...] = tuple(
+            seat
+            for seat in self.seat_ids
+            if sides[seat] == "evil" and roles[seat] != "Oberon"
+        )
+        self._informed_evil_group_space: ConstraintSpace | None = None
+        if len(self._informed_evil_members) > 1:
+            informed_evil_labels = tuple(
+                label
+                for label in labels
+                if label in EVIL_LABELS and label != "Oberon"
+            )
+            outside_labels = tuple(
+                label
+                for label in labels
+                if label in GOOD_LABELS or label == "Oberon"
+            )
+            member_set = set(self._informed_evil_members)
+            group_pins = {
+                seat: (informed_evil_labels if seat in member_set else outside_labels)
+                for seat in self.seat_ids
+            }
+            self._informed_evil_group_space = ConstraintSpace.from_label_counts(
+                self.seat_ids, counts, pinned_labels=group_pins
+            )
+
+    def group_space_specs(self, seat_id: str) -> tuple[dict[str, Any], ...]:
+        """Returns domain-agnostic group space descriptors for ``seat_id``."""
+        seat = str(seat_id)
+        if seat not in self._focal_spaces:
+            raise KeyError(f"unknown seat {seat!r}")
+        if self._informed_evil_group_space is None:
+            return ()
+        specs: list[dict[str, Any]] = []
+        if seat in self._informed_evil_members:
+            specs.append(
+                {
+                    "space_id": "group:informed_evil",
+                    "space": self._informed_evil_group_space,
+                    "members": self._informed_evil_members,
+                    "kind": "own",
+                    "role": "ally_audience",
+                }
+            )
+            return tuple(specs)
+        role = str(self.env.role_names[self.seat_index(seat)])
+        _labels, counts = self._labels_and_counts()
+        # Merlin knows the exact informed-evil coalition if and only if neither
+        # Mordred (hidden from Merlin) nor Oberon (excluded from informed_evil)
+        # is in the role deck.
+        if (
+            role == "Merlin"
+            and counts.get("Mordred", 0) == 0
+            and counts.get("Oberon", 0) == 0
+        ):
+            specs.append(
+                {
+                    "space_id": "projected:informed_evil",
+                    "space": self._informed_evil_group_space,
+                    "members": self._informed_evil_members,
+                    "kind": "projected",
+                    "role": "adversary_observer",
+                    "blend_weight": 0.5,
+                }
+            )
+        return tuple(specs)
 
     def focal_space(self, seat_id: str) -> ConstraintSpace:
         return self._focal_spaces[str(seat_id)]
@@ -411,14 +479,24 @@ class AvalonEnvPlugin:
         self.public_space.add_constraint(constraint)
         for space in self._focal_spaces.values():
             space.add_constraint(constraint)
+        if self._informed_evil_group_space is not None:
+            self._informed_evil_group_space.add_constraint(constraint)
         self.public_space = self._prune_dead_worlds(self.public_space)
         self._focal_spaces = {
             seat: self._prune_dead_worlds(space)
             for seat, space in self._focal_spaces.items()
         }
+        if self._informed_evil_group_space is not None:
+            self._informed_evil_group_space = self._prune_dead_worlds(
+                self._informed_evil_group_space
+            )
         self._apply_task_soft_likelihood(self.public_space, clean_team, observed, rate)
         for space in self._focal_spaces.values():
             self._apply_task_soft_likelihood(space, clean_team, observed, rate)
+        if self._informed_evil_group_space is not None:
+            self._apply_task_soft_likelihood(
+                self._informed_evil_group_space, clean_team, observed, rate
+            )
         return constraint
 
     @staticmethod
@@ -484,7 +562,11 @@ class AvalonEnvPlugin:
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
-        return {"public": self.public_space, "focal": self._focal_spaces[seat]}
+        return {
+            "public": self.public_space,
+            "focal": self._focal_spaces[seat],
+            "groups": self.group_space_specs(seat),
+        }
 
     def _build_proposal_stage(self, step: int) -> StageSpec:
         leader = self.seat_ids[int(self.env.get_quest_leader())]

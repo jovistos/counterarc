@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, cast
 
 import numpy as np
 from canonarc.keys import edge_subject_key
@@ -31,6 +31,93 @@ from canonarc.tom import (
 )
 
 from counterarc.core.sandbox import SandboxedSlotRunner
+
+GroupSpaceMode = Literal["off", "own", "all"]
+GroupSpaceKind = Literal["own", "projected"]
+GroupSpaceRole = Literal["ally_audience", "adversary_observer", "channel"]
+VALID_GROUP_SPACE_MODES: tuple[GroupSpaceMode, ...] = ("off", "own", "all")
+
+
+def normalize_group_space_mode(raw: str | bool | None) -> GroupSpaceMode:
+    """Normalizes a CLI/config group-space flag into ``'off' | 'own' | 'all'``."""
+    if raw is None or raw is False:
+        return "off"
+    if raw is True:
+        return "all"
+    clean = str(raw).strip().lower()
+    if not clean or clean == "off":
+        return "off"
+    if clean in {"own", "all"}:
+        return cast(GroupSpaceMode, clean)
+    raise ValueError(
+        f"group_space_mode must be one of {list(VALID_GROUP_SPACE_MODES)}, got {raw!r}"
+    )
+
+
+@dataclass(frozen=True)
+class GroupSpaceSpec:
+    """Domain-agnostic specification for one auxiliary subgroup belief space."""
+
+    space_id: str
+    space: ConstraintSpace
+    members: frozenset[str] = field(default_factory=frozenset)
+    kind: GroupSpaceKind = "own"
+    role: GroupSpaceRole = "ally_audience"
+    blend_weight: float = 0.5
+    keep_when_equal: bool = False
+
+    def __post_init__(self) -> None:
+        clean_id = str(self.space_id).strip()
+        if not clean_id or clean_id in {"public", "focal"}:
+            raise ValueError(f"invalid group space_id {self.space_id!r}")
+        if self.kind not in {"own", "projected"}:
+            raise ValueError(f"invalid group space kind {self.kind!r}")
+        if self.role not in {"ally_audience", "adversary_observer", "channel"}:
+            raise ValueError(f"invalid group space role {self.role!r}")
+        weight = float(self.blend_weight)
+        if weight < 0.0 or weight > 1.0:
+            raise ValueError("blend_weight must be in [0, 1]")
+        object.__setattr__(self, "space_id", clean_id)
+        object.__setattr__(self, "space", self.space.copy())
+        object.__setattr__(
+            self,
+            "members",
+            frozenset(str(member) for member in self.members if str(member)),
+        )
+        object.__setattr__(self, "blend_weight", weight)
+        object.__setattr__(self, "keep_when_equal", bool(self.keep_when_equal))
+
+    @classmethod
+    def coerce(cls, raw: GroupSpaceSpec | Mapping[str, Any]) -> GroupSpaceSpec:
+        if isinstance(raw, GroupSpaceSpec):
+            return raw
+        if not isinstance(raw, Mapping):
+            raise TypeError(f"expected GroupSpaceSpec or Mapping, got {type(raw).__name__}")
+        space = raw.get("space")
+        if not isinstance(space, ConstraintSpace):
+            raise TypeError("group space mapping requires a ConstraintSpace under 'space'")
+        raw_members = raw.get("members") or ()
+        if isinstance(raw_members, str):
+            raw_members = (raw_members,)
+        return cls(
+            space_id=str(raw["space_id"]),
+            space=space,
+            members=frozenset(str(item) for item in raw_members if str(item)),
+            kind=cast(GroupSpaceKind, str(raw.get("kind", "own"))),
+            role=cast(GroupSpaceRole, str(raw.get("role", "ally_audience"))),
+            blend_weight=float(raw.get("blend_weight", 0.5)),
+            keep_when_equal=bool(raw.get("keep_when_equal", False)),
+        )
+
+
+@dataclass
+class _ManagedGroupSpace:
+    """Mutable runtime container keeping a group space's actor states isolated."""
+
+    spec: GroupSpaceSpec
+    space: ConstraintSpace
+    states: dict[str, ActorBeliefState]
+    seen_actions: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -46,9 +133,15 @@ class ActionObservation:
     exposure_labels: tuple[str, ...] | None = None
     context: Mapping[str, Any] = field(default_factory=dict)
     public: bool = True
+    group_members: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "legal_actions", tuple(str(a) for a in self.legal_actions))
+        object.__setattr__(
+            self,
+            "group_members",
+            tuple(str(member) for member in self.group_members if str(member)),
+        )
         if self.exposure_labels is not None:
             object.__setattr__(
                 self,
@@ -119,8 +212,49 @@ def belief_shift(before: Mapping[str, Mapping[str, float]], after: Mapping[str, 
     return sum(totals) / len(totals) if totals else 0.0
 
 
+def _distributions_equal(
+    left: ConstraintSpace, right: ConstraintSpace, *, tol: float = 1e-9
+) -> bool:
+    """Checks whether two ConstraintSpaces assign identical world probabilities."""
+    if tuple(left.entities) != tuple(right.entities) or tuple(left.labels) != tuple(right.labels):
+        return False
+    left_probs = _world_probabilities(left)
+    right_probs = _world_probabilities(right)
+    if (
+        left.label_matrix.shape == right.label_matrix.shape
+        and np.array_equal(left.label_matrix, right.label_matrix)
+    ):
+        return bool(np.allclose(left_probs, right_probs, atol=tol, rtol=0.0))
+    left_map = {
+        tuple(int(v) for v in row): float(prob)
+        for row, prob in zip(left.label_matrix, left_probs, strict=False)
+        if float(prob) > tol
+    }
+    right_map = {
+        tuple(int(v) for v in row): float(prob)
+        for row, prob in zip(right.label_matrix, right_probs, strict=False)
+        if float(prob) > tol
+    }
+    keys = set(left_map) | set(right_map)
+    return all(abs(left_map.get(key, 0.0) - right_map.get(key, 0.0)) <= tol for key in keys)
+
+
+def _space_receives_scope(
+    spec: GroupSpaceSpec,
+    *,
+    scope: str,
+    group_members: Collection[str] = (),
+) -> bool:
+    if scope == "public":
+        return True
+    if scope == "group":
+        clean_group = {str(member) for member in group_members if str(member)}
+        return bool(spec.members) and spec.members.issubset(clean_group)
+    return False
+
+
 class HeterogeneousBeliefTracker:
-    """Exact dual-space tracker with L0/L1/L2 behavioral marginalization."""
+    """Exact dual/multi-space tracker with L0/L1/L2 behavioral marginalization."""
 
     def __init__(
         self,
@@ -133,6 +267,8 @@ class HeterogeneousBeliefTracker:
         mixture_prior: tuple[float, float, float] = (1.0, 1.0, 1.0),
         approval_prior: tuple[float, float] = (1.0, 1.0),
         likelihood_floor: float = 1e-3,
+        group_spaces: Sequence[GroupSpaceSpec | Mapping[str, Any]] = (),
+        group_space_mode: GroupSpaceMode | str | bool = "off",
     ) -> None:
         if tuple(public_space.entities) != tuple(
             focal_space.entities if focal_space is not None else public_space.entities
@@ -158,16 +294,22 @@ class HeterogeneousBeliefTracker:
         normalized_prior = tuple(
             value / sum(self._mixture_prior) for value in self._mixture_prior
         )
+        self._normalized_prior = normalized_prior
         self._seen_actions: dict[str, list[str]] = {}
         candidate_actors = (
             tuple(str(actor) for actor in actor_ids)
             if actor_ids is not None
             else tuple(public_space.entities)
         )
+        self._candidate_actors = candidate_actors
         self._states: dict[str, ActorBeliefState] = {
             actor: self._initial_state(normalized_prior) for actor in candidate_actors
         }
+        self.group_space_mode: GroupSpaceMode = normalize_group_space_mode(group_space_mode)
+        self._group_spaces: dict[str, _ManagedGroupSpace] = {}
         self._features_calls = 0
+        for raw_spec in group_spaces:
+            self.register_group_space(raw_spec)
 
     def _initial_state(self, weights: Sequence[float]) -> ActorBeliefState:
         prior_a, prior_b = self.approval_prior
@@ -176,14 +318,84 @@ class HeterogeneousBeliefTracker:
             alpha=prior_a / (prior_a + prior_b),
         )
 
-    def _ensure_actor(self, actor_id: str) -> ActorBeliefState:
+    def _ensure_actor_in(
+        self, states: dict[str, ActorBeliefState], actor_id: str
+    ) -> ActorBeliefState:
         actor = str(actor_id)
-        state = self._states.get(actor)
+        state = states.get(actor)
         if state is None:
-            total = sum(self._mixture_prior)
-            state = self._initial_state([value / total for value in self._mixture_prior])
-            self._states[actor] = state
+            state = self._initial_state(self._normalized_prior)
+            states[actor] = state
         return state
+
+    def _ensure_actor(self, actor_id: str) -> ActorBeliefState:
+        return self._ensure_actor_in(self._states, actor_id)
+
+    def register_group_space(
+        self, raw_spec: GroupSpaceSpec | Mapping[str, Any]
+    ) -> bool:
+        """Registers an auxiliary group space if permitted by ``group_space_mode``."""
+        if self.group_space_mode == "off":
+            return False
+        spec = GroupSpaceSpec.coerce(raw_spec)
+        if self.group_space_mode == "own" and spec.kind != "own":
+            return False
+        if tuple(spec.space.entities) != tuple(self.public_space.entities):
+            raise ValueError("group space must share entities with public_space")
+        if tuple(spec.space.labels) != tuple(self.public_space.labels):
+            raise ValueError("group space must share labels with public_space")
+        if not spec.keep_when_equal:
+            if _distributions_equal(spec.space, self.public_space):
+                return False
+            if spec.kind == "own" and _distributions_equal(spec.space, self.focal_space):
+                return False
+        self._group_spaces[spec.space_id] = _ManagedGroupSpace(
+            spec=spec,
+            space=spec.space.copy(),
+            states={
+                actor: self._initial_state(self._normalized_prior)
+                for actor in self._candidate_actors
+            },
+        )
+        return True
+
+    @property
+    def group_spaces(self) -> Mapping[str, ConstraintSpace]:
+        return {space_id: managed.space for space_id, managed in self._group_spaces.items()}
+
+    @property
+    def group_space_specs(self) -> Mapping[str, GroupSpaceSpec]:
+        return {space_id: managed.spec for space_id, managed in self._group_spaces.items()}
+
+    def group_space_ids(
+        self,
+        *,
+        kind: GroupSpaceKind | None = None,
+        role: GroupSpaceRole | None = None,
+    ) -> tuple[str, ...]:
+        return tuple(
+            space_id
+            for space_id, managed in self._group_spaces.items()
+            if (kind is None or managed.spec.kind == kind)
+            and (role is None or managed.spec.role == role)
+        )
+
+    def group_actor_states(self, space_id: str) -> Mapping[str, ActorBeliefState]:
+        managed = self._group_spaces.get(str(space_id))
+        if managed is None:
+            raise KeyError(f"unknown group space {space_id!r}")
+        return dict(managed.states)
+
+    def get_space(self, space: str = "focal") -> ConstraintSpace:
+        key = str(space)
+        if key == "focal":
+            return self.focal_space
+        if key == "public":
+            return self.public_space
+        managed = self._group_spaces.get(key)
+        if managed is None:
+            raise KeyError(f"unknown belief space {space!r}")
+        return managed.space
 
     @property
     def actor_states(self) -> Mapping[str, ActorBeliefState]:
@@ -196,25 +408,40 @@ class HeterogeneousBeliefTracker:
         return self._ensure_actor(actor_id).alpha
 
     # -- Feature extraction and mixture components ----------------------
-    def _feature_payload(self, observation: ActionObservation) -> dict[str, Any]:
+    def _feature_payload(
+        self,
+        observation: ActionObservation,
+        *,
+        focal_id: str | None = None,
+        seen_actions: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict[str, Any]:
         context = dict(observation.context)
-        seen = self._seen_actions.get(observation.actor_id)
+        action_store = self._seen_actions if seen_actions is None else seen_actions
+        seen = action_store.get(observation.actor_id)
         if "seen_actions" not in context:
             context["seen_actions"] = list(seen or ())
         return {
             "action": observation.action,
             "actor_id": observation.actor_id,
-            "focal_id": self.focal_id,
+            "focal_id": self.focal_id if focal_id is None else str(focal_id),
             "legal_actions": list(observation.legal_actions),
             "context": context,
         }
 
-    def _extract_features(self, observation: ActionObservation) -> dict[str, Any]:
+    def _extract_features(
+        self,
+        observation: ActionObservation,
+        *,
+        focal_id: str | None = None,
+        seen_actions: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict[str, Any]:
         self._features_calls += 1
         raw = self.slot_runner.call(
             "belief_features.py",
             "extract_belief_features",
-            self._feature_payload(observation),
+            self._feature_payload(
+                observation, focal_id=focal_id, seen_actions=seen_actions
+            ),
         )
         return dict(raw) if isinstance(raw, Mapping) else {}
 
@@ -285,8 +512,11 @@ class HeterogeneousBeliefTracker:
         observation: ActionObservation,
         features: Mapping[str, Any],
         space: ConstraintSpace,
+        *,
+        states: dict[str, ActorBeliefState] | None = None,
     ) -> ActorBeliefState:
-        state = self._ensure_actor(observation.actor_id)
+        target_states = self._states if states is None else states
+        state = self._ensure_actor_in(target_states, observation.actor_id)
         uniform, public, strategic = self._component_likelihoods(
             observation, space, features
         )
@@ -320,7 +550,7 @@ class HeterogeneousBeliefTracker:
             approval_successes=successes,
             approval_failures=failures,
         )
-        self._states[observation.actor_id] = new_state
+        target_states[observation.actor_id] = new_state
         return new_state
 
     # -- Public / private updates ---------------------------------------
@@ -373,8 +603,77 @@ class HeterogeneousBeliefTracker:
         )
         return table_shift + self_disclosure
 
+    def preview_space(
+        self, space_id: str, observation: ActionObservation
+    ) -> ConstraintSpace:
+        """Returns a copy of ``space_id`` after a hypothetical observation."""
+        key = str(space_id)
+        if key == "public":
+            return self.preview_public(observation)
+        managed = self._group_spaces.get(key)
+        if managed is None:
+            raise KeyError(f"unknown group space {space_id!r}")
+        state = self._ensure_actor_in(dict(managed.states), observation.actor_id)
+        features = self._extract_features(
+            observation,
+            focal_id=managed.spec.space_id,
+            seen_actions=managed.seen_actions,
+        )
+        candidate = managed.space.copy()
+        likelihoods = self._mixture(observation, candidate, features, state)
+        candidate.apply_world_likelihoods(likelihoods, likelihood_floor=self.likelihood_floor)
+        return candidate
+
+    def space_shift(self, space_id: str, observation: ActionObservation) -> float:
+        """Total-variation belief shift on ``space_id`` caused by ``observation``."""
+        key = str(space_id)
+        if key == "public":
+            return self.public_shift(observation)
+        managed = self._group_spaces.get(key)
+        if managed is None:
+            raise KeyError(f"unknown group space {space_id!r}")
+        before = managed.space.marginals()
+        preview = self.preview_space(key, observation)
+        return belief_shift(before, preview.marginals())
+
+    def space_exposure_shift(
+        self, space_id: str, observation: ActionObservation
+    ) -> float:
+        """Anomaly shift on ``space_id`` plus self-role disclosure toward focal belief."""
+        key = str(space_id)
+        if key == "public":
+            return self.self_exposure_shift(observation)
+        managed = self._group_spaces.get(key)
+        if managed is None:
+            raise KeyError(f"unknown group space {space_id!r}")
+        before = managed.space.marginals()
+        preview = self.preview_space(key, observation)
+        after = preview.marginals()
+        table_shift = belief_shift(before, after)
+        actor = observation.actor_id
+        focal_actor = self.focal_space.marginals().get(actor)
+        before_actor = before.get(actor)
+        after_actor = after.get(actor)
+        if not focal_actor or not before_actor or not after_actor:
+            return table_shift
+        target_labels = (
+            set(observation.exposure_labels)
+            if observation.exposure_labels is not None
+            else (set(focal_actor) | set(before_actor) | set(after_actor))
+        )
+        self_disclosure = sum(
+            max(0.0, float(focal_actor.get(label, 0.0)))
+            * max(
+                0.0,
+                float(after_actor.get(label, 0.0))
+                - float(before_actor.get(label, 0.0)),
+            )
+            for label in target_labels
+        )
+        return table_shift + self_disclosure
+
     def observe(self, observation: ActionObservation) -> ActorBeliefState:
-        """Updates both spaces for public events and only the focal space otherwise."""
+        """Updates public, matching group, and focal spaces according to visibility."""
         state = self._ensure_actor(observation.actor_id)
         features = self._extract_features(observation)
         prior_focal = self.focal_space.copy()
@@ -391,6 +690,42 @@ class HeterogeneousBeliefTracker:
             self.public_space.apply_world_likelihoods(
                 public_likelihoods, likelihood_floor=self.likelihood_floor
             )
+        obs_scope = (
+            "public"
+            if observation.public
+            else ("group" if observation.group_members else "chain")
+        )
+        for managed in self._group_spaces.values():
+            if not _space_receives_scope(
+                managed.spec,
+                scope=obs_scope,
+                group_members=observation.group_members,
+            ):
+                continue
+            grp_state = self._ensure_actor_in(managed.states, observation.actor_id)
+            grp_features = self._extract_features(
+                observation,
+                focal_id=managed.spec.space_id,
+                seen_actions=managed.seen_actions,
+            )
+            prior_grp = managed.space.copy()
+            grp_likelihoods = self._mixture(
+                observation, managed.space, grp_features, grp_state
+            )
+            self._update_actor_state_from_space(
+                observation,
+                grp_features,
+                prior_grp,
+                states=managed.states,
+            )
+            managed.space.apply_world_likelihoods(
+                grp_likelihoods, likelihood_floor=self.likelihood_floor
+            )
+            grp_seen = managed.seen_actions.setdefault(observation.actor_id, [])
+            if observation.action not in grp_seen:
+                grp_seen.append(observation.action)
+                if len(grp_seen) > 64:
+                    del grp_seen[: len(grp_seen) - 64]
         self.focal_space.apply_world_likelihoods(
             focal_likelihoods, likelihood_floor=self.likelihood_floor
         )
@@ -415,6 +750,215 @@ class HeterogeneousBeliefTracker:
         """Adds a hard cardinality constraint to the focal space only."""
         return bool(self.focal_space.add_constraint(constraint))
 
+    @staticmethod
+    def _prune_space_if_needed(space: ConstraintSpace) -> ConstraintSpace:
+        if getattr(space, "conflict_detected", False):
+            return space
+        mask = np.isfinite(space.log_weights)
+        if bool(mask.all()):
+            return space
+        try:
+            return space.conditioned_on_mask(mask)
+        except ValueError:
+            return space
+
+    def apply_constraint(
+        self,
+        constraint: SubsetCountConstraint,
+        *,
+        scope: str = "public",
+        group_members: Collection[str] = (),
+        prune_dead_worlds: bool = True,
+    ) -> bool:
+        """Applies a hard SubsetCountConstraint across all spaces matching ``scope``."""
+        applied = False
+        clean_scope = str(scope)
+        if clean_scope == "public" and not getattr(self.public_space, "conflict_detected", False):
+            try:
+                if self.public_space.add_constraint(constraint):
+                    applied = True
+                    if prune_dead_worlds:
+                        self.public_space = self._prune_space_if_needed(self.public_space)
+            except (KeyError, ValueError):
+                pass
+        for managed in self._group_spaces.values():
+            if not _space_receives_scope(
+                managed.spec, scope=clean_scope, group_members=group_members
+            ):
+                continue
+            if getattr(managed.space, "conflict_detected", False):
+                continue
+            try:
+                if managed.space.add_constraint(constraint):
+                    applied = True
+                    if prune_dead_worlds:
+                        managed.space = self._prune_space_if_needed(managed.space)
+            except (KeyError, ValueError):
+                continue
+        if not getattr(self.focal_space, "conflict_detected", False):
+            try:
+                if self.focal_space.add_constraint(constraint):
+                    applied = True
+                    if prune_dead_worlds:
+                        self.focal_space = self._prune_space_if_needed(self.focal_space)
+            except (KeyError, ValueError):
+                pass
+        return applied
+
+    def apply_subset_likelihood(
+        self,
+        entities: Sequence[str],
+        target_labels: Sequence[str],
+        *,
+        observed_count: int,
+        event_rate: float = 0.75,
+        scope: str = "public",
+        group_members: Collection[str] = (),
+    ) -> bool:
+        """Applies binomial subset-count likelihoods across all spaces matching ``scope``."""
+        clean_entities = [str(item) for item in entities if str(item)]
+        clean_labels = [str(item) for item in target_labels if str(item)]
+        if not clean_entities or not clean_labels:
+            return False
+        observed = max(0, int(observed_count))
+        rate = max(0.01, min(0.99, float(event_rate)))
+        clean_scope = str(scope)
+        targets: list[ConstraintSpace] = []
+        if clean_scope == "public":
+            targets.append(self.public_space)
+        for managed in self._group_spaces.values():
+            if _space_receives_scope(
+                managed.spec, scope=clean_scope, group_members=group_members
+            ):
+                targets.append(managed.space)
+        targets.append(self.focal_space)
+
+        applied = False
+        for space in targets:
+            if getattr(space, "conflict_detected", False):
+                continue
+            known_cols = [
+                space.entities.index(entity)
+                for entity in clean_entities
+                if entity in space.entities
+            ]
+            known_label_indices = [
+                space.labels.index(label)
+                for label in clean_labels
+                if label in space.labels
+            ]
+            if not known_cols or not known_label_indices:
+                continue
+            counts = np.isin(
+                space.label_matrix[:, known_cols], known_label_indices
+            ).sum(axis=1)
+            likelihoods = np.asarray(
+                [
+                    0.0
+                    if int(c) < observed
+                    else (
+                        math.comb(int(c), observed)
+                        * (rate**observed)
+                        * ((1.0 - rate) ** (int(c) - observed))
+                    )
+                    for c in counts
+                ],
+                dtype=float,
+            )
+            if not bool(np.any(likelihoods > 0.0)):
+                continue
+            try:
+                space.apply_world_likelihoods(
+                    likelihoods, likelihood_floor=self.likelihood_floor
+                )
+                applied = True
+            except (KeyError, ValueError):
+                continue
+        return applied
+
+    def apply_markov_transition(
+        self,
+        transition_matrix: (
+            Sequence[Sequence[float]] | np.ndarray | Mapping[str, Mapping[str, float]] | None
+        ) = None,
+        *,
+        drift_rate: float = 0.0,
+        entity_transitions: (
+            Mapping[
+                str,
+                Sequence[Sequence[float]]
+                | np.ndarray
+                | Mapping[str, Mapping[str, float]],
+            ]
+            | None
+        ) = None,
+        stationary_entities: Collection[str] = (),
+        focal_stationary_entities: Collection[str] | None = None,
+        scope: str = "public",
+        group_members: Collection[str] = (),
+        preserve_eliminated: bool = True,
+    ) -> bool:
+        """Propagates matching belief spaces through a Markovian transition kernel."""
+        clean_scope = str(scope)
+        base_stationary = frozenset(str(item) for item in stationary_entities if str(item))
+        focal_stationary = (
+            base_stationary
+            if focal_stationary_entities is None
+            else (
+                base_stationary
+                | frozenset(str(item) for item in focal_stationary_entities if str(item))
+            )
+        )
+        applied = False
+        if clean_scope == "public" and not getattr(
+            self.public_space, "conflict_detected", False
+        ):
+            applied = (
+                bool(
+                    self.public_space.apply_markov_transition(
+                        transition_matrix,
+                        drift_rate=drift_rate,
+                        entity_transitions=entity_transitions,
+                        stationary_entities=base_stationary,
+                        preserve_eliminated=preserve_eliminated,
+                    )
+                )
+                or applied
+            )
+        for managed in self._group_spaces.values():
+            if not _space_receives_scope(
+                managed.spec, scope=clean_scope, group_members=group_members
+            ):
+                continue
+            if getattr(managed.space, "conflict_detected", False):
+                continue
+            applied = (
+                bool(
+                    managed.space.apply_markov_transition(
+                        transition_matrix,
+                        drift_rate=drift_rate,
+                        entity_transitions=entity_transitions,
+                        stationary_entities=base_stationary,
+                        preserve_eliminated=preserve_eliminated,
+                    )
+                )
+                or applied
+            )
+        if not getattr(self.focal_space, "conflict_detected", False):
+            applied = (
+                bool(
+                    self.focal_space.apply_markov_transition(
+                        transition_matrix,
+                        drift_rate=drift_rate,
+                        entity_transitions=entity_transitions,
+                        stationary_entities=focal_stationary,
+                        preserve_eliminated=preserve_eliminated,
+                    )
+                )
+                or applied
+            )
+        return applied
+
     def observe_private_labels(
         self, entity_id: str, label_likelihoods: Mapping[str, float]
     ) -> bool:
@@ -436,9 +980,18 @@ class HeterogeneousBeliefTracker:
         space: str = "focal",
     ) -> float:
         """Likelihood ratio for two sets of actor labels on one observation."""
-        target_space = self.focal_space if space == "focal" else self.public_space
-        state = self._ensure_actor(observation.actor_id)
-        features = self._extract_features(observation)
+        target_space = self.get_space(space)
+        if space == "focal" or space == "public":
+            state = self._ensure_actor(observation.actor_id)
+            features = self._extract_features(observation)
+        else:
+            managed = self._group_spaces[str(space)]
+            state = self._ensure_actor_in(dict(managed.states), observation.actor_id)
+            features = self._extract_features(
+                observation,
+                focal_id=managed.spec.space_id,
+                seen_actions=managed.seen_actions,
+            )
         likelihoods = self._mixture(observation, target_space, features, state)
         probabilities = _world_probabilities(target_space)
         column = target_space.entities.index(observation.actor_id)
@@ -563,19 +1116,27 @@ class HeterogeneousBeliefTracker:
         )
 
     def entropies(self) -> dict[str, float]:
-        return {
+        result = {
             "public": float(self.public_space.entropy(normalized=True)),
             "focal": float(self.focal_space.entropy(normalized=True)),
         }
+        for space_id, managed in self._group_spaces.items():
+            result[space_id] = float(managed.space.entropy(normalized=True))
+        return result
 
     def posterior(self, space: str = "focal") -> dict[str, dict[str, float]]:
-        target = self.focal_space if space == "focal" else self.public_space
-        return target.marginals()
+        return self.get_space(space).marginals()
 
 
 __all__ = [
     "ActionObservation",
     "ActorBeliefState",
+    "GroupSpaceKind",
+    "GroupSpaceMode",
+    "GroupSpaceRole",
+    "GroupSpaceSpec",
     "HeterogeneousBeliefTracker",
+    "VALID_GROUP_SPACE_MODES",
     "belief_shift",
+    "normalize_group_space_mode",
 ]

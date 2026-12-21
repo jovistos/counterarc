@@ -10,13 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-import numpy as np
 from canonarc import POVSpec, World, WorldPlugins
 from canonarc.engine.config import RetrievalQuery
 from canonarc.models import (
@@ -48,7 +46,13 @@ from counterarc.core.llm_client import LLMClient
 from counterarc.core.sandbox import SandboxedSlotRunner
 from counterarc.core.types import ActionCandidate, ObservationEvent, StageSpec, TurnDecision
 
-from .belief_tracker import ActionObservation, HeterogeneousBeliefTracker
+from .belief_tracker import (
+    ActionObservation,
+    GroupSpaceMode,
+    GroupSpaceSpec,
+    HeterogeneousBeliefTracker,
+    normalize_group_space_mode,
+)
 from .coordinator import CommonKnowledgeCoordinator, CoordinationPlan
 from .genome import GEN0_GENOME, HarnessGenome
 from .persuasion import CrediblePersuasionFramer, PersuasionBrief
@@ -87,11 +91,17 @@ class SpeechDeltaExtractor:
         step: int,
         commitment_builder: Any | None = None,
         predicate: str = "public_speech",
+        scope: str = "public",
+        group_members: Sequence[str] = (),
     ) -> None:
         self.focal_id = str(focal_id)
         self.step = int(step)
         self.commitment_builder = commitment_builder
         self.predicate = str(predicate)
+        self.scope = str(scope)
+        self.group_members = tuple(
+            sorted({str(member) for member in group_members if str(member)})
+        )
 
     def extract_delta(
         self,
@@ -102,7 +112,7 @@ class SpeechDeltaExtractor:
         _ = (system_prompt, user_prompt)
         summary = str(scene_text)
         digest = hashlib.sha1(
-            f"{self.step}:{self.focal_id}:{summary}".encode()
+            f"{self.step}:{self.focal_id}:{self.scope}:{summary}".encode()
         ).hexdigest()
         episode_id = f"ep_speech_{self.step}_{digest[:12]}"
         metadata: dict[str, Any] = {}
@@ -111,6 +121,36 @@ class SpeechDeltaExtractor:
             payload = _commitment_payload(commitments)
             if payload:
                 metadata["commitments"] = payload
+        if self.scope == "group" and self.group_members:
+            witnesses = list(self.group_members)
+            if self.focal_id not in witnesses:
+                witnesses.append(self.focal_id)
+            update = EpistemicUpdate(
+                scope="group",
+                group_members=sorted(witnesses),
+                target_type="episode",
+                target_key=episode_id,
+                source="testimony",
+                believed_payload={
+                    "summary": summary,
+                    "speaker": self.focal_id,
+                    "group_members": sorted(witnesses),
+                    **({"commitments": metadata["commitments"]} if metadata else {}),
+                },
+            )
+        else:
+            witnesses = [self.focal_id]
+            update = EpistemicUpdate(
+                scope="public",
+                target_type="episode",
+                target_key=episode_id,
+                source="testimony",
+                believed_payload={
+                    "summary": summary,
+                    "speaker": self.focal_id,
+                    **({"commitments": metadata["commitments"]} if metadata else {}),
+                },
+            )
         return StepDelta(
             episodes=[
                 EpisodeInput(
@@ -118,23 +158,11 @@ class SpeechDeltaExtractor:
                     predicate=self.predicate,
                     summary=summary,
                     participants={self.focal_id: "speaker"},
-                    witnesses=[self.focal_id],
+                    witnesses=witnesses,
                     metadata=metadata,
                 )
             ],
-            epistemic_updates=[
-                EpistemicUpdate(
-                    scope="public",
-                    target_type="episode",
-                    target_key=episode_id,
-                    source="testimony",
-                    believed_payload={
-                        "summary": summary,
-                        "speaker": self.focal_id,
-                        **({"commitments": metadata["commitments"]} if metadata else {}),
-                    },
-                )
-            ],
+            epistemic_updates=[update],
         )
 
 
@@ -175,10 +203,15 @@ class CounterArcAgent:
         fact_predicates: Sequence[str] = (),
         public_space: ConstraintSpace | None = None,
         focal_space: ConstraintSpace | None = None,
+        group_spaces: Sequence[GroupSpaceSpec | Mapping[str, Any]] = (),
+        group_space_mode: GroupSpaceMode | str | bool = "off",
         enable_reasoning: bool = True,
     ) -> None:
         self.seat_id = str(seat_id)
         self.genome = genome
+        self.group_space_mode: GroupSpaceMode = normalize_group_space_mode(
+            group_space_mode
+        )
         ordered_seats = [str(seat) for seat in seat_ids]
         if self.seat_id not in ordered_seats:
             ordered_seats.append(self.seat_id)
@@ -237,19 +270,29 @@ class CounterArcAgent:
                 CommitmentContinuityRule(),
             ]
         self._verification_rules = list(verification_rules)
-        self._configure_reasoning(public_space, focal_space)
+        self._configure_reasoning(public_space, focal_space, group_spaces=group_spaces)
 
     # -- Online reasoning brain -----------------------------------------
     def _configure_reasoning(
         self,
         public_space: ConstraintSpace | None,
         focal_space: ConstraintSpace | None,
+        *,
+        group_spaces: Sequence[GroupSpaceSpec | Mapping[str, Any]] = (),
     ) -> bool:
         if not self.enable_reasoning:
             return False
         if public_space is None or focal_space is None:
             return False
         if self.belief_tracker is not None:
+            if self.group_space_mode != "off":
+                for raw_spec in group_spaces:
+                    try:
+                        spec = GroupSpaceSpec.coerce(raw_spec)
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if spec.space_id not in self.belief_tracker.group_spaces:
+                        self.belief_tracker.register_group_space(spec)
             return True
         try:
             tracker = HeterogeneousBeliefTracker(
@@ -257,6 +300,8 @@ class CounterArcAgent:
                 focal_space,
                 focal_id=self.seat_id,
                 slot_runner=self.slot_runner,
+                group_spaces=group_spaces,
+                group_space_mode=self.group_space_mode,
             )
         except (KeyError, ValueError):
             return False
@@ -278,20 +323,41 @@ class CounterArcAgent:
     def _ensure_reasoning(self, context: Mapping[str, Any] | None) -> bool:
         if not self.enable_reasoning:
             return False
+        raw = context.get("belief_spaces") if isinstance(context, Mapping) else None
+        raw_groups: Sequence[Any] = ()
+        if isinstance(raw, Mapping):
+            groups_entry = raw.get("groups")
+            if isinstance(groups_entry, Sequence) and not isinstance(
+                groups_entry, (str, bytes)
+            ):
+                raw_groups = groups_entry
         if self.belief_tracker is not None:
+            if self.group_space_mode != "off" and raw_groups:
+                for raw_spec in raw_groups:
+                    try:
+                        spec = GroupSpaceSpec.coerce(raw_spec)
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if spec.space_id not in self.belief_tracker.group_spaces:
+                        self.belief_tracker.register_group_space(spec)
             return True
-        if not isinstance(context, Mapping):
-            return False
-        raw = context.get("belief_spaces")
         if not isinstance(raw, Mapping):
             return False
         public_space = raw.get("public", raw.get("public_space"))
         focal_space = raw.get("focal", raw.get("focal_space"))
         if public_space is None or focal_space is None:
             return False
-        return self._configure_reasoning(public_space, focal_space)
+        return self._configure_reasoning(
+            public_space, focal_space, group_spaces=raw_groups
+        )
 
-    def _apply_tracker_constraint(self, raw: Mapping[str, Any]) -> None:
+    def _apply_tracker_constraint(
+        self,
+        raw: Mapping[str, Any],
+        *,
+        scope: str = "public",
+        group_members: Sequence[str] = (),
+    ) -> None:
         tracker = self.belief_tracker
         if tracker is None:
             return
@@ -311,24 +377,20 @@ class CounterArcAgent:
             )
         except (TypeError, ValueError):
             return
-        for attribute in ("public_space", "focal_space"):
-            space = getattr(tracker, attribute)
-            if getattr(space, "conflict_detected", False):
-                continue
-            try:
-                if not space.add_constraint(constraint):
-                    continue
-                mask = np.isfinite(space.log_weights)
-                if not bool(mask.all()):
-                    try:
-                        space = space.conditioned_on_mask(mask)
-                    except ValueError:
-                        pass
-                setattr(tracker, attribute, space)
-            except (KeyError, ValueError):
-                continue
+        tracker.apply_constraint(
+            constraint,
+            scope=scope,
+            group_members=group_members,
+            prune_dead_worlds=True,
+        )
 
-    def _apply_subset_likelihood(self, raw: Mapping[str, Any]) -> None:
+    def _apply_subset_likelihood(
+        self,
+        raw: Mapping[str, Any],
+        *,
+        scope: str = "public",
+        group_members: Sequence[str] = (),
+    ) -> None:
         tracker = self.belief_tracker
         if tracker is None:
             return
@@ -341,58 +403,79 @@ class CounterArcAgent:
             rate = max(0.01, min(0.99, float(raw.get("event_rate", 0.75))))
         except (TypeError, ValueError):
             return
-        for attribute in ("public_space", "focal_space"):
-            space = getattr(tracker, attribute)
-            if getattr(space, "conflict_detected", False):
-                continue
-            known_cols = [
-                space.entities.index(entity)
-                for entity in entities
-                if entity in space.entities
-            ]
-            known_label_indices = [
-                space.labels.index(label)
-                for label in labels
-                if label in space.labels
-            ]
-            if not known_cols or not known_label_indices:
-                continue
-            counts = np.isin(
-                space.label_matrix[:, known_cols], known_label_indices
-            ).sum(axis=1)
-            likelihoods = np.asarray(
-                [
-                    0.0
-                    if int(c) < observed
-                    else (
-                        math.comb(int(c), observed)
-                        * (rate**observed)
-                        * ((1.0 - rate) ** (int(c) - observed))
-                    )
-                    for c in counts
-                ],
-                dtype=float,
+        tracker.apply_subset_likelihood(
+            entities,
+            labels,
+            observed_count=observed,
+            event_rate=rate,
+            scope=scope,
+            group_members=group_members,
+        )
+
+    def _apply_markov_transition(
+        self,
+        raw: Mapping[str, Any],
+        *,
+        scope: str = "public",
+        group_members: Sequence[str] = (),
+    ) -> None:
+        tracker = self.belief_tracker
+        if tracker is None:
+            return
+        try:
+            drift_rate = max(0.0, min(1.0, float(raw.get("drift_rate", 0.0))))
+        except (TypeError, ValueError):
+            return
+        transition_matrix = raw.get("transition_matrix")
+        entity_transitions = raw.get("entity_transitions")
+        stationary = tuple(
+            str(item) for item in (raw.get("stationary_entities") or ()) if str(item)
+        )
+        raw_focal_stationary = raw.get("focal_stationary_entities")
+        focal_stationary = (
+            None
+            if raw_focal_stationary is None
+            else tuple(str(item) for item in raw_focal_stationary if str(item))
+        )
+        preserve_eliminated = bool(raw.get("preserve_eliminated", True))
+        try:
+            tracker.apply_markov_transition(
+                transition_matrix=transition_matrix,
+                drift_rate=drift_rate,
+                entity_transitions=(
+                    entity_transitions if isinstance(entity_transitions, Mapping) else None
+                ),
+                stationary_entities=stationary,
+                focal_stationary_entities=focal_stationary,
+                scope=scope,
+                group_members=group_members,
+                preserve_eliminated=preserve_eliminated,
             )
-            if not bool(np.any(likelihoods > 0.0)):
-                continue
-            try:
-                space.apply_world_likelihoods(
-                    likelihoods, likelihood_floor=tracker.likelihood_floor
-                )
-            except (KeyError, ValueError):
-                continue
+        except (KeyError, TypeError, ValueError):
+            return
 
     def _update_reasoning_from_observation(self, event: ObservationEvent) -> None:
         tracker = self.belief_tracker
         if tracker is None:
             return
         payload = dict(event.payload or {})
+        event_scope = str(event.scope)
+        event_group = tuple(str(member) for member in event.group_members if str(member))
+        markov_transition = payload.get("markov_transition")
+        if isinstance(markov_transition, Mapping):
+            self._apply_markov_transition(
+                markov_transition, scope=event_scope, group_members=event_group
+            )
         constraint = payload.get("subset_constraint")
         if isinstance(constraint, Mapping):
-            self._apply_tracker_constraint(constraint)
+            self._apply_tracker_constraint(
+                constraint, scope=event_scope, group_members=event_group
+            )
         subset_likelihood = payload.get("subset_likelihood")
         if isinstance(subset_likelihood, Mapping):
-            self._apply_subset_likelihood(subset_likelihood)
+            self._apply_subset_likelihood(
+                subset_likelihood, scope=event_scope, group_members=event_group
+            )
         raw_observations = payload.get("action_observations")
         if isinstance(raw_observations, Mapping):
             raw_observations = [raw_observations]
@@ -400,6 +483,8 @@ class CounterArcAgent:
             raw_observations, (str, bytes)
         ):
             return
+        is_public_event = event_scope == "public"
+        obs_group = event_group if event_scope == "group" else ()
         for raw in raw_observations:
             if not isinstance(raw, Mapping):
                 continue
@@ -411,6 +496,15 @@ class CounterArcAgent:
             if isinstance(legal_actions, str):
                 legal_actions = (legal_actions,)
             approval = raw.get("approval")
+            raw_public = raw.get("public")
+            obs_public = is_public_event if raw_public is None else bool(raw_public)
+            raw_group_members = raw.get("group_members")
+            effective_group = (
+                tuple(str(item) for item in raw_group_members if str(item))
+                if isinstance(raw_group_members, Sequence)
+                and not isinstance(raw_group_members, (str, bytes))
+                else obs_group
+            )
             try:
                 observation = ActionObservation(
                     actor_id=str(actor_id),
@@ -422,9 +516,10 @@ class CounterArcAgent:
                     ),
                     approval=None if approval is None else bool(approval),
                     context=dict(raw.get("context") or {}),
-                    public=True,
+                    public=obs_public,
+                    group_members=() if obs_public else effective_group,
                 )
-                tracker.observe_public(observation)
+                tracker.observe(observation)
             except (KeyError, TypeError, ValueError):
                 continue
 
@@ -606,15 +701,26 @@ class CounterArcAgent:
             focal_entity_id=focal_entity_id or self.seat_id,
         )
 
-    def _make_runner(self, step: int, commitment_builder: Any | None = None) -> StepRunner:
+    def _make_runner(
+        self,
+        step: int,
+        commitment_builder: Any | None = None,
+        *,
+        speech_scope: str = "public",
+        group_members: Sequence[str] = (),
+    ) -> StepRunner:
         verifier = VerificationService(
             self.timeline,
             rules=list(self._verification_rules),
         )
+        predicate = "group_speech" if speech_scope == "group" else "public_speech"
         extractor = SpeechDeltaExtractor(
             focal_id=self.seat_id,
             step=step,
             commitment_builder=commitment_builder,
+            predicate=predicate,
+            scope=speech_scope,
+            group_members=group_members,
         )
         return StepRunner(
             self.timeline,
@@ -700,6 +806,8 @@ class CounterArcAgent:
         prepared: PreparedTurn,
         candidates: Sequence[str],
         query: RetrievalQuery,
+        *,
+        observer_povs: Sequence[POVSpec] | None = None,
     ) -> tuple[list[str], bool, list[VerificationScorecard]]:
         """Verifies and sanitizes candidates before any branch can commit.
 
@@ -724,6 +832,7 @@ class CounterArcAgent:
                 prepared.context,
                 text,
                 source_text=query.text if query is not None else "",
+                observer_povs=observer_povs,
             )
             if scorecard.passed:
                 accepted.append(text)
@@ -735,6 +844,7 @@ class CounterArcAgent:
                 prepared.context,
                 sanitized,
                 source_text=query.text if query is not None else "",
+                observer_povs=observer_povs,
             )
             if not scorecard.passed:
                 sanitized = _SAFE_FALLBACK_SPEECH
@@ -742,6 +852,7 @@ class CounterArcAgent:
                     prepared.context,
                     sanitized,
                     source_text=query.text if query is not None else "",
+                    observer_povs=observer_povs,
                 )
             if scorecard.passed:
                 accepted.append(sanitized)
@@ -861,12 +972,21 @@ class CounterArcAgent:
         focal_entity_id: str | None = None,
         commitment_builder: Any | None = None,
         action_candidates: Sequence[ActionCandidate] | None = None,
+        speech_scope: str = "public",
+        group_members: Sequence[str] = (),
     ) -> SpeechOutcome:
-        """Runs best-of-N verification and commits the winning public speech."""
+        """Runs best-of-N verification and commits the winning public or group speech."""
         effective_query = query or self._default_query()
+        clean_scope = "group" if str(speech_scope) == "group" and group_members else "public"
+        clean_group = tuple(str(member) for member in group_members if str(member))
         if commitment_builder is None:
             commitment_builder = self._commitment_builder(int(step))
-        runner = self._make_runner(step, commitment_builder=commitment_builder)
+        runner = self._make_runner(
+            step,
+            commitment_builder=commitment_builder,
+            speech_scope=clean_scope,
+            group_members=clean_group,
+        )
         prepared = prepared_turn or runner.prepare_turn(
             int(step),
             stimulus,
@@ -918,10 +1038,20 @@ class CounterArcAgent:
         )
         if not candidate_texts:
             candidate_texts = [_SAFE_FALLBACK_SPEECH]
+        observer_povs: Sequence[POVSpec] | None = None
+        if clean_scope == "group":
+            recipients = [
+                POVSpec.single(member)
+                for member in clean_group
+                if member != self.seat_id
+            ]
+            if recipients:
+                observer_povs = tuple(recipients)
         candidate_texts, preflight_sanitized, preflight_scorecards = self._preflight_sanitize(
             prepared,
             candidate_texts,
             effective_query,
+            observer_povs=observer_povs,
         )
         if not candidate_texts:
             return SpeechOutcome(
@@ -1393,11 +1523,21 @@ class CounterArcAgent:
                 self.sanitizer = injected_sanitizer
             self._ensure_reasoning(active_context)
             try:
+                raw_scope = str(metadata.get("speech_scope", "public"))
+                raw_group = metadata.get("group_members") or ()
+                group_members = (
+                    tuple(str(item) for item in raw_group if str(item))
+                    if isinstance(raw_group, Sequence)
+                    and not isinstance(raw_group, (str, bytes))
+                    else ()
+                )
                 outcome = self.generate_public_speech(
                     step,
                     stimulus=str(metadata.get("stimulus", stage.stage_id)),
                     candidates=candidate_texts,
                     action_candidates=legal_actions,
+                    speech_scope=raw_scope,
+                    group_members=group_members,
                 )
             finally:
                 self.sanitizer = previous_sanitizer

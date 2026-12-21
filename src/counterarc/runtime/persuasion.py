@@ -64,10 +64,16 @@ class CrediblePersuasionFramer:
         self.tracker = tracker
 
     # -- Goal selection -------------------------------------------------
-    def _resolve_plausibility(self, goal: GoalOption) -> GoalOption:
+    def _resolve_plausibility(
+        self, goal: GoalOption, *, audience_space: str = "public"
+    ) -> GoalOption:
         if not goal.evidence_entities or not goal.target_labels:
             return goal
-        marginals = self.tracker.public_space.group_marginals(goal.target_labels)
+        try:
+            target_space = self.tracker.get_space(audience_space)
+        except KeyError:
+            target_space = self.tracker.public_space
+        marginals = target_space.group_marginals(goal.target_labels)
         values = [
             float(marginals.get(entity_id, 0.0))
             for entity_id in goal.evidence_entities
@@ -213,11 +219,15 @@ class CrediblePersuasionFramer:
         history_token: str | None = None,
         commitments: Sequence[CommitmentRecord] = (),
         record_commitments: bool = False,
+        audience_space: str = "public",
     ) -> PersuasionBrief:
         """Scores actions and builds a public-evidence-first prompt fragment."""
         if options is None:
             options = self.goals_from_intent(intent)
-        resolved_options = tuple(self._resolve_plausibility(goal) for goal in options)
+        resolved_options = tuple(
+            self._resolve_plausibility(goal, audience_space=audience_space)
+            for goal in options
+        )
         focal_goal, ranked = self.select_goal(resolved_options)
         planning = self.planner.evaluate(
             candidates,
