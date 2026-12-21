@@ -6,16 +6,46 @@
 
 ## Preface
 
-Modern language-model agents struggle in strategic multi-agent environments characterized by **asymmetric, imperfect information**—settings where participants hold private secrets, communicate in natural language, form coalitions, and take sequential or simultaneous actions under uncertainty. When a standard prompt-driven model is dropped into such a setting with only a rolling transcript, it exhibits four characteristic failure modes:
+Imagine seating five frontier language models around a table to play a game of hidden loyalties, or pairing two cooperative agents against an eavesdropping adversary to transmit coded messages in plain sight. At first glance, modern language models seem tailor-made for such worlds: they read instructions fluently, argue persuasively, and reason flexibly over unstructured text. Yet the moment we move from **perfect-information** benchmarks—where every participant sees the same board—to **asymmetric, imperfect-information** environments, standard prompt-driven agents unravel in surprisingly systematic ways.
 
-1. **Epistemic leakage**: revealing private knowledge through direct statements, presuppositions, or unnatural action patterns.
-2. **Uncalibrated inference**: treating noisy, consensus-following, and strategically deceptive actions as equally informative evidence.
-3. **Coordination collapse**: symmetric allies colliding on simultaneous tasks because they lack a shared symmetry-breaking convention.
-4. **Non-stationarity and steganographic drift**: overfitting to a single opponent or inventing opaque codewords during self-play.
+When an off-the-shelf language model is dropped into a strategic multi-agent setting with nothing more than a private role prompt and a flat, rolling transcript of public messages, four characteristic failure modes emerge almost immediately:
 
-**CounterArc** addresses these failures not by hard-coding domain heuristics for a single game, nor by relying solely on raw language-model weights, but by constructing a **domain-general epistemic reasoning runtime** coupled with an **empirical game-theoretic league** and a **reflective, multi-objective harness evolution loop**. Built above the `canonarc` world-state and epistemic-timeline engine, CounterArc separates immutable safety and rules boundaries from a bounded, evolvable five-slot agent genome.
+1. **Epistemic leakage**: revealing private knowledge not only through blatant confessions, but through subtle presuppositions, loaded questions, or actions that make sense *only* to someone holding a secret.
+2. **Uncalibrated inference**: treating erratic guesses, polite consensus-following, and sharp strategic tells as equally weighty evidence—causing beliefs to whipsaw on noise or stall in confusion.
+3. **Coordination collapse**: symmetric allies colliding on simultaneous tasks (such as two undercover saboteurs both playing a sabotage card when only one was needed) because identical policies facing identical prompts cannot break symmetry without tipping off the table.
+4. **Non-stationarity and steganographic drift**: overfitting to the quirks of a single training opponent, or drifting during self-play into unnatural codeword shorthand that defeats the spirit of natural-language interaction.
 
-This textbook explains the theoretical foundations, mathematical models, game-theoretic formulations, and architectural principles underlying CounterArc. Its emphasis is conceptual: each chapter introduces the formal problem, derives the governing equations or invariants, illustrates the mechanics through worked examples, and concludes with study questions and pointers to the corresponding source modules for readers who wish to inspect the implementation.
+Why do these four failures co-occur so reliably? Because a flat transcript collapses three fundamentally different things—*what is privately true*, *what is publicly defensible to a skeptical observer*, and *how strategic agents adapt over time*—into a single undifferentiated stream of tokens. Asking one autoregressive forward pass to untangle all three at once is asking the model to do combinatorial bookkeeping, game-theoretic lookahead, and zero-leak censorship implicitly inside its attention heads.
+
+**CounterArc** takes a different path. Rather than hard-coding brittle heuristics for a single game, or hoping raw model weights will implicitly simulate Bayesian game theory, CounterArc constructs a **domain-general epistemic reasoning runtime** coupled with an **empirical game-theoretic league** and a **reflective, multi-objective harness evolution loop**. Built above the `canonarc` world-state and epistemic-timeline engine, CounterArc draws a crisp boundary between **immutable safety and rules invariants** (which never change) and a **bounded, five-slot evolvable cognitive genome** (which improves over generations from structured epistemic post-mortems).
+
+---
+
+## How This Book Is Organized: The Three-Part Arc
+
+Although each chapter can be consulted independently, the textbook is designed to be read as a continuous narrative divided into **three progressive movements**:
+
+1. **Part I — Inside One Agent's Mind on One Turn (Chapters 1–4)**: We begin by isolating each participant inside its own physical epistemic timeline (Chapter 1), equip that participant with *two* parallel Bayesian belief distributions to separate private truth from public plausibility (Chapter 2), show how those beliefs drive silent coalition coordination and two-step signaling lookahead (Chapter 3), and conclude the single-turn loop by ensuring every public word is persuasively framed and deterministically verified against leaks (Chapter 4).
+2. **Part II — From Single Turns to Evolvable Populations (Chapters 5–7)**: Once a single agent can reason and speak safely, we ask how it can *improve* without reward hacking or strategic collapse. We package the runtime's tunable cognition into a sandboxed five-slot genome (Chapter 5), evaluate candidates fairly inside paired duplicate leagues governed by Policy-Space Response Oracles (PSRO) and anti-steganography gates (Chapter 6), and close the learning loop with an epistemic critic that replays private timelines to propose targeted, archive-grounded mutations (Chapter 7).
+3. **Part III — Domain-Generality and Empirical Forensics in Action (Chapters 8–10)**: Finally, we watch the exact same unmodified core run two structurally different multi-agent benchmarks—5-to-7-player social deduction in **Avalon** (Chapter 8) and 3-player cooperative semantic encryption and adversarial codebreaking in **Decrypto** (Chapter 9)—before opening archived `runs/` campaigns in **Chapter 10** to inspect zero-shot scaling curves, multi-generation GEPA learning trajectories, real evolved Python/Markdown genome diffs, and cross-model transfer diagnostics.
+
+### Suggested Reading Tracks
+
+- **First-Time Conceptual Read**: Follow Chapters 1 $\to$ 4 in order, paying special attention to the *Worked Walkthroughs*, *Figures*, and *Intuition* paragraphs before dwelling on edge-case formulas; then read Chapters 6, 7, and 10 to see how evaluation and evolution close the empirical loop.
+- **Game Theory & Empirical Evaluation Focus**: Skim Section 1.4, read Chapters 2, 3, and 6 in depth, and study the empirical scaling, PSRO, GEPA, and `ApproxNashConv` analyses in Sections 8.4, 9.4, and Chapter 10.
+- **Environment Plugin Author's Track**: Read Chapter 1 (protocols and visibility scopes), Section 4.4 (deterministic sanitizers), and Chapters 8–9 side by side as concrete adapter blueprints.
+
+---
+
+## Narrative Thread: One Turn and One Generation at a Glance
+
+Before examining each subsystem under a microscope, it helps to hold the life cycle of **one decision turn** and **one evolutionary generation** in mind:
+
+1. **Perceive (`observe`)**: An environment plugin emits rules events tagged as `public`, `group`, or `chain`. The match driver filters those events so Seat $i$'s private `canonarc.World` receives *only* what Seat $i$ is entitled to perceive (Chapter 1).
+2. **Update Beliefs (`HeterogeneousBeliefTracker`)**: Hard logical constraints prune impossible worlds; soft observations update both *what the public table should believe* ($P_{\text{pub}}$) and *what Seat $i$ privately believes* ($P_{\text{foc}}^{(i)}$), while adapting online to whether each opponent is noisy, imitative, or strategic (Chapter 2).
+3. **Coordinate & Look Ahead (`CommonKnowledgeCoordinator` + `SpeculativeSignalingPlanner`)**: If Seat $i$ belongs to an informed group facing a simultaneous task, a hash of public history assigns collision-free roles silently. Across legal moves, the planner weighs immediate public exposure against approval-weighted future value, pruning only strictly dominated or catastrophic blunders (Chapter 3).
+4. **Frame, Verify & Speak (`CrediblePersuasionFramer` + `VerificationService`)**: When speaking publicly, Seat $i$ argues for the most publicly plausible undominated goal using exclusively public facts. Four hard verification rules and a deterministic sanitizer guarantee zero secret leakage at the broadcast boundary (Chapter 4).
+5. **Compete & Audit (`DuplicateMatchRunner` + `PSROLeague` + `EpistemicCritic`)**: Across paired duplicate deals against an equilibrium mixture of opponents, seat-scoped metrics and public intelligibility are scored (Chapter 6). Afterward, the critic replays Seat $i$'s private world to pinpoint *where* epistemic gaps opened or closed, routing surgical fixes to the responsible slot of the five-slot genome (Chapters 5 & 7).
 
 ---
 
@@ -92,23 +122,29 @@ flowchart TB
 | **[Chapter 7](ch07_epistemic_critics_and_harness_evolution.md)** | **Epistemic Post-Mortems, Meta-Harness Archives, and Reflective Evolution** | Dual gap-trajectory replay, turning-point taxonomy, deterministic slot credit assignment, immutable filesystem archive, Pareto-elite retrieval, rejected-diff memory, Local Pareto vs. isolated GEPA backends, dense RLVR reward export. |
 | **[Chapter 8](ch08_case_study_avalon_plugin.md)** | **Case Study: The Avalon Imperfect-Information Benchmark** | Translating social-deduction rules to universal stages, night-phase visibility and role pinning, quest cardinality constraints, disjoint `train`/`val`/`holdout` splits, baseline anchors (`Naive` and `A0`), five-objective evaluation. |
 | **[Chapter 9](ch09_case_study_decrypto_plugin.md)** | **Case Study: The Decrypto Theory-of-Mind & Codebreaking Benchmark** | Validating domain-generality across a second game family, 3-player cooperative-encryption vs. interception mechanics, POV-strict Interceptor invariance, lexical/embedding clue modeling, zero-leak keyword/code sanitization, Hungarian-assignment (`Naive`) and `A0` anchors, five-objective evaluation. |
+| **[Chapter 10](ch10_empirical_findings_and_genome_forensics.md)** | **Empirical Findings, Evolved Genome Forensics, and Diagnostic Lessons** | Zero-shot 7-player *Avalon* variant scaling & tactical hygiene vs. `A0`, multi-generation *Decrypto* GEPA trajectories, `ApproxNashConv = 0.00` exploitability audits, real evolved Python/Markdown diffs (`belief_features.py`, `rollout_scorer.py`, Two-Gate `strategic_playbook.md`), Base-Model Capacity Co-Adaptation (`DeepSeek-Flash` vs. `Gemma-4-12B`), `FrozenListenerGate` templating diagnostics. |
 
 ---
 
 ## Notation Conventions
 
-Throughout this textbook, we adopt the following standard notation:
+Throughout this textbook, every formal equation is accompanied by a plain-language interpretation. When reading derivations across chapters, the following unified notation applies:
 
-| Symbol | Meaning |
-| :--- | :--- |
-| $\mathcal{N} = \{1, \dots, n\}$ | Finite set of participants (seats) in a match. |
-| $\mathcal{L}$ | Finite set of hidden role/type labels assignable to seats. |
-| $\Omega \subseteq \mathcal{L}^{\mathcal{N}}$ | Finite set of joint hidden-state assignments (worlds) tracked by a `ConstraintSpace`. |
-| $P_{\text{pub}}(\omega), \; P_{\text{foc}}^{(i)}(\omega)$ | Exact probability distributions over $\Omega$ in the public space and seat $i$'s private focal space. |
-| $w_j = (w_{j,0}, w_{j,1}, w_{j,2}) \in \Delta^2$ | Per-actor behavioral mixture weights over $L_0$ (uniform), $L_1$ (public-consensus), and $L_2$ (strategic) components. |
-| $\alpha_j \in (0, 1)$ | Online Beta-Bernoulli approval propensity estimate for actor $j$. |
-| $\text{TV}(P, Q)$ | Average per-entity total-variation distance between two marginal belief tables. |
-| $H_{\text{norm}}(P) \in [0, 1]$ | Normalized Shannon entropy of a `ConstraintSpace` distribution. |
-| $G, E \in [0, 1]^{K \times K}$ | Empirical Good-side and Evil-side win-rate matrices over a PSRO policy pool of size $K$. |
-| $\sigma_r, \sigma_c \in \Delta^{K-1}$ | Row and column Meta-Nash equilibrium mixtures of the combined empirical meta-game. |
-| $\mathcal{G} = (s_1, \dots, s_5)$ | A five-slot immutable `HarnessGenome`. |
+| Symbol | Meaning | Intuitive Role |
+| :--- | :--- | :--- |
+| $\mathcal{N} = \{1, \dots, n\}$ | Finite set of participants (seats) in a match. | Who is sitting around the table. |
+| $\mathcal{L}$ | Finite set of hidden role or behavioral-style labels. | The hidden types an agent might hold. |
+| $\Omega \subseteq \mathcal{L}^{\mathcal{N}}$ | Finite set of valid joint hidden-state assignments (worlds). | Every complete "who-is-what" configuration consistent with the rules. |
+| $P_{\text{pub}}(\omega), \; P_{\text{foc}}^{(i)}(\omega)$ | Probability distributions over $\Omega$ in the public space and seat $i$'s private focal space. | *What a neutral spectator should believe* vs. *what seat $i$ privately knows*. |
+| $\Delta^{k}$ | The $k$-dimensional probability simplex $\{x \in \mathbb{R}_{\ge 0}^{k+1} : \sum_m x_m = 1\}$. | A valid probability distribution over $k+1$ discrete choices. |
+| $w_j = (w_{j,0}, w_{j,1}, w_{j,2}) \in \Delta^2$ | Per-actor mixture weights over $L_0$ (uniform), $L_1$ (public-consensus), and $L_2$ (strategic). | Online profile of *how* actor $j$ behaves (erratic, imitative, or informed). |
+| $\alpha_j \in (0, 1)$ | Online Beta-Bernoulli approval propensity estimate for actor $j$. | How cooperative or agreeable actor $j$ has been on votes so far. |
+| $\text{TV}(P, Q) \in [0, 1]$ | Average per-entity total-variation distance between two marginal belief tables. | How sharply an action "surprises" or shifts an observer's beliefs. |
+| $H_{\text{norm}}(P) \in [0, 1]$ | Normalized Shannon entropy of a `ConstraintSpace` distribution. | Overall uncertainty ($0 =$ certainty, $1 =$ maximum ambiguity). |
+| $G, E \in [0, 1]^{K \times K}$ | Empirical Good-side and Evil-side win-rate matrices over a PSRO pool of size $K$. | Faction-specific head-to-head empirical performance tables. |
+| $\sigma_r, \sigma_c \in \Delta^{K-1}$ | Row and column Meta-Nash equilibrium mixtures of the combined meta-game. | Game-theoretically balanced opponent sampling weights. |
+| $\mathcal{G} = (s_1, \dots, s_5)$ | A five-slot immutable `HarnessGenome`. | The bounded "DNA" of an agent (three Python functions + two Markdown guides). |
+
+---
+
+**Next**: [Chapter 1 — Foundations of Epistemic Multi-Agent Systems and Hexagonal Isolation](ch01_foundations_and_architecture.md)
