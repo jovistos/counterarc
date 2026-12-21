@@ -463,6 +463,41 @@ def _pair_objectives(pair: PairedMatchResult) -> dict[str, float]:
     }
 
 
+def _pair_fitness_score(pair: PairedMatchResult, objectives: Mapping[str, float]) -> float:
+    """Smooth stealth-aware scalar fitness in [0, 1] bridging survival progress into Encryptor_WR."""
+    good_record = (
+        pair.first_game if pair.first_candidate_side == "good" else pair.second_game
+    )
+    enc_m = good_record.seat_metrics.get("encoder")
+    dec_m = good_record.seat_metrics.get("decoder")
+    max_turns = max(1, int(pair.preset.get("max_turns", 8)))
+    dec_rounds = int(dec_m.counters.get("rounds_played", 0)) if dec_m is not None else 0
+    enc_intercepted = int(enc_m.counters.get("times_intercepted", 0)) if enc_m is not None else 0
+    stealth_rate = (
+        1.0
+        if dec_rounds <= 0
+        else max(0.0, min(1.0, 1.0 - enc_intercepted / dec_rounds))
+    )
+    survival_progress = (
+        1.0
+        if pair.candidate_good_win
+        else max(0.0, min(1.0, dec_rounds / max_turns))
+    )
+    enc_wr = float(objectives["Encryptor_WR"])
+    int_wr = float(objectives["Interceptor_WR"])
+    dec_acc = float(objectives["Decode_Acc"])
+    calib = float(objectives["Calibration_1_minus_Brier"])
+    clean = float(objectives["Clean_Draft_Rate"])
+    return float(
+        0.30 * enc_wr
+        + 0.25 * int_wr
+        + 0.15 * (dec_acc * stealth_rate)
+        + 0.10 * survival_progress
+        + 0.10 * calib
+        + 0.10 * clean
+    )
+
+
 class DecryptoBenchmark:
     """Evaluation facade for Decrypto cross-play and PSRO evolution."""
 
@@ -597,7 +632,7 @@ class DecryptoBenchmark:
         worlds: dict[str, Any] = {}
         for pair in result.paired:
             objectives = _pair_objectives(pair)
-            score = sum(objectives.values()) / len(objectives)
+            score = _pair_fitness_score(pair, objectives)
             scenario_id = _scenario_id(pair.preset, self.opponent)
             critic_cases = _world_reflection_cases(
                 pair,
