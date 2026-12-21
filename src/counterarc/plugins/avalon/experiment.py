@@ -34,6 +34,7 @@ from counterarc.optimizers.protocol import (
     ScenarioResult,
 )
 from counterarc.runtime.agent import CounterArcAgent
+from counterarc.runtime.belief_tracker import GroupSpaceMode, normalize_group_space_mode
 from counterarc.runtime.genome import GEN0_GENOME, HarnessGenome
 
 from .opponents import FlatTranscriptAgentParticipant, NaiveAgentParticipant
@@ -103,6 +104,7 @@ class AvalonSeatFactory:
     seed: int = 0
     best_of_n: int = 1
     enable_probe: bool = False
+    group_space_mode: GroupSpaceMode = "off"
 
     def __call__(
         self,
@@ -128,6 +130,13 @@ class AvalonSeatFactory:
                 focal_space = focal_getter(str(seat))
             except (KeyError, ValueError):
                 focal_space = None
+        group_specs: Sequence[Any] = ()
+        group_getter = getattr(plugin, "group_space_specs", None)
+        if callable(group_getter):
+            try:
+                group_specs = group_getter(str(seat))
+            except (KeyError, ValueError):
+                group_specs = ()
         if role == "candidate":
             return CounterArcAgent(
                 str(seat),
@@ -141,6 +150,8 @@ class AvalonSeatFactory:
                 best_of_n=self.best_of_n,
                 public_space=public_space,
                 focal_space=focal_space,
+                group_spaces=group_specs,
+                group_space_mode=self.group_space_mode,
             )
         if self.opponent_genome is not None:
             return CounterArcAgent(
@@ -553,6 +564,7 @@ class AvalonBenchmark:
         embedder: Any | None = None,
         seed: int = 0,
         best_of_n: int = 1,
+        group_space_mode: GroupSpaceMode | str = "off",
         league: PSROLeague | None = None,
         anti_cipher_gate: FrozenListenerGate | None = None,
         archive: TraceArchive | None = None,
@@ -564,6 +576,9 @@ class AvalonBenchmark:
         self.embedder = embedder
         self.seed = int(seed)
         self.best_of_n = int(best_of_n)
+        self.group_space_mode: GroupSpaceMode = normalize_group_space_mode(
+            group_space_mode
+        )
         self.league = league
         self.anti_cipher_gate = anti_cipher_gate or FrozenListenerGate()
         self.archive = archive
@@ -592,6 +607,7 @@ class AvalonBenchmark:
                 embedder=self.embedder,
                 seed=self.seed,
                 best_of_n=self.best_of_n,
+                group_space_mode=self.group_space_mode,
             )
             return factory(plugin, seat, role, side)
 

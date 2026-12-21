@@ -39,6 +39,7 @@ from counterarc.optimizers.protocol import (
     ScenarioResult,
 )
 from counterarc.runtime.agent import CounterArcAgent
+from counterarc.runtime.belief_tracker import GroupSpaceMode, normalize_group_space_mode
 from counterarc.runtime.genome import GEN0_GENOME, HarnessGenome
 
 from .opponents import (
@@ -126,6 +127,7 @@ class LeducSeatFactory:
     seed: int = 0
     best_of_n: int = 1
     enable_probe: bool = False
+    group_space_mode: GroupSpaceMode = "off"
 
     def __call__(
         self,
@@ -160,6 +162,7 @@ class LeducSeatFactory:
                 best_of_n=self.best_of_n,
                 public_space=public_space,
                 focal_space=focal_space,
+                group_space_mode=self.group_space_mode,
             )
         if self.opponent_genome is not None:
             return CounterArcAgent(
@@ -466,6 +469,7 @@ class LeducBenchmark:
         embedder: Any | None = None,
         seed: int = 0,
         best_of_n: int = 1,
+        group_space_mode: GroupSpaceMode | str = "off",
         league: PSROLeague | None = None,
         anti_cipher_gate: FrozenListenerGate | None = None,
         archive: TraceArchive | None = None,
@@ -477,6 +481,9 @@ class LeducBenchmark:
         self.embedder = embedder
         self.seed = int(seed)
         self.best_of_n = int(best_of_n)
+        self.group_space_mode: GroupSpaceMode = normalize_group_space_mode(
+            group_space_mode
+        )
         self.league = league
         self.anti_cipher_gate = anti_cipher_gate or _LeducAntiCipherGate()
         self.archive = archive
@@ -505,6 +512,7 @@ class LeducBenchmark:
                 embedder=self.embedder,
                 seed=self.seed,
                 best_of_n=self.best_of_n,
+                group_space_mode=self.group_space_mode,
             )
             return factory(plugin, seat, role, side)
 

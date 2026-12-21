@@ -256,6 +256,7 @@ class DecryptoEnvPlugin:
         max_turns: int | None = None,
         keywords: Sequence[str] | None = None,
         embedder: Any | None = None,
+        group_space_mode: str = "off",
     ) -> None:
         if preset is not None:
             self._preset: dict[str, Any] = {
@@ -280,6 +281,7 @@ class DecryptoEnvPlugin:
 
         self.seed = int(self._preset["seed"])
         self.embedder = embedder
+        self.group_space_mode = str(group_space_mode or "off").strip().lower() or "off"
         self.seat_ids: tuple[str, ...] = SEAT_IDS
         self.env: Decrypto = Decrypto.from_presets(self._preset, seed=self.seed)
         self._stage: StageSpec | None = None
@@ -471,15 +473,37 @@ class DecryptoEnvPlugin:
         self._focal_spaces: dict[str, ConstraintSpace] = {
             seat: self.public_space.copy() for seat in self.seat_ids
         }
+        self._encryptor_group_space: ConstraintSpace = self.public_space.copy()
 
     def focal_space(self, seat_id: str) -> ConstraintSpace:
         return self._focal_spaces[str(seat_id)]
+
+    def group_space_specs(self, seat_id: str) -> tuple[dict[str, Any], ...]:
+        seat = str(seat_id)
+        if seat not in self._focal_spaces:
+            raise KeyError(f"unknown seat {seat!r}")
+        if seat in {"encoder", "decoder"}:
+            return (
+                {
+                    "space_id": "group:encoder|decoder",
+                    "space": self._encryptor_group_space,
+                    "members": ("encoder", "decoder"),
+                    "kind": "own",
+                    "role": "ally_audience",
+                    "keep_when_equal": True,
+                },
+            )
+        return ()
 
     def belief_spaces(self, seat_id: str) -> dict[str, Any]:
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
-        return {"public": self.public_space, "focal": self._focal_spaces[seat]}
+        return {
+            "public": self.public_space,
+            "focal": self._focal_spaces[seat],
+            "groups": self.group_space_specs(seat),
+        }
 
     # -- Stage construction --------------------------------------------
     def _next_stage_step(self) -> int:
@@ -823,7 +847,7 @@ class DecryptoEnvPlugin:
         }
         digest = hashlib.sha1(f"{step}:{actor}:{broadcast_text}".encode()).hexdigest()[:12]
         self._phase = _PHASE_GUESS
-        return [
+        events = [
             ObservationEvent(
                 event_id=f"hints_t{turn}_s{step}_{digest}",
                 step=step,
@@ -853,6 +877,65 @@ class DecryptoEnvPlugin:
                 },
             )
         ]
+        if self.group_space_mode in {"own", "all"}:
+            team_refs = [
+                [self.env.keywords[idx], *self.env.hint_history[idx]]
+                for idx in range(4)
+            ]
+            team_dist = score_code_distribution(
+                self._current_hints,
+                team_refs,
+                self.env.remaining_codes(),
+                embedder=self.embedder,
+                temperature=0.22,
+            )
+            max_team_prob = max(team_dist.values()) if team_dist else 0.05
+            team_likelihoods = {
+                "encoder_direct": max(0.05, min(0.95, 0.20 + 0.75 * max_team_prob)),
+                "encoder_balanced": max(
+                    0.05,
+                    min(0.95, 0.45 + 0.40 * max(0.0, max_team_prob - max_public_prob)),
+                ),
+                "encoder_cryptic": max(0.05, min(0.95, 0.80 - 0.55 * max_team_prob)),
+            }
+            self._encryptor_group_space.apply_entity_likelihoods(
+                "encoder", team_likelihoods
+            )
+            events.append(
+                ObservationEvent(
+                    event_id=f"team_hint_eval_t{turn}_s{step}_{digest}",
+                    step=step,
+                    kind="team_clue_appraisal",
+                    actor_id=actor,
+                    summary=(
+                        f"Encryptor team clue clarity margin on shared keywords: "
+                        f"team_top={max_team_prob:.2f}, public_top={max_public_prob:.2f}."
+                    ),
+                    scope="group",
+                    group_members=("encoder", "decoder"),
+                    payload={
+                        "turn": turn,
+                        "team_top_probability": float(max_team_prob),
+                        "public_top_probability": float(max_public_prob),
+                        "action_observations": [
+                            {
+                                "actor_id": actor,
+                                "action": "speak",
+                                "legal_actions": ["speak"],
+                                "public_label_likelihoods": team_likelihoods,
+                                "public": False,
+                                "group_members": ["encoder", "decoder"],
+                                "context": {
+                                    "turn": turn,
+                                    "hints": list(self._current_hints),
+                                    "scope": "group",
+                                },
+                            }
+                        ],
+                    },
+                )
+            )
+        return events
 
     def _parse_guess_decision(
         self, decision: TurnDecision, legal_codes: Sequence[str]
@@ -920,7 +1003,11 @@ class DecryptoEnvPlugin:
             "interceptor_history": 0.78 if interceptor_correct else 0.38,
             "interceptor_global": 0.68 if interceptor_correct else 0.45,
         }
-        for space in (self.public_space, *self._focal_spaces.values()):
+        for space in (
+            self.public_space,
+            self._encryptor_group_space,
+            *self._focal_spaces.values(),
+        ):
             space.apply_entity_likelihoods("decoder", bob_likelihoods)
             space.apply_entity_likelihoods("interceptor", eve_likelihoods)
 
