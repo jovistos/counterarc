@@ -231,27 +231,73 @@ def _game_digest_evidence(
 def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
     cases: list[ReflectiveCase] = []
     variant = str(pair.preset.get("variant", "decrypto"))
+    kw_list = list(pair.preset.get("keywords") or ())
     games = (
         ("first", pair.first_candidate_side, pair.candidate_first_win, pair.first_game, pair.candidate_seats_first),
         ("second", pair.second_candidate_side, pair.candidate_second_win, pair.second_game, pair.candidate_seats_second),
     )
     for label, side, won, record, cand_seats in games:
-        evidence = _game_digest_evidence(record, cand_seats, candidate_side=side)
+        evidence = (
+            *(f"keywords(postmortem)={kw_list}",),
+            *_game_digest_evidence(record, cand_seats, candidate_side=side),
+        )
         if not won and side == "good":
+            enc_m = record.seat_metrics.get("encoder")
+            dec_m = record.seat_metrics.get("decoder")
+            enc_int = int(enc_m.counters.get("times_intercepted", 0)) if enc_m is not None else 0
+            dec_hits = int(dec_m.counters.get("decoder_hits", 0)) if dec_m is not None else 0
+            dec_rds = int(dec_m.counters.get("rounds_played", 0)) if dec_m is not None else 0
+            dec_miss = max(0, dec_rds - dec_hits)
+            if enc_int >= 2 and dec_miss < 2:
+                cause_playbook = (
+                    f"Candidate Encryptors lost on {variant} by 2 INTERCEPTIONS in {dec_rds} rounds "
+                    f"(Decoder hit {dec_hits}/{dec_rds}, misses={dec_miss}, intercepted={enc_int}): "
+                    "clues were TOO LITERAL / SYNONYM-BASED in word-embedding space! Replace 1-hop "
+                    "synonyms and repeated semantic categories with oblique cultural, idiomatic, "
+                    "functional, or situational clues that uniquely pick out the target keyword "
+                    "among the 4 secret keywords while having LOW standalone word-embedding cosine "
+                    "similarity to the keyword and to prior clues for that same digit."
+                )
+                cause_framer = (
+                    f"Encoder clues on {variant} suffered {enc_int} interceptions in {dec_rds} rounds "
+                    f"despite {dec_hits}/{dec_rds} Decoder hits: forbid direct synonyms, hypernyms, "
+                    "and same-domain repeats across rounds; pivot to lateral/idiomatic associations."
+                )
+            elif dec_miss >= 2 and enc_int < 2:
+                cause_playbook = (
+                    f"Candidate Encryptors lost on {variant} by 2 MISCOMMUNICATIONS in {dec_rds} rounds "
+                    f"(Decoder hit {dec_hits}/{dec_rds}, misses={dec_miss}, intercepted={enc_int}): "
+                    "clues were TOO OBSCURE or overlapped multiple secret keywords! Ensure every clue "
+                    "cleanly eliminates the other 3 secret keywords for the Decoder before adding indirection."
+                )
+                cause_framer = (
+                    f"Encoder clues on {variant} caused {dec_miss} Decoder miscommunications in {dec_rds} rounds: "
+                    "tighten contrast against the other 3 secret keywords so 3-of-4 assignment is unambiguous."
+                )
+            else:
+                cause_playbook = (
+                    f"Candidate Encryptors lost on {variant} in {dec_rds} rounds "
+                    f"(Decoder hit {dec_hits}/{dec_rds}, misses={dec_miss}, intercepted={enc_int}): "
+                    "sharpen 1-of-4 contrast for Decoder while rotating clue domains across rounds to block interception."
+                )
+                cause_framer = (
+                    f"Candidate Encoder clues on {variant} suffered misses={dec_miss}, interceptions={enc_int}: "
+                    "use lateral associations that separate the 4 keywords without repeating semantic clusters."
+                )
             cases.append(
                 ReflectiveCase(
                     case_id=f"{variant}_{label}_encryptor_loss_playbook",
                     target_slot="strategic_playbook.md",
                     category="encryptor_match_loss",
-                    summary=(
-                        f"Candidate Encryptors (Encoder+Decoder) lost on {variant}: "
-                        "balance clue clarity for Decoder against semantic obfuscation "
-                        "to prevent both miscommunications and interceptions."
-                    ),
+                    summary=cause_playbook,
                     step=int(getattr(record, "steps_completed", 0)),
-                    severity=0.86,
+                    severity=0.90,
                     evidence=evidence,
-                    metrics={"Encryptor_WR": 0.0},
+                    metrics={
+                        "Encryptor_WR": 0.0,
+                        "times_intercepted": float(enc_int),
+                        "decoder_misses": float(dec_miss),
+                    },
                 )
             )
             cases.append(
@@ -259,14 +305,15 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
                     case_id=f"{variant}_{label}_encryptor_loss_persuasion",
                     target_slot="persuasion_framer.md",
                     category="clue_framing_loss",
-                    summary=(
-                        f"Candidate Encoder clues on {variant} either misled the Decoder "
-                        "or exposed reusable semantic clusters to the Interceptor."
-                    ),
+                    summary=cause_framer,
                     step=int(getattr(record, "steps_completed", 0)),
-                    severity=0.78,
+                    severity=0.84,
                     evidence=evidence,
-                    metrics={"Encryptor_WR": 0.0},
+                    metrics={
+                        "Encryptor_WR": 0.0,
+                        "times_intercepted": float(enc_int),
+                        "decoder_misses": float(dec_miss),
+                    },
                 )
             )
         elif not won and side == "evil":
@@ -311,6 +358,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
             ("keyword_leaks_prevented", "persuasion_framer.md", "keyword_leak"),
             ("invalid_hint_fallbacks", "persuasion_framer.md", "malformed_hint_format"),
             ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
+            ("times_intercepted", "persuasion_framer.md", "encoder_intercepted"),
             ("miscommunications", "strategic_playbook.md", "decoder_miscommunication"),
         )
     ):
