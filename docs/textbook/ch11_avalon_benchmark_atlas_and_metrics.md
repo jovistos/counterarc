@@ -236,4 +236,4 @@ Reading an imperfect-information benchmark properly requires looking past raw wi
 
 ---
 
-**Previous**: [Chapter 10 — Empirical Findings, Evolved Genome Forensics, and Diagnostic Lessons](ch10_empirical_findings_and_genome_forensics.md) | **Back to Start**: [Preface & Overview](README.md)
+**Previous**: [Chapter 10 — Empirical Findings, Evolved Genome Forensics, and Diagnostic Lessons](ch10_empirical_findings_and_genome_forensics.md) | **Next**: [Chapter 12 — Understanding the Decrypto Benchmark: An Intuitive Guide to Metrics and Final Results](ch12_decrypto_benchmark_atlas_and_metrics.md)
