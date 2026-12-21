@@ -162,6 +162,11 @@ class PairedMatchResult:
     anti_cipher_score: float = 1.0
     anti_cipher_violations: tuple[str, ...] = ()
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    side_order: tuple[str, ...] = ()
+    games: tuple[MatchRecord, ...] = ()
+    candidate_seats_by_side: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    candidate_wins_by_side: Mapping[str, bool] = field(default_factory=dict)
+    candidate_by_side: Mapping[str, SeatAggregate] = field(default_factory=dict)
 
     @property
     def candidate_good_win(self) -> bool:
@@ -174,6 +179,16 @@ class PairedMatchResult:
     def candidate_world_entries(self) -> tuple[tuple[str, str, Any], ...]:
         """Returns ``(label, focal_id, world)`` for every candidate seat world."""
         entries: list[tuple[str, str, Any]] = []
+        if len(self.games) > 2 and len(self.games) == len(self.side_order):
+            for idx, (side, record) in enumerate(
+                zip(self.side_order, self.games, strict=True)
+            ):
+                seats = self.candidate_seats_by_side.get(side, ())
+                for seat in seats:
+                    world = record.worlds.get(str(seat))
+                    if world is not None:
+                        entries.append((f"rot{idx}_{seat}", str(seat), world))
+            return tuple(entries)
         for label, record, seats in (
             ("first", self.first_game, self.candidate_seats_first),
             ("second", self.second_game, self.candidate_seats_second),
@@ -185,7 +200,7 @@ class PairedMatchResult:
         return tuple(entries)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "preset": dict(self.preset),
             "first_candidate_side": self.first_candidate_side,
             "second_candidate_side": self.second_candidate_side,
@@ -199,6 +214,13 @@ class PairedMatchResult:
             "anti_cipher_score": self.anti_cipher_score,
             "anti_cipher_violations": list(self.anti_cipher_violations),
         }
+        if len(self.side_order) > 2:
+            payload["side_order"] = list(self.side_order)
+            payload["candidate_wins_by_side"] = dict(self.candidate_wins_by_side)
+            payload["candidate_by_side"] = {
+                side: agg.as_dict() for side, agg in self.candidate_by_side.items()
+            }
+        return payload
 
 
 @dataclass(frozen=True)
@@ -212,6 +234,7 @@ class DuplicateRunResult:
     anti_cipher_passed: bool
     anti_cipher_score: float
     anti_cipher_violations: tuple[str, ...] = ()
+    candidate_by_side: Mapping[str, SeatAggregate] = field(default_factory=dict)
 
     @property
     def candidate_wins(self) -> int:
@@ -229,8 +252,11 @@ class DuplicateRunResult:
         return self.candidate.win_rate
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "games": len(self.paired) * 2,
+        total_games = sum(
+            len(pair.games) if pair.games else 2 for pair in self.paired
+        )
+        payload: dict[str, Any] = {
+            "games": total_games,
             "candidate": self.candidate.as_dict(),
             "opponent": self.opponent.as_dict(),
             "candidate_good": self.candidate_good.as_dict(),
@@ -240,6 +266,11 @@ class DuplicateRunResult:
             "anti_cipher_score": self.anti_cipher_score,
             "pairs": [pair.as_dict() for pair in self.paired],
         }
+        if self.candidate_by_side:
+            payload["candidate_by_side"] = {
+                side: agg.as_dict() for side, agg in self.candidate_by_side.items()
+            }
+        return payload
 
 
 def _factory_arity(factory: Callable[..., Any]) -> int:
@@ -362,6 +393,25 @@ class DuplicateMatchRunner:
             )
         return {str(seat): str(side) for seat, side in raw.items()}
 
+    def _all_sides_order(
+        self,
+        plugin: MultiAgentEnvPlugin,
+        factions: Mapping[str, str],
+    ) -> tuple[str, ...]:
+        seen: list[str] = []
+        for seat in plugin.participants():
+            side = str(factions[seat])
+            if side not in seen:
+                seen.append(side)
+        if len(seen) < 2:
+            unique = sorted({str(side) for side in factions.values()})
+            if len(unique) < 2:
+                raise ValueError("duplicate deals require at least two seat factions")
+            seen = unique
+        if len(seen) == 2 and {"good", "evil"} == set(seen):
+            return ("good", "evil")
+        return tuple(seen)
+
     def _side_order(self, factions: Mapping[str, str]) -> tuple[str, str]:
         unique = sorted({str(side) for side in factions.values()})
         if len(unique) < 2:
@@ -425,6 +475,92 @@ class DuplicateMatchRunner:
         return wins > losses
 
     # -- Public execution ----------------------------------------------
+    def _run_multiparty_rotation(
+        self,
+        preset: Mapping[str, Any],
+        sides: tuple[str, ...],
+    ) -> PairedMatchResult:
+        """Runs 1-vs-(N-1) focal-seat duplicate rotation across all ``N`` sides."""
+        records: list[MatchRecord] = []
+        seats_by_side: dict[str, tuple[str, ...]] = {}
+        wins_by_side: dict[str, bool] = {}
+        cand_by_side: dict[str, SeatAggregate] = {}
+        candidate_aggregate = SeatAggregate()
+        opponent_aggregate = SeatAggregate()
+        candidate_utterances: list[str] = []
+
+        for side in sides:
+            record, cand_seats, _opp_seats, cand_win, _ = self._play_one(
+                preset, candidate_side=side
+            )
+            records.append(record)
+            seats_by_side[side] = cand_seats
+            wins_by_side[side] = cand_win
+            cand_metrics = [
+                record.seat_metrics[seat]
+                for seat in cand_seats
+                if seat in record.seat_metrics
+            ]
+            draw = (
+                not cand_win
+                and record.winner_side is None
+                and bool(cand_metrics)
+                and sum(m.wins for m in cand_metrics) == 0
+                and sum(m.losses for m in cand_metrics) == 0
+                and sum(m.draws for m in cand_metrics) > 0
+            )
+            side_agg = _aggregate_metrics(
+                cand_metrics,
+                matches=1,
+                wins=1 if cand_win else 0,
+                losses=0 if (cand_win or draw) else 1,
+                draws=1 if draw else 0,
+            )
+            cand_by_side[side] = side_agg
+            candidate_aggregate = candidate_aggregate + side_agg
+            opp_agg = _aggregate_metrics(
+                [
+                    metric
+                    for seat, metric in record.seat_metrics.items()
+                    if seat not in set(cand_seats)
+                ],
+                matches=1,
+                wins=0 if (cand_win or draw) else 1,
+                losses=1 if cand_win else 0,
+                draws=1 if draw else 0,
+            )
+            opponent_aggregate = opponent_aggregate + opp_agg
+            if record.speech_by_seat:
+                for seat in cand_seats:
+                    candidate_utterances.extend(
+                        record.speech_by_seat.get(str(seat), ())
+                    )
+            else:
+                candidate_utterances.extend(record.transcript)
+
+        anti_report = self.anti_cipher_gate.evaluate_utterances(candidate_utterances)
+        return PairedMatchResult(
+            preset=dict(preset),
+            first_candidate_side=sides[0],
+            second_candidate_side=sides[1],
+            first_game=records[0],
+            second_game=records[1],
+            candidate_seats_first=seats_by_side[sides[0]],
+            candidate_seats_second=seats_by_side[sides[1]],
+            candidate_first_win=wins_by_side[sides[0]],
+            candidate_second_win=wins_by_side[sides[1]],
+            candidate=candidate_aggregate,
+            opponent=opponent_aggregate,
+            anti_cipher_passed=anti_report.passed,
+            anti_cipher_score=anti_report.score,
+            anti_cipher_violations=anti_report.violations,
+            side_order=sides,
+            games=tuple(records),
+            candidate_seats_by_side=seats_by_side,
+            candidate_wins_by_side=wins_by_side,
+            candidate_by_side=cand_by_side,
+        )
+
     def run_paired(
         self,
         preset: Mapping[str, Any],
@@ -433,11 +569,17 @@ class DuplicateMatchRunner:
     ) -> PairedMatchResult:
         probe = self.env_factory(preset)
         factions = self._factions(probe)
+        all_sides = self._all_sides_order(probe, factions)
+        if len(all_sides) > 2 and candidate_side is None:
+            return self._run_multiparty_rotation(preset, all_sides)
         first_side, second_side = self._side_order(factions)
         if candidate_side is not None:
             requested = str(candidate_side)
-            if requested not in {first_side, second_side}:
+            if requested not in set(all_sides):
                 raise ValueError(f"unknown candidate side {requested!r}")
+            if len(all_sides) > 2:
+                reordered = (requested, *(s for s in all_sides if s != requested))
+                return self._run_multiparty_rotation(preset, reordered)
             if requested != first_side:
                 first_side, second_side = second_side, first_side
 
@@ -523,27 +665,42 @@ class DuplicateMatchRunner:
         opponent = SeatAggregate()
         candidate_good = SeatAggregate()
         candidate_evil = SeatAggregate()
+        by_side_totals: dict[str, SeatAggregate] = {}
         anti_scores: list[float] = []
         anti_violations: list[str] = []
+        candidate_sweeps = 0
+        opponent_sweeps = 0
         for pair in pairs:
             candidate = candidate + pair.candidate
             opponent = opponent + pair.opponent
             anti_scores.append(pair.anti_cipher_score)
             anti_violations.extend(pair.anti_cipher_violations)
-            if pair.first_candidate_side == "good":
-                candidate_good = candidate_good + self._side_slice(pair, "good")
-                candidate_evil = candidate_evil + self._side_slice(pair, "evil")
+            if len(pair.side_order) > 2 and pair.candidate_by_side:
+                midpoint = max(1, len(pair.side_order) // 2)
+                for idx, side in enumerate(pair.side_order):
+                    side_agg = pair.candidate_by_side.get(side, SeatAggregate())
+                    by_side_totals[side] = (
+                        by_side_totals.get(side, SeatAggregate()) + side_agg
+                    )
+                    if idx < midpoint:
+                        candidate_good = candidate_good + side_agg
+                    else:
+                        candidate_evil = candidate_evil + side_agg
+                wins_count = sum(
+                    1 for side in pair.side_order if pair.candidate_wins_by_side.get(side, False)
+                )
+                losses_count = len(pair.side_order) - wins_count
+                if wins_count > losses_count:
+                    candidate_sweeps += 1
+                elif losses_count > wins_count:
+                    opponent_sweeps += 1
             else:
                 candidate_good = candidate_good + self._side_slice(pair, "good")
                 candidate_evil = candidate_evil + self._side_slice(pair, "evil")
-        candidate_sweeps = sum(
-            1 for pair in pairs if pair.candidate_good_win and pair.candidate_evil_win
-        )
-        opponent_sweeps = sum(
-            1
-            for pair in pairs
-            if (not pair.candidate_good_win) and (not pair.candidate_evil_win)
-        )
+                if pair.candidate_good_win and pair.candidate_evil_win:
+                    candidate_sweeps += 1
+                elif (not pair.candidate_good_win) and (not pair.candidate_evil_win):
+                    opponent_sweeps += 1
         return DuplicateRunResult(
             paired=pairs,
             candidate=candidate,
@@ -554,6 +711,7 @@ class DuplicateMatchRunner:
             anti_cipher_passed=all(pair.anti_cipher_passed for pair in pairs),
             anti_cipher_score=sum(anti_scores) / len(anti_scores) if anti_scores else 0.0,
             anti_cipher_violations=tuple(dict.fromkeys(anti_violations)),
+            candidate_by_side=by_side_totals,
         )
 
     @staticmethod
