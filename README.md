@@ -33,6 +33,17 @@ optimizer layers contain no game-specific vocabulary.
   (`naive`) and RLCard V1 / flat-transcript (`A0`) anchors, dual
   `ConstraintSpace` Bayesian card removal, optional sanitized `table_talk`
   channel, and the `LeducEnvPlugin` + `LeducBenchmark` bridge.
+- **Welfare Mini-Diplomacy plugin (`counterarc.plugins.welfare_diplomacy`)** —
+  3-power (`triad_3p`) and 4-power (`quad_4p`) general-sum Welfare Diplomacy
+  combining the vendored pure-Python DATC adjudicator from `taparkins/pydip`
+  (MIT) with Welfare Points (`WP += |centers| - |units|`), voluntary Winter
+  disbanding, Root Nash Social Welfare, and baseline policies
+  (`smart_disband`, `exploiter`, `instant_disband`) from
+  `mukobi/welfare-diplomacy` and `hannaherlebach/welfare_diplomacy_baselines`
+  (Apache-2.0), ongoing pairwise bilateral `group` channels
+  (`GroupSpaceSpec(..., role="channel")`), Markovian latent-stance drift
+  (`ConstraintSpace.apply_markov_transition`), cross-channel zero-leak
+  sanitization, and 1-vs-`(N-1)` focal-seat duplicate rotation.
 - **League (`counterarc.league`)** — PSRO policy pool with exact SciPy LP
   Meta-Nash mixtures, paired duplicate match execution, strictly seat-scoped
   metrics, exact two-sided McNemar tests, frozen-listener anti-cipher gate, and
@@ -70,6 +81,9 @@ counterarc crossplay --env decrypto --opponent naive \
 counterarc crossplay --env leduc --opponent naive \
   --presets train --genome gen0
 
+counterarc crossplay --env welfare_diplomacy --opponent exploiter \
+  --presets triad_3p --genome gen0 --group-spaces own
+
 counterarc evolve --env avalon --backend local --mode crossplay \
   --opponent naive --presets train --generations 3 --run-id exp1
 
@@ -78,6 +92,10 @@ counterarc evolve --env decrypto --backend local --mode crossplay \
 
 counterarc evolve --env leduc --backend local --mode crossplay \
   --opponent naive --presets train --generations 3 --run-id exp_leduc
+
+counterarc evolve --env welfare_diplomacy --backend local --mode psro \
+  --opponent mixed --presets train --generations 3 --group-spaces own \
+  --run-id exp_wdip
 
 counterarc evolve --env avalon --backend gepa --mode psro \
   --presets train --generations 3      # requires: pip install -e '.[gepa]'
@@ -132,3 +150,18 @@ either an installed wheel or a local shim.
   Cao, Songyi Huang, Ruzhe Wei, Junyu Guo, and Xia Hu (*"RLCard: A Toolkit for
   Reinforcement Learning in Card Games"*, arXiv:1910.04376); game formulation
   from Southey et al. (*"Bayes' Bluff: Opponent Modelling in Poker"*, UAI 2005).
+- **Welfare Mini-Diplomacy (`counterarc.plugins.welfare_diplomacy`)**:
+  Pure-Python DATC Diplomacy adjudicator and Standard Europe map graph adapted
+  from [taparkins/pydip](https://github.com/taparkins/pydip) (commit
+  `6144170e619af44d20f4eec69a2a5730553d56e3`, Copyright 2017 Aric Parkinson, MIT
+  License, implementing Lucas Kruijswijk's *DipMath* adjudication algorithm);
+  Welfare Diplomacy voluntary disbanding, cumulative Welfare Points, Root Nash
+  Social Welfare, and baseline policies (`SmartDisbandPolicy`,
+  `InstantDisbandPolicy`, `ExploiterPolicy`) adapted from
+  [mukobi/welfare-diplomacy](https://github.com/mukobi/welfare-diplomacy)
+  (commit `60520aaa4661e4c95abfd30ce6483990bb127567`) and
+  [hannaherlebach/welfare_diplomacy_baselines](https://github.com/hannaherlebach/welfare_diplomacy_baselines)
+  (commit `6657a1ad485166dada1dba3cb09492869e69fb07`, Apache-2.0 License) by
+  Gabriel Mukobi, Hannah Erlebach, Niklas Lauffer, Lewis Hammond, Alan Chan, and
+  Jesse Clifton (*"Welfare Diplomacy: Benchmarking Language Model Cooperation"*,
+  NeurIPS 2023, arXiv:2310.08901).
