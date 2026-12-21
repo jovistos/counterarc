@@ -183,6 +183,19 @@ def test_sanitizer_strips_secret_keywords_and_codes() -> None:
     for turn_idx in range(10):
         rendered = render_safe_clues(("prism", "timber", "voyage"), turn=turn_idx)
         assert parse_hints(rendered).hints == ("prism", "timber", "voyage")
+    # Partial-leak clue broadcast preserves non-leaking clues instead of wiping all three.
+    partial = sanitizer.sanitize_unconditional("My clues are size, guitar, and hall.")
+    assert "guitar" not in partial.casefold()
+    parsed_partial = parse_hints(partial).hints
+    assert parsed_partial[0] == "size"
+    assert parsed_partial[2] == "hall"
+    # Preambles with commas ("in order", "Round 1, my clues...") must never be parsed as clue slots.
+    assert parse_hints(
+        "My three clues, in order, are: hive's treasure, mirror's subject, and cold sweat."
+    ).hints == ("hive's treasure", "mirror's subject", "cold sweat")
+    assert parse_hints(
+        "Round 1, my clues, in code order, are checked blanket, a fountain pen, and bold mood."
+    ).hints == ("checked blanket", "fountain pen", "bold mood")
 
 
 def test_naive_and_a0_opponents_complete_decrypto_matches() -> None:
