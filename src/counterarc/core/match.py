@@ -187,13 +187,26 @@ def drive_match(
             for event in events
             if event.scope == "public" and event.kind == "public_speech"
         ]
-        if public_speech:
+        scoped_speech = [
+            event
+            for event in events
+            if event.scope != "public"
+            and (
+                event.kind in {"group_speech", "private_speech"}
+                or bool(event.payload.get("speech"))
+            )
+        ]
+        if public_speech or scoped_speech:
             for event in public_speech:
                 if event.summary:
                     text = str(event.summary)
                     transcript.append(text)
                     if event.actor_id is not None:
                         speech_by_seat.setdefault(str(event.actor_id), []).append(text)
+            for event in scoped_speech:
+                raw_text = event.payload.get("utterance", event.summary)
+                if raw_text and event.actor_id is not None:
+                    speech_by_seat.setdefault(str(event.actor_id), []).append(str(raw_text))
         else:
             for decision in decisions:
                 if decision.public_text:

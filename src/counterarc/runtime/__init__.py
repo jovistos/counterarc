@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from .agent import CounterArcAgent, SpeechDeltaExtractor, SpeechOutcome
 from .belief_tracker import (
+    VALID_GROUP_SPACE_MODES,
     ActionObservation,
     ActorBeliefState,
+    GroupSpaceKind,
+    GroupSpaceMode,
+    GroupSpaceRole,
+    GroupSpaceSpec,
     HeterogeneousBeliefTracker,
     belief_shift,
+    normalize_group_space_mode,
 )
 from .coordinator import (
     CommonKnowledgeCoordinator,
@@ -33,6 +39,10 @@ __all__ = [
     "GEN0_GENOME",
     "GENOME_SLOT_NAMES",
     "GoalOption",
+    "GroupSpaceKind",
+    "GroupSpaceMode",
+    "GroupSpaceRole",
+    "GroupSpaceSpec",
     "HarnessGenome",
     "HeterogeneousBeliefTracker",
     "PersuasionBrief",
@@ -42,6 +52,8 @@ __all__ = [
     "SpeechDeltaExtractor",
     "SpeechOutcome",
     "SpeculativeSignalingPlanner",
+    "VALID_GROUP_SPACE_MODES",
     "belief_shift",
     "common_knowledge_roles",
+    "normalize_group_space_mode",
 ]

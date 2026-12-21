@@ -634,25 +634,60 @@ class SpeculativeSignalingPlanner:
             self._simulate_public_action(
                 candidate, actor_id=actor, summary=summary, step=step
             )
-            public_exposure = self.tracker.self_exposure_shift(observation)
+            raw_public_exposure = self.tracker.self_exposure_shift(observation)
+            effective_exposure = raw_public_exposure
+            adv_ids = self.tracker.group_space_ids(role="adversary_observer")
+            candidate_meta = dict(candidate.metadata)
+            if adv_ids:
+                specs = self.tracker.group_space_specs
+                adv_pairs = [
+                    (
+                        float(specs[sid].blend_weight),
+                        self.tracker.space_exposure_shift(sid, observation),
+                    )
+                    for sid in adv_ids
+                ]
+                beta, worst_adv_exposure = max(adv_pairs, key=lambda item: item[1])
+                effective_exposure = (
+                    (1.0 - beta) * raw_public_exposure + beta * worst_adv_exposure
+                )
+                candidate_meta["raw_public_exposure"] = float(raw_public_exposure)
+                candidate_meta["adversary_exposure"] = float(worst_adv_exposure)
+            ally_bonus = 0.0
+            ally_ids = self.tracker.group_space_ids(role="ally_audience")
+            if ally_ids:
+                ally_shifts = [
+                    self.tracker.space_shift(sid, observation) for sid in ally_ids
+                ]
+                max_ally_shift = max(ally_shifts)
+                candidate_meta["ally_group_shift"] = float(max_ally_shift)
+                bonus_scale = float(candidate_meta.get("ally_signal_bonus_scale", 0.0))
+                if bonus_scale > 0.0:
+                    ally_bonus = bonus_scale * max(
+                        0.0, max_ally_shift - raw_public_exposure
+                    )
             breaches = self._commitment_breaches(candidate, actor, int(step))
             penalty = self.commitment_breach_penalty * len(breaches)
-            public_exposure += penalty
+            public_exposure = effective_exposure + penalty
             override = candidate.metadata.get("signal_value")
             sig_lower: float | None = None
             sig_upper: float | None = None
             if override is not None:
-                unconditional_signal = float(override) - self.exposure_weight * penalty
+                unconditional_signal = (
+                    float(override) - self.exposure_weight * penalty + ally_bonus
+                )
             else:
                 belief_signal = self._resolve_signal_belief_target_bounds(candidate)
                 if belief_signal is not None:
                     exp_sig, low_sig, high_sig = belief_signal
                     penalty_cost = self.exposure_weight * penalty
-                    unconditional_signal = exp_sig - penalty_cost
-                    sig_lower = low_sig - penalty_cost
-                    sig_upper = high_sig - penalty_cost
+                    unconditional_signal = exp_sig - penalty_cost + ally_bonus
+                    sig_lower = low_sig - penalty_cost + ally_bonus
+                    sig_upper = high_sig - penalty_cost + ally_bonus
                 else:
-                    unconditional_signal = -self.exposure_weight * public_exposure
+                    unconditional_signal = (
+                        -self.exposure_weight * public_exposure + ally_bonus
+                    )
             continuation, cont_lower, cont_upper = self._continuation_bounds(candidate)
             total = unconditional_signal + continuation
             scored.append(
@@ -667,7 +702,7 @@ class SpeculativeSignalingPlanner:
                     terminal_transition=bool(candidate.terminal),
                     catastrophic=bool(candidate.catastrophic) or self._is_belief_catastrophic(candidate),
                     commitment_breach_ids=breaches,
-                    metadata=dict(candidate.metadata),
+                    metadata=candidate_meta,
                     continuation_lower=float(cont_lower),
                     continuation_upper=float(cont_upper),
                     unconditional_signal_lower=None if sig_lower is None else float(sig_lower),
