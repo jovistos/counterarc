@@ -118,3 +118,12 @@ either an installed wheel or a local shim.
   Timon Willi, and Jakob Nicolaus Foerster (*"The Decrypto Benchmark for
   Multi-Agent Reasoning and Theory of Mind"*, FAIR / University of Oxford,
   arXiv:2506.20664).
+- **Leduc Poker (`counterarc.plugins.leduc`)**: Pure-Python Leduc Hold'em
+  engine (`rlcard/games/leducholdem/`, `Card`, `LimitHoldemRound`, `rank2int`)
+  and rule-based baseline conventions reused from
+  [datamllab/rlcard](https://github.com/datamllab/rlcard)
+  (commit `d7d0a957baf4cc7225a50522adb0164bf130a9d0`, Copyright (c) 2019 DATA Lab
+  at Texas A&M University, MIT License) by Daochen Zha, Kwei-Herng Lai, Yuanpu
+  Cao, Songyi Huang, Ruzhe Wei, Junyu Guo, and Xia Hu (*"RLCard: A Toolkit for
+  Reinforcement Learning in Card Games"*, arXiv:1910.04376); game formulation
+  from Southey et al. (*"Bayes' Bluff: Opponent Modelling in Poker"*, UAI 2005).
