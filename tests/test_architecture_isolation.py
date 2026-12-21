@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "counterarc"
 AVALON_ROOT = SRC / "plugins" / "avalon"
+WDIP_ROOT = SRC / "plugins" / "welfare_diplomacy"
 GEPA_ADAPTER = SRC / "optimizers" / "gepa_backend.py"
 
 # Assembled from fragments so this boundary test does not itself contain the
@@ -33,6 +34,20 @@ AVALON_DOMAIN_TERMS = tuple(
 )
 AVALON_DOMAIN_RE = re.compile(
     r"\b(" + "|".join(AVALON_DOMAIN_TERMS) + r")\b",
+    re.IGNORECASE,
+)
+WDIP_DOMAIN_TERMS = tuple(
+    "".join(parts)
+    for parts in (
+        ("welfare", "_points"),
+        ("root_nash", "_welfare"),
+        ("szyk", "man"),
+        ("cabinet", "_directive"),
+        ("supply", "_centers"),
+    )
+)
+WDIP_DOMAIN_RE = re.compile(
+    r"\b(" + "|".join(WDIP_DOMAIN_TERMS) + r")\b",
     re.IGNORECASE,
 )
 TIMELINE_STORE_RE = re.compile(r"\btimeline\.store\b")
@@ -82,6 +97,22 @@ def test_zero_avalon_domain_strings_outside_plugin() -> None:
             line = text.count("\n", 0, match.start()) + 1
             offenders.append(f"{path.relative_to(ROOT)}:{line}: {match.group(0)}")
     assert not offenders, "Avalon domain vocabulary leaked outside plugins/avalon:\n" + "\n".join(
+        offenders
+    )
+
+
+def test_zero_welfare_diplomacy_domain_strings_outside_plugin() -> None:
+    offenders: list[str] = []
+    for path in _python_files():
+        if WDIP_ROOT in path.parents or path == WDIP_ROOT:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in WDIP_DOMAIN_RE.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            offenders.append(f"{path.relative_to(ROOT)}:{line}: {match.group(0)}")
+    assert (
+        not offenders
+    ), "Welfare Diplomacy domain vocabulary leaked outside plugins/welfare_diplomacy:\n" + "\n".join(
         offenders
     )
 
