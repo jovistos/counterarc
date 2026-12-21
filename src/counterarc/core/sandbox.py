@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import math
 import multiprocessing
 import signal
 import threading
@@ -262,6 +263,189 @@ class SandboxValidator:
         if not result.ok:
             raise SandboxViolation("; ".join(result.errors))
         return result
+
+    def validate_runtime(
+        self,
+        slot_name: str,
+        code: str,
+        *,
+        timeout_s: float = 0.25,
+    ) -> SandboxValidation:
+        """Run static validation plus a fast dummy-payload runtime smoke check.
+
+        Catches NameError/KeyError/type bugs (such as typos inside pairwise
+        loops of ``dominance_shield.py``) before an evolved slot enters the
+        archive or triggers silent runtime fallbacks during evaluation.
+        """
+        required = DEFAULT_EXPECTED_FUNCTIONS.get(slot_name)
+        validation = self.validate(
+            code, required_functions=(required,) if required else ()
+        )
+        if not validation.ok or required is None:
+            return validation
+
+        try:
+            runner = SandboxedSlotRunner(
+                {slot_name: code},
+                expected_functions={slot_name: required},
+                timeout_s=timeout_s,
+                validator=self,
+            )
+            if slot_name == "belief_features.py":
+                for sample in (
+                    {
+                        "action": "raise",
+                        "actor_id": "p0",
+                        "focal_id": "p1",
+                        "legal_actions": ["call", "raise", "fold"],
+                        "context": {"seen_actions": []},
+                    },
+                    {
+                        "action": "call",
+                        "actor_id": "p0",
+                        "focal_id": "p1",
+                        "legal_actions": ["call", "raise", "fold"],
+                        "context": {"seen_actions": ["raise", "call"]},
+                    },
+                ):
+                    out = runner.call(slot_name, required, sample, timeout_s=timeout_s)
+                    if not isinstance(out, Mapping):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(f"{slot_name}: expected dict return, got {type(out).__name__}",),
+                            functions=validation.functions,
+                        )
+                    for key in ("public_weight", "strategic_weight"):
+                        if key in out:
+                            val = float(out[key])
+                            if not math.isfinite(val) or val < 0.0:
+                                return SandboxValidation(
+                                    ok=False,
+                                    errors=(f"{slot_name}: {key} must be finite >= 0.0, got {out[key]!r}",),
+                                    functions=validation.functions,
+                                )
+            elif slot_name == "dominance_shield.py":
+                sample_shield = {
+                    "actions": [
+                        {
+                            "action_id": "act_a",
+                            "total_value": 0.6,
+                            "total_value_lower": 0.5,
+                            "total_value_upper": 0.7,
+                            "unconditional_signal": 0.2,
+                            "unconditional_signal_lower": 0.1,
+                            "unconditional_signal_upper": 0.3,
+                            "continuation_value": 0.4,
+                            "continuation_value_lower": 0.3,
+                            "continuation_value_upper": 0.5,
+                            "terminal_risk": 0.0,
+                            "terminal_transition": False,
+                            "catastrophic": False,
+                        },
+                        {
+                            "action_id": "act_b",
+                            "total_value": 0.4,
+                            "total_value_lower": 0.3,
+                            "total_value_upper": 0.5,
+                            "unconditional_signal": 0.1,
+                            "unconditional_signal_lower": 0.0,
+                            "unconditional_signal_upper": 0.2,
+                            "continuation_value": 0.3,
+                            "continuation_value_lower": 0.2,
+                            "continuation_value_upper": 0.4,
+                            "terminal_risk": 0.0,
+                            "terminal_transition": False,
+                            "catastrophic": False,
+                        },
+                        {
+                            "action_id": "act_bad",
+                            "total_value": 0.1,
+                            "total_value_lower": 0.0,
+                            "total_value_upper": 0.2,
+                            "unconditional_signal": 0.0,
+                            "unconditional_signal_lower": 0.0,
+                            "unconditional_signal_upper": 0.0,
+                            "continuation_value": 0.0,
+                            "continuation_value_lower": 0.0,
+                            "continuation_value_upper": 0.0,
+                            "terminal_risk": -1.0,
+                            "terminal_transition": True,
+                            "catastrophic": True,
+                        },
+                    ],
+                    "objectives": [
+                        "unconditional_signal",
+                        "continuation_value",
+                        "terminal_risk",
+                    ],
+                    "focal_id": "p0",
+                }
+                out = runner.call(slot_name, required, sample_shield, timeout_s=timeout_s)
+                if not isinstance(out, Sequence) or isinstance(out, (str, bytes)):
+                    return SandboxValidation(
+                        ok=False,
+                        errors=(f"{slot_name}: expected list[str] return, got {type(out).__name__}",),
+                        functions=validation.functions,
+                    )
+                if not all(isinstance(item, str) for item in out):
+                    return SandboxValidation(
+                        ok=False,
+                        errors=(f"{slot_name}: all returned action ids must be strings",),
+                        functions=validation.functions,
+                    )
+                if "act_bad" in set(out):
+                    return SandboxValidation(
+                        ok=False,
+                        errors=(f"{slot_name}: catastrophic action 'act_bad' was not pruned",),
+                        functions=validation.functions,
+                    )
+            elif slot_name == "rollout_scorer.py":
+                for sample_leaf in (
+                    {
+                        "leaf": {
+                            "terminal": False,
+                            "value": 0.6,
+                            "confidence": 0.8,
+                            "support": 1.0,
+                            "risk": 0.15,
+                        },
+                        "branch": {"outcome": "continue", "probability": 0.5},
+                        "action": "call",
+                        "focal_id": "p0",
+                    },
+                    {
+                        "leaf": {
+                            "terminal": True,
+                            "value": 1.0,
+                            "confidence": 1.0,
+                            "support": 1.0,
+                            "risk": 0.0,
+                        },
+                        "branch": {"outcome": "done", "probability": 1.0},
+                        "action": "fold",
+                        "focal_id": "p0",
+                    },
+                ):
+                    out = runner.call(slot_name, required, sample_leaf, timeout_s=timeout_s)
+                    if isinstance(out, bool) or not isinstance(out, (int, float)):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(f"{slot_name}: expected float return, got {type(out).__name__}",),
+                            functions=validation.functions,
+                        )
+                    if not math.isfinite(float(out)):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(f"{slot_name}: returned non-finite value {out!r}",),
+                            functions=validation.functions,
+                        )
+        except Exception as exc:  # noqa: BLE001 - convert runtime failures to validation error
+            return SandboxValidation(
+                ok=False,
+                errors=(f"runtime validation failed: {type(exc).__name__}: {exc}",),
+                functions=validation.functions,
+            )
+        return validation
 
 
 def _execute_source(

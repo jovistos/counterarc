@@ -110,3 +110,34 @@ def test_restricted_import_cannot_be_bypassed() -> None:
         expected_functions={"belief_features.py": "extract_belief_features"},
     )
     assert runner.functions() == ("extract_belief_features",)
+
+
+def test_validate_runtime_catches_nameerror_and_accepts_gen0() -> None:
+    validator = SandboxValidator()
+    for slot_name, source in GEN0_SLOTS.items():
+        if slot_name.endswith(".py"):
+            res = validator.validate_runtime(slot_name, source)
+            assert res.ok, f"{slot_name} failed runtime validation: {res.errors}"
+
+    # Reproduces the exact pairwise-loop typo bug discovered in 06_local.
+    broken_shield = """def filter_dominated_actions(payload):
+    actions = list(payload.get("actions") or [])
+    keep = []
+    for cand in actions:
+        if cand.get("catastrophic"):
+            continue
+        for other in actions:
+            if other is cand:
+                continue
+            all_better_or_equal = True
+            if all_better__or_equal:
+                break
+        keep.append(cand.get("action_id"))
+    return keep
+"""
+    # Static validation alone misses NameError...
+    assert validator.validate(broken_shield, required_functions=("filter_dominated_actions",)).ok
+    # ...runtime validation catches it immediately!
+    rt = validator.validate_runtime("dominance_shield.py", broken_shield)
+    assert not rt.ok
+    assert any("NameError" in err for err in rt.errors)

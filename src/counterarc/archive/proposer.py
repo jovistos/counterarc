@@ -319,10 +319,7 @@ class MetaHarnessProposer:
     def _validate(self, slot: str, text: str) -> bool:
         if not slot.endswith(".py"):
             return bool(text.strip())
-        required = DEFAULT_EXPECTED_FUNCTIONS.get(slot)
-        validation = self.sandbox.validate(
-            text, required_functions=(required,) if required else ()
-        )
+        validation = self.sandbox.validate_runtime(slot, text)
         return bool(validation.ok)
 
     def _clean_proposals(
