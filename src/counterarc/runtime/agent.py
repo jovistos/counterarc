@@ -539,6 +539,48 @@ class CounterArcAgent:
             )
         return True
 
+    @staticmethod
+    def _format_chronological_episodes(
+        episodes: Sequence[Any],
+        *,
+        limit: int = 32,
+        max_chars: int = 320,
+        header: str = "Recent canonarc timeline:",
+    ) -> str:
+        """Formats POV-visible episodes chronologically while pinning step-0 seed facts."""
+        lines = [header]
+        if not episodes:
+            lines.append("- (no visible episodes)")
+            return "\n".join(lines)
+        deduped: list[tuple[int, int, Any]] = []
+        seen_ids: set[str] = set()
+        seen_step_summaries: set[tuple[int, str]] = set()
+        for idx, episode in enumerate(episodes):
+            ep_id = str(getattr(episode, "episode_id", "") or f"idx_{idx}")
+            if ep_id in seen_ids:
+                continue
+            seen_ids.add(ep_id)
+            ep_step = int(getattr(episode, "step", 0))
+            summary = str(getattr(episode, "summary", "")).strip()
+            sig = (ep_step, summary)
+            if ep_id.startswith("ep_speech_") and sig in seen_step_summaries:
+                continue
+            seen_step_summaries.add(sig)
+            deduped.append((ep_step, idx, episode))
+        deduped.sort(key=lambda item: (item[0], item[1]))
+        seed_eps = [item[2] for item in deduped if item[0] == 0]
+        later_eps = [item[2] for item in deduped if item[0] > 0]
+        keep_later = later_eps[-max(1, int(limit)) :]
+        for episode in (*seed_eps, *keep_later):
+            lines.append(
+                f"- step {int(getattr(episode, 'step', 0))} "
+                f"[{getattr(episode, 'predicate', '')}] "
+                f"{str(getattr(episode, 'summary', ''))[:max_chars]}"
+            )
+        if len(lines) == 1:
+            lines.append("- (no visible episodes)")
+        return "\n".join(lines)
+
     # -- Turn preparation and speech ------------------------------------
     def _default_query(self) -> RetrievalQuery:
         return RetrievalQuery(
@@ -603,17 +645,14 @@ class CounterArcAgent:
         if brief is not None and brief.prompt_fragment:
             instructions = f"{instructions}\n\n{brief.prompt_fragment}"
         episodes = list(getattr(prepared.context, "episodes", ()) or ())
-        timeline_lines = ["Recent canonarc timeline (your POV):"]
-        for episode in episodes[-14:]:
-            timeline_lines.append(
-                f"- step {int(getattr(episode, 'step', 0))} "
-                f"[{getattr(episode, 'predicate', '')}] "
-                f"{str(getattr(episode, 'summary', ''))[:320]}"
-            )
-        if len(timeline_lines) == 1:
-            timeline_lines.append("- (no visible episodes)")
+        timeline_block = self._format_chronological_episodes(
+            episodes,
+            limit=32,
+            max_chars=320,
+            header="Recent canonarc timeline (your POV):",
+        )
         prompt_sections = [
-            "\n".join(timeline_lines),
+            timeline_block,
             prepared.rendered_prompt,
         ]
         clean_stimulus = str(stimulus or "").strip()
@@ -983,24 +1022,19 @@ class CounterArcAgent:
             return int(self.timeline.info().head_step) + 1
 
     def _timeline_context_text(self, step: int, limit: int = 64) -> str:
-        lines = ["Recent canonarc timeline:"]
         try:
             context = self.timeline.retrieve_context(
                 int(step), self._default_query()
             )
         except (KeyError, ValueError):
-            lines.append("- unavailable")
-            return "\n".join(lines)
+            return "Recent canonarc timeline:\n- unavailable"
         episodes = list(getattr(context, "episodes", ()) or ())
-        for episode in episodes[-max(1, int(limit)) :]:
-            lines.append(
-                f"- step {int(getattr(episode, 'step', 0))} "
-                f"[{getattr(episode, 'predicate', '')}] "
-                f"{str(getattr(episode, 'summary', ''))[:280]}"
-            )
-        if len(lines) == 1:
-            lines.append("- (no visible episodes)")
-        return "\n".join(lines)
+        return self._format_chronological_episodes(
+            episodes,
+            limit=limit,
+            max_chars=320,
+            header="Recent canonarc timeline:",
+        )
 
     def _posterior_text(self) -> str:
         tracker = self.belief_tracker
