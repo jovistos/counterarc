@@ -99,6 +99,173 @@ def _calibration_points(
     return points
 
 
+_GROUP_ENTITY_PREFIX = "group:"
+_INTERNAL_EDGE_TOKENS: tuple[str, ...] = (
+    ":inferred_role->",
+    ":credence->",
+    ":inferred_goal->",
+)
+
+
+class _TurningPointMetadata:
+    """Resolves stored episode and epistemic rows for one turning point.
+
+    All lookups are best-effort and cached per target/step so the post-mortem
+    stays a read-only projection of the canonarc store.
+    """
+
+    def __init__(self, store: Any, timeline_id: str, *, focal_id: str) -> None:
+        self.store = store
+        self.timeline_id = timeline_id
+        self.focal_id = str(focal_id or "")
+        self._chains_by_step: dict[int, tuple[tuple[str, ...], ...]] = {}
+        self._episodes: dict[tuple[str, int], Any] = {}
+        self._rows: dict[tuple[str, str, int], tuple[Any, ...]] = {}
+
+    def episode(self, point: Any) -> Any:
+        target_type = str(getattr(point, "target_type", ""))
+        target_key = str(getattr(point, "target_key", ""))
+        episode_id = (
+            target_key
+            if target_type == "episode"
+            else str(getattr(point, "caused_by_episode_id", "") or "")
+        )
+        if not episode_id:
+            return None
+        step = int(getattr(point, "step", 0) or 0)
+        key = (episode_id, step)
+        if key in self._episodes:
+            return self._episodes[key]
+        repository = getattr(self.store, "episodes", None)
+        record = None
+        if repository is not None:
+            try:
+                record = repository.get(
+                    self.timeline_id, episode_id, cutoff_step=step
+                )
+            except (AttributeError, KeyError, TypeError, ValueError):
+                record = None
+        self._episodes[key] = record
+        return record
+
+    def _probe_chains(self, point: Any, episode: Any) -> tuple[tuple[str, ...], ...]:
+        step = int(getattr(point, "step", 0) or 0)
+        chains = self._chains_by_step.get(step)
+        if chains is None:
+            collected: set[tuple[str, ...]] = set()
+            repository = getattr(self.store, "epistemics", None)
+            if repository is not None:
+                try:
+                    for chain in repository.list_observer_chains(
+                        self.timeline_id, step
+                    ):
+                        clean = tuple(
+                            str(item) for item in chain if str(item).strip()
+                        )
+                        if clean:
+                            collected.add(clean)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    pass
+            chains = tuple(sorted(collected, key=lambda item: (len(item), item)))
+            self._chains_by_step[step] = chains
+        probes = [chain for chain in chains if chain]
+        if self.focal_id:
+            probes.append((self.focal_id,))
+        if episode is not None:
+            for attribution in (
+                getattr(episode, "witnesses", ()) or (),
+                getattr(episode, "participants", {}) or {},
+            ):
+                values = (
+                    attribution.keys()
+                    if isinstance(attribution, Mapping)
+                    else attribution
+                )
+                for entity_id in values:
+                    clean_id = str(entity_id).strip()
+                    if clean_id:
+                        probes.append((clean_id,))
+        # Deduplicate while preserving deterministic order.
+        ordered: dict[tuple[str, ...], None] = {}
+        for chain in probes:
+            ordered.setdefault(chain, None)
+        return tuple(ordered)
+
+    def belief_rows(self, point: Any, episode: Any) -> tuple[Any, ...]:
+        target_type = str(getattr(point, "target_type", ""))
+        target_key = str(getattr(point, "target_key", ""))
+        step = int(getattr(point, "step", 0) or 0)
+        key = (target_type, target_key, step)
+        if key in self._rows:
+            return self._rows[key]
+        repository = getattr(self.store, "epistemics", None)
+        rows: dict[int, Any] = {}
+        if repository is not None:
+            for chain in self._probe_chains(point, episode):
+                try:
+                    beliefs = repository.get_active_beliefs(
+                        self.timeline_id,
+                        step,
+                        list(chain),
+                        target_types=(target_type,),
+                        target_keys=(target_key,),
+                    )
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                for row in beliefs:
+                    rows[int(getattr(row, "id", len(rows)))] = row
+        resolved = tuple(rows.values())
+        self._rows[key] = resolved
+        return resolved
+
+
+def _is_internal_inference_edge(target_key: str, rows: Sequence[Any]) -> bool:
+    if any(token in target_key for token in _INTERNAL_EDGE_TOKENS):
+        return True
+    return any(str(getattr(row, "source", "")) == "inference" for row in rows)
+
+
+def _is_authorized_group_gap(episode: Any, rows: Sequence[Any]) -> bool:
+    if episode is not None and str(getattr(episode, "predicate", "")) == "group_speech":
+        return True
+    for row in rows:
+        if str(getattr(row, "scope", "")) == "group":
+            return True
+        payload = getattr(row, "believed_payload", None)
+        if isinstance(payload, Mapping) and "group_members" in payload:
+            return True
+    return False
+
+
+def _is_dealer_grant(episode: Any, rows: Sequence[Any]) -> bool:
+    if episode is not None and not dict(getattr(episode, "participants", {}) or {}):
+        return True
+    for row in rows:
+        payload = getattr(row, "believed_payload", None)
+        if isinstance(payload, Mapping) and payload.get("dealer_grant") is True:
+            return True
+    return False
+
+
+def _keep_turning_point(
+    point: Any, *, episode: Any, rows: Sequence[Any]
+) -> bool:
+    kind = str(getattr(point, "kind", ""))
+    target_type = str(getattr(point, "target_type", ""))
+    target_key = str(getattr(point, "target_key", ""))
+    if target_type == "entity" and target_key.startswith(_GROUP_ENTITY_PREFIX):
+        return False
+    if target_type == "edge" and _is_internal_inference_edge(target_key, rows):
+        return False
+    if kind != "gap_opened":
+        return True
+    if _is_authorized_group_gap(episode, rows):
+        return False
+    if _is_dealer_grant(episode, rows):
+        return False
+    return True
+
+
 class EpistemicCritic:
     """Compiles canonarc traces into reflective cases for target genome slots."""
 
@@ -232,6 +399,8 @@ class EpistemicCritic:
             *[(point, "omniscient") for point in omniscient.turning_points],
             *[(point, "focal") for point in focal.turning_points],
         )
+        metadata = _TurningPointMetadata(store, timeline_id, focal_id=focal_id)
+        kept_turning_points = 0
         for point, source in turning_points:
             key = (
                 str(getattr(point, "kind", "")),
@@ -242,6 +411,11 @@ class EpistemicCritic:
             if key in seen_points:
                 continue
             seen_points.add(key)
+            episode = metadata.episode(point)
+            rows = metadata.belief_rows(point, episode)
+            if not _keep_turning_point(point, episode=episode, rows=rows):
+                continue
+            kept_turning_points += 1
             cases.append(self._turning_point_case(point, source=source))
         for scorecard in scorecards:
             cases.extend(self._scorecard_cases(scorecard))
@@ -259,10 +433,15 @@ class EpistemicCritic:
         )[: self.max_cases]
         return CritiqueReport(
             cases=tuple(ordered),
-            turning_point_count=len(turning_points),
+            turning_point_count=kept_turning_points,
             issue_count=sum(len(getattr(obj, "issues", ()) or ()) for obj in scorecards),
             contradiction_count=len(contradictions),
-            metadata={"start_step": start, "end_step": head, "focal_id": focal_id},
+            metadata={
+                "start_step": start,
+                "end_step": head,
+                "focal_id": focal_id,
+                "raw_turning_point_count": len(turning_points),
+            },
         )
 
     # -- Convenience facade --------------------------------------------
