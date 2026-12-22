@@ -16,7 +16,7 @@ def slot_for_turning_point(kind: str) -> str:
         return "persuasion_framer.md"
     if kind in {"gap_opened", "deception_pierced"}:
         return "strategic_playbook.md"
-    return "belief_features.py"
+    return "likelihood_modulator.py"
 
 
 __all__ = ["slot_for_issue", "slot_for_turning_point"]

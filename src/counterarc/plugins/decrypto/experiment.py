@@ -340,7 +340,7 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
             cases.append(
                 ReflectiveCase(
                     case_id=f"{variant}_{label}_interceptor_loss_rollout",
-                    target_slot="rollout_scorer.py",
+                    target_slot="leaf_evaluator.py",
                     category="interceptor_scoring_loss",
                     summary=(
                         f"Candidate Interceptor code ranking on {variant} under-weighted "
@@ -387,7 +387,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"calibration_{pair.preset.get('variant', 'decrypto')}",
-                target_slot="belief_features.py",
+                target_slot="likelihood_modulator.py",
                 category="calibration_error",
                 summary=f"Code posterior calibration {calibration:.3f} fell below 0.70.",
                 step=0,

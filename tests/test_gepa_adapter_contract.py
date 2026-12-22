@@ -31,7 +31,7 @@ def _evaluate_generation(genome, scenarios):
             reflective_cases=(
                 ReflectiveCase(
                     case_id=f"case-{generation}",
-                    target_slot="belief_features.py",
+                    target_slot="likelihood_modulator.py",
                     category="calibration",
                     summary="Recalibrate the likelihood features.",
                 ),
@@ -53,7 +53,7 @@ def test_local_pareto_backend_runs_multigeneration_evolution(tmp_path: Path) -> 
         config=OptimizationConfig(
             generations=3,
             scenarios=("s1", "s2"),
-            target_slots=("belief_features.py", "strategic_playbook.md"),
+            target_slots=("likelihood_modulator.py", "strategic_playbook.md"),
         ),
     )
     assert result.generations_completed == 3
@@ -153,10 +153,10 @@ def test_gepa_adapter_contract_against_mock_shim(monkeypatch: pytest.MonkeyPatch
         calls["valset"] = list(valset)
         batch = adapter.evaluate(trainset, seed_candidate, capture_traces=True)
         dataset = adapter.make_reflective_dataset(
-            seed_candidate, batch, ["belief_features.py"]
+            seed_candidate, batch, ["likelihood_modulator.py"]
         )
         proposal = adapter.propose_new_texts(
-            seed_candidate, dataset, ["belief_features.py"]
+            seed_candidate, dataset, ["likelihood_modulator.py"]
         )
         child = dict(seed_candidate)
         child.update(proposal)
@@ -223,7 +223,7 @@ def test_gepa_adapter_contract_against_installed_gepa(tmp_path: Path) -> None:
         config=OptimizationConfig(
             generations=1,
             scenarios=("s1",),
-            target_slots=("belief_features.py",),
+            target_slots=("likelihood_modulator.py",),
             max_metric_calls=4,
         ),
     )

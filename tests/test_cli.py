@@ -147,7 +147,7 @@ def test_cli_evolve_supports_separate_proposer_flags_and_target_slots(
                 "--proposer-max-tokens",
                 "4096",
                 "--target-slots",
-                "strategic_playbook.md,belief_features.py",
+                "strategic_playbook.md,likelihood_modulator.py",
                 "--run-id",
                 "evo_separate_proposer",
                 "--runs-dir",
@@ -161,7 +161,7 @@ def test_cli_evolve_supports_separate_proposer_flags_and_target_slots(
     assert evolve["proposer"]["model"] == "stub-meta-reasoner"
     assert evolve["proposer"]["target_slots"] == [
         "strategic_playbook.md",
-        "belief_features.py",
+        "likelihood_modulator.py",
     ]
 
 

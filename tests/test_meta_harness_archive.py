@@ -26,14 +26,14 @@ def test_archive_writes_immutable_candidate_and_pareto_index(tmp_path: Path) -> 
         metrics_by_seat={"seat_0": {"wins": 1}},
         postmortems="# postmortem\n- keep public evidence.",
     )
-    assert (first.genome_dir / "belief_features.py").is_file()
+    assert (first.genome_dir / "likelihood_modulator.py").is_file()
     assert (first.directory / "metrics_by_seat.json").is_file()
     assert (first.directory / "epistemic_postmortems.md").read_text().startswith("# postmortem")
     with pytest.raises(FileExistsError):
         archive.write_candidate(GEN0_GENOME, generation=0, index=0)
     second = archive.write_candidate(
         GEN0_GENOME.with_slots(
-            {"belief_features.py": "def extract_belief_features(payload):\n    return {}\n"}
+            {"likelihood_modulator.py": "def modulate_observation(payload):\n    return {}\n"}
         ),
         generation=1,
         index=1,
@@ -43,7 +43,7 @@ def test_archive_writes_immutable_candidate_and_pareto_index(tmp_path: Path) -> 
     assert [entry["candidate_id"] for entry in elites] == [second.candidate_id]
     assert archive.load_genome(second.candidate_id).genome_id
     diff = archive.diff_genomes(first.candidate_id, second.candidate_id)
-    assert "belief_features.py" in diff
+    assert "likelihood_modulator.py" in diff
     assert len(archive.ledger()) == 2
 
 
@@ -140,7 +140,7 @@ def test_critic_compiles_turning_points_issues_contradictions_and_calibration() 
         slots = {case.target_slot for case in cases}
         assert "strategic_playbook.md" in slots  # gap_opened turning point
         assert "persuasion_framer.md" in slots  # leak + commitment breach
-        assert "belief_features.py" in slots  # calibration + terminal miss
+        assert "likelihood_modulator.py" in slots  # calibration + terminal miss
         assert any("diagnostic" not in case.category for case in cases)
         assert len(cases) >= 5
     finally:
@@ -172,9 +172,9 @@ def test_proposer_discards_unsafe_llm_code_and_uses_archive_context(tmp_path: Pa
             return (
                 json.dumps(
                     {
-                        "belief_features.py": (
+                        "likelihood_modulator.py": (
                             "import os\n"
-                            "def extract_belief_features(payload):\n"
+                            "def modulate_observation(payload):\n"
                             "    return {}\n"
                         )
                     }
@@ -188,17 +188,17 @@ def test_proposer_discards_unsafe_llm_code_and_uses_archive_context(tmp_path: Pa
         cases=(
             ReflectiveCase(
                 case_id="c1",
-                target_slot="belief_features.py",
+                target_slot="likelihood_modulator.py",
                 category="calibration",
                 summary="Recalibrate the posterior weights.",
             ),
         ),
-        target_slots=("belief_features.py",),
+        target_slots=("likelihood_modulator.py",),
         generation=1,
     )
-    code = updates["belief_features.py"]
+    code = updates["likelihood_modulator.py"]
     assert SandboxValidator().validate(
-        code, required_functions=("extract_belief_features",)
+        code, required_functions=("modulate_observation",)
     ).ok
     assert "import os" not in code
     assert "Reflection 1" in code
@@ -224,9 +224,9 @@ def test_proposer_prompt_includes_architecture_contracts_domain_brief_and_max_to
             return (
                 json.dumps(
                     {
-                        "belief_features.py": (
-                            "def extract_belief_features(payload):\n"
-                            "    return {'public_weight': 1.5, 'strategic_weight': 1.2}\n"
+                        "likelihood_modulator.py": (
+                            "def modulate_observation(payload):\n"
+                            "    return {'evidence_sharpness': 1.5, 'strategic_bias': 1.2}\n"
                         )
                     }
                 ),
@@ -251,18 +251,18 @@ def test_proposer_prompt_includes_architecture_contracts_domain_brief_and_max_to
                 evidence=("roles: p0=Merlin, p1=Assassin",),
             ),
         ),
-        target_slots=("belief_features.py",),
+        target_slots=("likelihood_modulator.py",),
         generation=2,
     )
-    assert "belief_features.py" in updates
+    assert "likelihood_modulator.py" in updates
     prompt = str(captured["prompt"])
     assert "HARNESS ARCHITECTURE:" in prompt
     assert "ENVIRONMENT & OBJECTIVE BRIEF:" in prompt
     assert "Sample domain brief with context keys." in prompt
-    assert "--- contract for belief_features.py ---" in prompt
-    assert "public_weight" in prompt and "strategic_weight" in prompt
+    assert "--- contract for likelihood_modulator.py ---" in prompt
+    assert "evidence_sharpness" in prompt and "strategic_bias" in prompt
     assert "Lost match due to approving tainted team." in prompt
     assert dict(captured["kwargs"])["max_tokens"] == 6144
 
-    proposer.mark_rejected(GEN0_GENOME, updates, ("belief_features.py",))
+    proposer.mark_rejected(GEN0_GENOME, updates, ("likelihood_modulator.py",))
     assert archive.rejected_signatures()

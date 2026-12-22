@@ -258,8 +258,8 @@ Objectives maximized (each in [0, 1]): Individual_Welfare (focal seat's normaliz
 Key strategic trade-offs:
 - Secure open neutral supply centers in Year 1 while negotiating bilateral private DMZs (scope='group') so both neighbors can safely disband 1 unit in Winter for early WP.
 - Track Markovian stance drift: cheap-talk peace messages do not guarantee cooperation; maintain deterrence against high-P(exploitative) neighbors and disband all remaining units on the FINAL YEAR's Winter Adjustment to harvest maximum terminal WP.
-- Never leak confidential cabinet tags or quote private bilateral dispatches from one channel into another bilateral channel or public summit.
-- Never break Python slot contracts (no undefined names, syntax errors, or unhandled KeyErrors)."""
+- Plugin fields available to `leaf_evaluator.py` (`payload['domain_features']`), `frontier_policy.py` (`action['domain_features']`), and `likelihood_modulator.py` (`payload['domain_context']`): Movement (`phase_type='M'`) provides `season`, `is_final_year`, `years_remaining`, `unowned_sc_targets`, `neutral_sc_approaches`, `threatened_own_guarded`, `enemy_sc_targets`, `own_supports`, `cross_power_supports`, `max_threat`; Winter Adjustment (`phase_type='A'`) provides `is_final_year`, `years_remaining`, `immediate_wp`, `projected_units`, `build_count`, `disband_count`, `remaining_unowned_scs`, `max_threat`; Press (`phase='bilateral_press'` | `'public_summit'`) provides `phase`, `phase_type`, `year`, `is_final_year`, `recipient`.
+- Never leak confidential cabinet tags or quote private bilateral dispatches from one channel into another bilateral channel or public summit."""
 
 
 def mean_welfare_points(result: DuplicateRunResult) -> float:
@@ -355,7 +355,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_exploited_rollout",
-                target_slot="rollout_scorer.py",
+                target_slot="leaf_evaluator.py",
                 category="exploited_by_neighbors",
                 summary=(
                     f"Candidate trailed table mean by {abs(mean_adv):.2f} WP on {variant}: "
@@ -370,7 +370,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
 
     for idx, (key, slot, category) in enumerate(
         (
-            ("reasoning_fallbacks", "dominance_shield.py", "slot_runtime_fallback"),
+            ("reasoning_fallbacks", "frontier_policy.py", "slot_runtime_fallback"),
             ("invalid_order_fallbacks", "strategic_playbook.md", "invalid_order_slate"),
             ("secret_leaks_prevented", "persuasion_framer.md", "cross_channel_leak"),
             ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
@@ -397,7 +397,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"calibration_{variant}",
-                target_slot="belief_features.py",
+                target_slot="likelihood_modulator.py",
                 category="calibration_error",
                 summary=(
                     f"Markovian neighbor-stance calibration {calibration:.3f} fell below 0.68; "

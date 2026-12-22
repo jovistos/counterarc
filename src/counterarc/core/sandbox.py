@@ -71,9 +71,9 @@ BANNED_NAMES: frozenset[str] = frozenset(
 )
 
 DEFAULT_EXPECTED_FUNCTIONS: Mapping[str, str] = {
-    "belief_features.py": "extract_belief_features",
-    "dominance_shield.py": "filter_dominated_actions",
-    "rollout_scorer.py": "score_leaf_state",
+    "likelihood_modulator.py": "modulate_observation",
+    "leaf_evaluator.py": "score_nonterminal_leaf",
+    "frontier_policy.py": "appraise_frontier",
 }
 
 _SAFE_BUILTIN_NAMES: tuple[str, ...] = (
@@ -245,8 +245,8 @@ class SandboxValidator:
             if required not in functions:
                 errors.append(f"required function {required!r} is missing")
         for function_name in functions:
-            if function_name.startswith("_"):
-                errors.append(f"private function {function_name!r} is not allowed")
+            if function_name.startswith("__"):
+                errors.append(f"dunder function {function_name!r} is not allowed")
         return SandboxValidation(
             ok=not errors,
             errors=tuple(errors),
@@ -271,11 +271,10 @@ class SandboxValidator:
         *,
         timeout_s: float = 0.25,
     ) -> SandboxValidation:
-        """Run static validation plus a fast dummy-payload runtime smoke check.
+        """Run static validation plus property-based contract smoke checks.
 
-        Catches NameError/KeyError/type bugs (such as typos inside pairwise
-        loops of ``dominance_shield.py``) before an evolved slot enters the
-        archive or triggers silent runtime fallbacks during evaluation.
+        Catches NameError/KeyError/type/range bugs before an evolved slot enters
+        the archive or triggers silent runtime fallbacks during evaluation.
         """
         required = DEFAULT_EXPECTED_FUNCTIONS.get(slot_name)
         validation = self.validate(
@@ -291,152 +290,289 @@ class SandboxValidator:
                 timeout_s=timeout_s,
                 validator=self,
             )
-            if slot_name == "belief_features.py":
-                for sample in (
+            if slot_name == "likelihood_modulator.py":
+                samples = (
                     {
                         "action": "raise",
                         "actor_id": "p0",
-                        "focal_id": "p1",
-                        "legal_actions": ["call", "raise", "fold"],
-                        "context": {"seen_actions": []},
+                        "observer_id": "p1",
+                        "space_kind": "focal",
+                        "is_self_actor": False,
+                        "choice_count": 3,
+                        "actor_action_count": 0,
+                        "actor_total_actions": 0,
+                        "actor_action_share": 0.0,
+                        "is_novel_for_actor": True,
+                        "table_action_count": 0,
+                        "table_action_share": 0.0,
+                        "last_actor_action": None,
+                        "last_table_action": None,
+                        "likelihood_spread": 0.75,
+                        "likelihood_tv_from_uniform": 0.38,
+                        "domain_context": {"round": 0},
                     },
                     {
                         "action": "call",
                         "actor_id": "p0",
-                        "focal_id": "p1",
-                        "legal_actions": ["call", "raise", "fold"],
-                        "context": {"seen_actions": ["raise", "call"]},
+                        "observer_id": "p1",
+                        "space_kind": "public",
+                        "is_self_actor": False,
+                        "choice_count": 3,
+                        "actor_action_count": 4,
+                        "actor_total_actions": 5,
+                        "actor_action_share": 0.8,
+                        "is_novel_for_actor": False,
+                        "table_action_count": 6,
+                        "table_action_share": 0.75,
+                        "last_actor_action": "call",
+                        "last_table_action": "raise",
+                        "likelihood_spread": 0.12,
+                        "likelihood_tv_from_uniform": 0.06,
+                        "domain_context": {"round": 1},
                     },
-                ):
+                    {
+                        "action": "approve",
+                        "actor_id": "p0",
+                        "observer_id": "p0",
+                        "space_kind": "focal",
+                        "is_self_actor": True,
+                        "choice_count": 2,
+                        "actor_action_count": 1,
+                        "actor_total_actions": 2,
+                        "actor_action_share": 0.5,
+                        "is_novel_for_actor": False,
+                        "table_action_count": 3,
+                        "table_action_share": 0.6,
+                        "last_actor_action": "reject",
+                        "last_table_action": "approve",
+                        "likelihood_spread": 0.45,
+                        "likelihood_tv_from_uniform": 0.22,
+                        "domain_context": {"round": 3, "quest": 2},
+                    },
+                    {
+                        "action": "propose:0,1",
+                        "actor_id": "p2",
+                        "observer_id": "group:allies",
+                        "space_kind": "group",
+                        "is_self_actor": False,
+                        "choice_count": 6,
+                        "actor_action_count": 0,
+                        "actor_total_actions": 2,
+                        "actor_action_share": 0.0,
+                        "is_novel_for_actor": True,
+                        "table_action_count": 0,
+                        "table_action_share": 0.0,
+                        "last_actor_action": "approve",
+                        "last_table_action": "approve",
+                        "likelihood_spread": 0.55,
+                        "likelihood_tv_from_uniform": 0.28,
+                        "domain_context": {"round": 2},
+                    },
+                )
+                for sample in samples:
                     out = runner.call(slot_name, required, sample, timeout_s=timeout_s)
                     if not isinstance(out, Mapping):
                         return SandboxValidation(
                             ok=False,
-                            errors=(f"{slot_name}: expected dict return, got {type(out).__name__}",),
+                            errors=(
+                                f"{slot_name}: expected dict return, got {type(out).__name__}",
+                            ),
                             functions=validation.functions,
                         )
-                    for key in ("public_weight", "strategic_weight"):
-                        if key in out:
-                            val = float(out[key])
-                            if not math.isfinite(val) or val < 0.0:
-                                return SandboxValidation(
-                                    ok=False,
-                                    errors=(f"{slot_name}: {key} must be finite >= 0.0, got {out[key]!r}",),
-                                    functions=validation.functions,
-                                )
-            elif slot_name == "dominance_shield.py":
-                sample_shield = {
-                    "actions": [
-                        {
-                            "action_id": "act_a",
-                            "total_value": 0.6,
-                            "total_value_lower": 0.5,
-                            "total_value_upper": 0.7,
-                            "unconditional_signal": 0.2,
-                            "unconditional_signal_lower": 0.1,
-                            "unconditional_signal_upper": 0.3,
-                            "continuation_value": 0.4,
-                            "continuation_value_lower": 0.3,
-                            "continuation_value_upper": 0.5,
-                            "terminal_risk": 0.0,
-                            "terminal_transition": False,
-                            "catastrophic": False,
-                        },
-                        {
-                            "action_id": "act_b",
-                            "total_value": 0.4,
-                            "total_value_lower": 0.3,
-                            "total_value_upper": 0.5,
-                            "unconditional_signal": 0.1,
-                            "unconditional_signal_lower": 0.0,
-                            "unconditional_signal_upper": 0.2,
-                            "continuation_value": 0.3,
-                            "continuation_value_lower": 0.2,
-                            "continuation_value_upper": 0.4,
-                            "terminal_risk": 0.0,
-                            "terminal_transition": False,
-                            "catastrophic": False,
-                        },
-                        {
-                            "action_id": "act_bad",
-                            "total_value": 0.1,
-                            "total_value_lower": 0.0,
-                            "total_value_upper": 0.2,
-                            "unconditional_signal": 0.0,
-                            "unconditional_signal_lower": 0.0,
-                            "unconditional_signal_upper": 0.0,
-                            "continuation_value": 0.0,
-                            "continuation_value_lower": 0.0,
-                            "continuation_value_upper": 0.0,
-                            "terminal_risk": -1.0,
-                            "terminal_transition": True,
-                            "catastrophic": True,
-                        },
-                    ],
-                    "objectives": [
-                        "unconditional_signal",
-                        "continuation_value",
-                        "terminal_risk",
-                    ],
-                    "focal_id": "p0",
-                }
-                out = runner.call(slot_name, required, sample_shield, timeout_s=timeout_s)
-                if not isinstance(out, Sequence) or isinstance(out, (str, bytes)):
-                    return SandboxValidation(
-                        ok=False,
-                        errors=(f"{slot_name}: expected list[str] return, got {type(out).__name__}",),
-                        functions=validation.functions,
-                    )
-                if not all(isinstance(item, str) for item in out):
-                    return SandboxValidation(
-                        ok=False,
-                        errors=(f"{slot_name}: all returned action ids must be strings",),
-                        functions=validation.functions,
-                    )
-                if "act_bad" in set(out):
-                    return SandboxValidation(
-                        ok=False,
-                        errors=(f"{slot_name}: catastrophic action 'act_bad' was not pruned",),
-                        functions=validation.functions,
-                    )
-            elif slot_name == "rollout_scorer.py":
+                    if "evidence_sharpness" in out:
+                        val = float(out["evidence_sharpness"])
+                        if isinstance(out["evidence_sharpness"], bool) or not math.isfinite(val) or val < 0.0:
+                            return SandboxValidation(
+                                ok=False,
+                                errors=(
+                                    f"{slot_name}: evidence_sharpness must be finite >= 0.0, got {out['evidence_sharpness']!r}",
+                                ),
+                                functions=validation.functions,
+                            )
+                    if "strategic_bias" in out:
+                        val = float(out["strategic_bias"])
+                        if isinstance(out["strategic_bias"], bool) or not math.isfinite(val) or val <= 0.0:
+                            return SandboxValidation(
+                                ok=False,
+                                errors=(
+                                    f"{slot_name}: strategic_bias must be finite > 0.0, got {out['strategic_bias']!r}",
+                                ),
+                                functions=validation.functions,
+                            )
+                    if "noise_blend" in out:
+                        val = float(out["noise_blend"])
+                        if (
+                            isinstance(out["noise_blend"], bool)
+                            or not math.isfinite(val)
+                            or val < 0.0
+                            or val > 1.0
+                        ):
+                            return SandboxValidation(
+                                ok=False,
+                                errors=(
+                                    f"{slot_name}: noise_blend must be finite in [0.0, 1.0], got {out['noise_blend']!r}",
+                                ),
+                                functions=validation.functions,
+                            )
+            elif slot_name == "leaf_evaluator.py":
                 for sample_leaf in (
                     {
-                        "leaf": {
-                            "terminal": False,
-                            "value": 0.6,
-                            "confidence": 0.8,
-                            "support": 1.0,
-                            "risk": 0.15,
-                        },
-                        "branch": {"outcome": "continue", "probability": 0.5},
-                        "action": "call",
+                        "value": 0.85,
+                        "confidence": 0.9,
+                        "support": 1.0,
+                        "risk": 0.1,
+                        "outcome": "continue",
+                        "branch_probability": 0.6,
+                        "action_id": "call",
                         "focal_id": "p0",
+                        "domain_features": {"round": 1},
                     },
                     {
-                        "leaf": {
-                            "terminal": True,
-                            "value": 1.0,
-                            "confidence": 1.0,
-                            "support": 1.0,
-                            "risk": 0.0,
-                        },
-                        "branch": {"outcome": "done", "probability": 1.0},
-                        "action": "fold",
+                        "value": 0.4,
+                        "confidence": 0.35,
+                        "support": 0.5,
+                        "risk": 0.75,
+                        "outcome": "contested",
+                        "branch_probability": 0.4,
+                        "action_id": "raise",
                         "focal_id": "p0",
+                        "domain_features": {},
+                    },
+                    {
+                        "value": 0.0,
+                        "confidence": 0.5,
+                        "support": 1.0,
+                        "risk": 0.0,
+                        "outcome": "neutral",
+                        "branch_probability": 1.0,
+                        "action_id": "check",
+                        "focal_id": "p0",
+                        "domain_features": {},
                     },
                 ):
                     out = runner.call(slot_name, required, sample_leaf, timeout_s=timeout_s)
                     if isinstance(out, bool) or not isinstance(out, (int, float)):
                         return SandboxValidation(
                             ok=False,
-                            errors=(f"{slot_name}: expected float return, got {type(out).__name__}",),
+                            errors=(
+                                f"{slot_name}: expected float return, got {type(out).__name__}",
+                            ),
                             functions=validation.functions,
                         )
                     if not math.isfinite(float(out)):
                         return SandboxValidation(
                             ok=False,
-                            errors=(f"{slot_name}: returned non-finite value {out!r}",),
+                            errors=(
+                                f"{slot_name}: returned non-finite value {out!r}",
+                            ),
+                            functions=validation.functions,
+                        )
+            elif slot_name == "frontier_policy.py":
+                sample_frontier = {
+                    "actions": [
+                        {
+                            "action_id": "act_strong",
+                            "unconditional_signal": -0.05,
+                            "public_exposure": 0.05,
+                            "ally_bonus": 0.02,
+                            "commitment_breaches": 0,
+                            "continuation_value": 0.75,
+                            "continuation_lower": 0.65,
+                            "continuation_upper": 0.85,
+                            "expected_risk": 0.10,
+                            "expected_confidence": 0.90,
+                            "terminal_transition": False,
+                            "domain_features": {"round": 1},
+                        },
+                        {
+                            "action_id": "act_mid",
+                            "unconditional_signal": -0.02,
+                            "public_exposure": 0.02,
+                            "ally_bonus": 0.0,
+                            "commitment_breaches": 0,
+                            "continuation_value": 0.50,
+                            "continuation_lower": 0.40,
+                            "continuation_upper": 0.60,
+                            "expected_risk": 0.20,
+                            "expected_confidence": 0.80,
+                            "terminal_transition": False,
+                            "domain_features": {"round": 1},
+                        },
+                        {
+                            "action_id": "act_risky",
+                            "unconditional_signal": -0.35,
+                            "public_exposure": 0.35,
+                            "ally_bonus": 0.0,
+                            "commitment_breaches": 1,
+                            "continuation_value": 0.20,
+                            "continuation_lower": 0.05,
+                            "continuation_upper": 0.35,
+                            "expected_risk": 0.70,
+                            "expected_confidence": 0.50,
+                            "terminal_transition": True,
+                            "domain_features": {"round": 1},
+                        },
+                    ],
+                    "focal_id": "p0",
+                    "focal_entropy": 0.45,
+                    "public_entropy": 0.75,
+                }
+                out = runner.call(slot_name, required, sample_frontier, timeout_s=timeout_s)
+                if not isinstance(out, Mapping):
+                    return SandboxValidation(
+                        ok=False,
+                        errors=(
+                            f"{slot_name}: expected dict return, got {type(out).__name__}",
+                        ),
+                        functions=validation.functions,
+                    )
+                if "credal_conservatism" in out:
+                    val = out["credal_conservatism"]
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or not (0.0 <= float(val) <= 1.0):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: credal_conservatism must be finite in [0.0, 1.0], got {val!r}",
+                            ),
+                            functions=validation.functions,
+                        )
+                if "dominance_epsilon" in out:
+                    val = out["dominance_epsilon"]
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: dominance_epsilon must be finite >= 0.0, got {val!r}",
+                            ),
+                            functions=validation.functions,
+                        )
+                if "priority_scores" in out:
+                    scores = out["priority_scores"]
+                    if not isinstance(scores, Mapping):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: priority_scores must be a mapping, got {type(scores).__name__}",
+                            ),
+                            functions=validation.functions,
+                        )
+                    for k, v in scores.items():
+                        if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                            return SandboxValidation(
+                                ok=False,
+                                errors=(
+                                    f"{slot_name}: priority_scores must map str -> finite float, got {k!r}: {v!r}",
+                                ),
+                                functions=validation.functions,
+                            )
+                if "soft_veto_ids" in out:
+                    vetoes = out["soft_veto_ids"]
+                    if not isinstance(vetoes, Sequence) or isinstance(vetoes, (str, bytes)) or not all(isinstance(item, str) for item in vetoes):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: soft_veto_ids must be list[str], got {vetoes!r}",
+                            ),
                             functions=validation.functions,
                         )
         except Exception as exc:  # noqa: BLE001 - convert runtime failures to validation error

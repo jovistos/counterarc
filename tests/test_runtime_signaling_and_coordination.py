@@ -422,7 +422,7 @@ def test_two_teammate_agents_prevent_double_sabotage_even_after_speech_and_domin
             == agent_b.coordinator.public_history_token()
         )
 
-        # Make "fail" strictly dominate "pass" individually so dominance_shield prunes "pass",
+        # Make "fail" strictly dominate "pass" individually so Core's Pareto dominance prunes "pass",
         # verifying that simultaneous group coordination still assigns exactly 1 fail + 1 pass.
         coord_meta = {
             "coordination": {

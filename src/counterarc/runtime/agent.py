@@ -1221,9 +1221,9 @@ class CounterArcAgent:
     def _planning_text(self, planning: PlanningResult) -> str:
         ranked = sorted(
             planning.candidates,
-            key=lambda plan: (-float(plan.total_value), str(plan.action_id)),
+            key=lambda plan: (-float(plan.effective_priority), str(plan.action_id)),
         )
-        lines = ["Speculative signaling planner (ranked highest utility first):"]
+        lines = ["Speculative signaling planner (ranked highest priority first):"]
         lines.append(
             "Undominated actions: "
             + (", ".join(plan.action_id for plan in ranked) or "(none)")
@@ -1235,9 +1235,11 @@ class CounterArcAgent:
             )
         for plan in ranked:
             lines.append(
-                f"- {plan.action_id}: total={plan.total_value:.3f}, "
+                f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
+                f"total={plan.total_value:.3f}, "
                 f"exposure={plan.public_exposure:.3f}, "
                 f"continuation={plan.continuation_value:.3f}, "
+                f"risk={plan.expected_risk:.3f}, "
                 f"terminal={plan.terminal_transition}"
             )
         return "\n".join(lines)
@@ -1491,7 +1493,7 @@ class CounterArcAgent:
             if planning.candidates:
                 best = max(
                     planning.candidates,
-                    key=lambda plan: (plan.total_value, plan.action_id),
+                    key=lambda plan: (plan.effective_priority, plan.action_id),
                 )
                 if best.action_id in allowed_ids:
                     return best.action_id
