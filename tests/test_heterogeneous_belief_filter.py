@@ -111,7 +111,7 @@ def test_public_vote_bloc_repetition_does_not_distinguish_informed_good_actor() 
             "uninformed_good": 0.7,
             "evil": 0.3,
         },
-        context={"seen_actions": ["reject", "reject"]},
+        domain_context={"seen_actions": ["reject", "reject"]},
     )
     for _ in range(3):
         tracker.observe_public(observation)
