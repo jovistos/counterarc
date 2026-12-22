@@ -12,6 +12,7 @@ from .belief_tracker import (
     GroupSpaceRole,
     GroupSpaceSpec,
     HeterogeneousBeliefTracker,
+    TrackerBeliefView,
     belief_shift,
     normalize_group_space_mode,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "SpeechDeltaExtractor",
     "SpeechOutcome",
     "SpeculativeSignalingPlanner",
+    "TrackerBeliefView",
     "VALID_GROUP_SPACE_MODES",
     "belief_shift",
     "common_knowledge_roles",

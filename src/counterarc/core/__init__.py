@@ -15,6 +15,8 @@ from .sandbox import (
 )
 from .types import (
     ActionCandidate,
+    ActionObservationSpec,
+    BeliefView,
     ObservationEvent,
     SeatMatchMetrics,
     StageKind,
@@ -24,7 +26,9 @@ from .types import (
 
 __all__ = [
     "ActionCandidate",
+    "ActionObservationSpec",
     "AgentParticipant",
+    "BeliefView",
     "LLMClient",
     "MatchRecord",
     "MultiAgentEnvPlugin",

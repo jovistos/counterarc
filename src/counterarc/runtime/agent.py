@@ -51,6 +51,7 @@ from .belief_tracker import (
     GroupSpaceMode,
     GroupSpaceSpec,
     HeterogeneousBeliefTracker,
+    TrackerBeliefView,
     normalize_group_space_mode,
 )
 from .coordinator import CommonKnowledgeCoordinator, CoordinationPlan
@@ -320,6 +321,10 @@ class CounterArcAgent:
         )
         return True
 
+    def belief_view(self) -> TrackerBeliefView | None:
+        """Returns a read-only seat-scoped projection of this agent's belief tracker."""
+        return self.belief_tracker.belief_view() if self.belief_tracker is not None else None
+
     def _ensure_reasoning(self, context: Mapping[str, Any] | None) -> bool:
         if not self.enable_reasoning:
             return False
@@ -506,6 +511,7 @@ class CounterArcAgent:
                 else obs_group
             )
             try:
+                domain_ctx = dict(raw.get("domain_context") or raw.get("context") or {})
                 observation = ActionObservation(
                     actor_id=str(actor_id),
                     action=str(action),
@@ -515,9 +521,10 @@ class CounterArcAgent:
                         "strategic_label_likelihoods"
                     ),
                     approval=None if approval is None else bool(approval),
-                    context=dict(raw.get("context") or {}),
+                    domain_context=domain_ctx,
                     public=obs_public,
                     group_members=() if obs_public else effective_group,
+                    force_likelihood_update=bool(raw.get("force_likelihood_update", False)),
                 )
                 tracker.observe(observation)
             except (KeyError, TypeError, ValueError):

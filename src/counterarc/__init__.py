@@ -5,7 +5,9 @@ from __future__ import annotations
 from .archive import MetaHarnessProposer, TraceArchive
 from .core import (
     ActionCandidate,
+    ActionObservationSpec,
     AgentParticipant,
+    BeliefView,
     LLMClient,
     MultiAgentEnvPlugin,
     ObservationEvent,
@@ -43,9 +45,11 @@ from .runtime.speculative_planner import (
 
 __all__ = [
     "ActionCandidate",
+    "ActionObservationSpec",
     "ActionObservation",
     "AgentParticipant",
     "BatchEvalResult",
+    "BeliefView",
     "CommonKnowledgeCoordinator",
     "CoordinationPlan",
     "CounterArcAgent",

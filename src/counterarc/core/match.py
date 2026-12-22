@@ -7,12 +7,20 @@ decided exclusively by the universal scope fields on ``ObservationEvent``.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from .env_protocol import AgentParticipant, MultiAgentEnvPlugin
-from .types import ObservationEvent, SeatMatchMetrics, StageSpec, TurnDecision
+from .types import (
+    ActionCandidate,
+    BeliefView,
+    ObservationEvent,
+    SeatMatchMetrics,
+    StageSpec,
+    TurnDecision,
+)
 
 
 @dataclass(frozen=True)
@@ -85,6 +93,62 @@ def _resolve_stage_actors(plugin: MultiAgentEnvPlugin, stage: StageSpec) -> tupl
     return tuple(str(actor) for actor in plugin.participants())
 
 
+def _accepts_belief_view(plugin: MultiAgentEnvPlugin) -> bool:
+    try:
+        sig = inspect.signature(plugin.legal_actions)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.name == "belief_view" or param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+    return False
+
+
+def _legal_actions_for(
+    plugin: MultiAgentEnvPlugin,
+    actor: str,
+    stage: StageSpec,
+    *,
+    belief_view: BeliefView | None,
+    pass_belief_view: bool,
+) -> tuple[ActionCandidate, ...]:
+    if pass_belief_view:
+        return tuple(plugin.legal_actions(actor, stage, belief_view=belief_view))
+    return tuple(plugin.legal_actions(actor, stage))
+
+
+def _agent_belief_view(agent: AgentParticipant) -> BeliefView | None:
+    getter = getattr(agent, "belief_view", None)
+    if not callable(getter):
+        return None
+    view = getter()
+    return view if isinstance(view, BeliefView) else None
+
+
+def _seed_agent_beliefs(
+    plugin: MultiAgentEnvPlugin,
+    agents: Mapping[str, AgentParticipant],
+    participants: Sequence[str],
+) -> None:
+    """Seeds agents from plugin initial belief spaces before step-0 observations arrive."""
+    provider = getattr(plugin, "initial_belief_spaces", None) or getattr(
+        plugin, "belief_spaces", None
+    )
+    if not callable(provider):
+        return
+    for seat in participants:
+        agent = agents[seat]
+        ensure = getattr(agent, "_ensure_reasoning", None)
+        if not callable(ensure):
+            continue
+        try:
+            spaces = provider(seat)
+        except (KeyError, ValueError):
+            continue
+        if isinstance(spaces, Mapping):
+            ensure({"belief_spaces": dict(spaces)})
+
+
 def drive_match(
     plugin: MultiAgentEnvPlugin,
     agents: Mapping[str, AgentParticipant],
@@ -106,6 +170,7 @@ def drive_match(
     transcript: list[str] = []
     public_events: list[str] = []
     speech_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
+    _seed_agent_beliefs(plugin, agents, participants)
     if deliver_initial:
         initial_events = _initial_observations(plugin)
         public_events.extend(
@@ -118,6 +183,7 @@ def drive_match(
             if visible:
                 agents[seat].observe(visible)
 
+    pass_belief_view = _accepts_belief_view(plugin)
     stage_count = 0
     steps_completed = 0
 
@@ -138,7 +204,14 @@ def drive_match(
 
         decisions: list[TurnDecision] = []
         for actor in actors:
-            legal = plugin.legal_actions(actor, stage)
+            belief_view = _agent_belief_view(agents[actor])
+            legal = _legal_actions_for(
+                plugin,
+                actor,
+                stage,
+                belief_view=belief_view,
+                pass_belief_view=pass_belief_view,
+            )
             if not legal:
                 raise ValueError(
                     f"stage {stage.stage_id!r} has no legal actions for actor {actor!r}"
@@ -149,7 +222,9 @@ def drive_match(
                 "stage_metadata": dict(stage.metadata),
                 "participants": participants,
             }
-            space_provider = getattr(plugin, "belief_spaces", None)
+            space_provider = getattr(plugin, "initial_belief_spaces", None) or getattr(
+                plugin, "belief_spaces", None
+            )
             if callable(space_provider):
                 try:
                     spaces = space_provider(actor)
