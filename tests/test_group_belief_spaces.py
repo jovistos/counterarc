@@ -78,16 +78,15 @@ def test_common_knowledge_symmetry_with_isolated_actor_weights_in_7p_mordred() -
     ]
     assert len(evil_seats) == 3
 
-    # Even if an evolved belief_features.py branches on focal_id, group spaces
-    # pass space_id as focal_id and keep per-space seen_actions + actor_states,
+    # Even if an evolved likelihood_modulator.py branches on observer_id, group spaces
+    # pass space_id as observer_id and keep per-space action ledgers + actor_states,
     # guaranteeing exact bit-for-bit common knowledge across all group members.
     asymmetric_genome = GEN0_GENOME.with_slot(
-        "belief_features.py",
-        """def extract_belief_features(payload):
-    boost = 1.8 if payload.get("focal_id") == payload.get("actor_id") else 1.0
-    seen = (payload.get("context") or {}).get("seen_actions") or []
-    damp = 0.6 if payload.get("action") in seen else 1.0
-    return {"public_weight": boost * damp, "strategic_weight": boost * damp}
+        "likelihood_modulator.py",
+        """def modulate_observation(payload):
+    boost = 1.8 if payload.get("observer_id") == payload.get("actor_id") else 1.0
+    damp = 0.6 if not payload.get("is_novel_for_actor", True) else 1.0
+    return {"evidence_sharpness": boost * damp, "strategic_bias": 1.0, "noise_blend": 0.0}
 """,
     )
     evil_agents = {

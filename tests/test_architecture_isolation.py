@@ -157,9 +157,9 @@ def test_public_core_does_not_export_domain_types() -> None:
 @pytest.mark.parametrize(
     "source,expected",
     [
-        ("def extract_belief_features(payload):\n    return {}\n", True),
-        ("import os\ndef extract_belief_features(payload):\n    return {}\n", False),
-        ("def extract_belief_features(payload):\n    return open(payload)\n", False),
+        ("def modulate_observation(payload):\n    return {}\n", True),
+        ("import os\ndef modulate_observation(payload):\n    return {}\n", False),
+        ("def modulate_observation(payload):\n    return open(payload)\n", False),
     ],
 )
 def test_validator_smoke(source: str, expected: bool) -> None:
