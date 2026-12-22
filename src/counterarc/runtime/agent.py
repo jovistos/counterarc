@@ -748,12 +748,16 @@ class CounterArcAgent:
     ) -> list[str]:
         system_prompt = (
             "You are a strategic speaker in a multi-agent information game. "
-            "Respect the speaker's private perspective: never reveal secrets that "
-            "are not public. Return only JSON with a single string field 'speech'."
+            "Respect the speaker's perspective: never reveal private observations, "
+            "hidden identities, or out-of-channel messages to unauthorized listeners. "
+            "Never quote, cite, or refer to internal harness telemetry (such as "
+            "ConstraintSpace posteriors, entropy scores, speculative planner scores, "
+            "or group coordination role tags) in your utterance. "
+            "Return only JSON with a single string field 'speech'."
         )
         instructions = (
             f"{self.genome.slot('strategic_playbook.md')}\n\n"
-            f"{self.genome.slot('persuasion_framer.md')}"
+            f"PERSUASION FRAMING:\n{self.genome.slot('persuasion_framer.md')}"
         )
         if brief is not None and brief.prompt_fragment:
             instructions = f"{instructions}\n\n{brief.prompt_fragment}"
@@ -1259,9 +1263,6 @@ class CounterArcAgent:
         if planning is not None:
             parts.append(self._planning_text(planning))
         parts.append("PLAYBOOK:\n" + self.genome.slot("strategic_playbook.md"))
-        parts.append(
-            "PERSUASION FRAMING:\n" + self.genome.slot("persuasion_framer.md")
-        )
         return "\n\n".join(parts)
 
     def _action_context_text(
