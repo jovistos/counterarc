@@ -1193,6 +1193,8 @@ class AvalonEnvPlugin:
             "quest": int(self.env.turn),
             "round": round_index,
             "actor_in_team": actor in team,
+            "ballot_approve": bool(approved),
+            "team_approved": None,
         }
         obs_spec = ActionObservationSpec(
             actor_id=actor,
@@ -1542,7 +1544,8 @@ class AvalonEnvPlugin:
                     "team_size": len(team),
                     "quest": int(stage.metadata.get("quest", 0)),
                     "round": round_index,
-                    "approved": bool(approved),
+                    "ballot_approve": bool(ballots[seat]),
+                    "team_approved": bool(approved),
                     "actor_in_team": seat in team,
                 },
                 public=True,

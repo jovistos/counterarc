@@ -497,6 +497,55 @@ def test_task_zero_fail_soft_likelihood_and_taint_conditioned_vote_likelihoods()
         observer.world.close()
 
 
+def test_team_vote_domain_context_uses_clean_ballot_and_team_keys() -> None:
+    from counterarc.core.types import StageSpec
+
+    preset = {
+        "num_players": 5,
+        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
+        "quest_leader": 0,
+    }
+    plugin = AvalonEnvPlugin(preset)
+    vote_stage = StageSpec(
+        stage_id="vote_q0_r0_clean_keys",
+        kind="simultaneous",
+        actor_ids=tuple(plugin.seat_ids),
+        action_ids=("approve", "reject"),
+        metadata={
+            "phase": "team_vote",
+            "quest": 0,
+            "round": 0,
+            "team": ["seat_0", "seat_1"],
+            "step": 5,
+        },
+    )
+    for actor in plugin.seat_ids:
+        for candidate in plugin.legal_actions(actor, vote_stage):
+            context = candidate.metadata["domain_features"]
+            assert "approved" not in context
+            assert context["ballot_approve"] is (candidate.action_id == "approve")
+            assert context["team_approved"] is None
+
+    plugin.env.phase = 1
+    plugin.env.quest_team = frozenset({0, 1})
+    plugin._stage = vote_stage
+    decisions = tuple(
+        TurnDecision(
+            actor_id=seat,
+            stage_id=vote_stage.stage_id,
+            action_id="approve" if seat == "seat_0" else "reject",
+        )
+        for seat in plugin.seat_ids
+    )
+    events = plugin.apply(decisions)
+    vote_event = next(event for event in events if event.kind == "team_vote")
+    for observation in vote_event.payload["action_observations"]:
+        context = observation["domain_context"]
+        assert "approved" not in context
+        assert context["team_approved"] is False
+        assert context["ballot_approve"] is (observation["action"] == "approve")
+
+
 def test_merlin_round_zero_cover_option_preserved() -> None:
     preset = {
         "num_players": 5,
