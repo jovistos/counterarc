@@ -1469,10 +1469,22 @@ class CounterArcAgent:
             except Exception:  # noqa: BLE001 - prompt context is best-effort
                 context_text = None
         allowed_ids = [str(candidate.action_id) for candidate in allowed_actions]
+        planned_catastrophic_ids: set[str] = set()
+        if planning is not None:
+            planned_catastrophic_ids = {
+                plan.action_id
+                for plan in planning.candidates
+                if bool(plan.catastrophic)
+            }
+            planned_catastrophic_ids.update(
+                str(action_id)
+                for action_id in getattr(planning, "catastrophic_action_ids", ())
+            )
         non_catastrophic_ids = {
             str(candidate.action_id)
             for candidate in legal_actions
-            if not bool(candidate.metadata.get("catastrophic", False))
+            if not bool(candidate.catastrophic)
+            and str(candidate.action_id) not in planned_catastrophic_ids
         }
         if coordination_action is not None and coordination_action in non_catastrophic_ids:
             return coordination_action

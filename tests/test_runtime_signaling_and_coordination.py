@@ -459,3 +459,90 @@ def test_two_teammate_agents_prevent_double_sabotage_even_after_speech_and_domin
         agent_a.world.close()
         agent_b.world.close()
 
+
+
+def test_group_coordination_never_selects_a_catastrophic_candidate() -> None:
+    from counterarc.core.types import ObservationEvent, StageSpec
+
+    seat_ids = ("seat_0", "seat_1")
+    agent = CounterArcAgent(
+        "seat_0",
+        seat_ids=seat_ids,
+        public_space=ConstraintSpace.from_label_counts(
+            seat_ids, {"good": 1, "evil": 1}
+        ),
+        focal_space=ConstraintSpace.from_label_counts(
+            seat_ids,
+            {"good": 1, "evil": 1},
+            pinned_labels={"seat_0": ["evil"], "seat_1": ["good"]},
+        ),
+    )
+    try:
+        agent.observe(
+            [
+                ObservationEvent(
+                    event_id="init_evil_group",
+                    step=0,
+                    kind="role_reveal",
+                    summary="seat_0 and seat_1 share group membership.",
+                    scope="group",
+                    group_members=seat_ids,
+                    payload={"faction": "evil"},
+                )
+            ]
+        )
+        assert agent.coordinator is not None
+        history_token = agent.coordinator.public_history_token()
+        assignments = agent.coordinator.sabotage_assignments(
+            required_failures=1,
+            group_members=seat_ids,
+            on_team=seat_ids,
+            history_token=history_token,
+        )
+        assigned = assignments["seat_0"]
+        safe_action = "pass" if assigned == "fail" else "fail"
+        coordination_meta = {
+            "coordination": {
+                "required_failures": 1,
+                "on_team": list(seat_ids),
+                "fail_action": "fail",
+                "pass_action": "pass",
+            }
+        }
+
+        def _candidate(action_id: str, *, catastrophic: bool, value: float) -> ActionCandidate:
+            return ActionCandidate(
+                action_id=action_id,
+                label=action_id.title(),
+                catastrophic=catastrophic,
+                outcome_branches=(
+                    {
+                        "probability": 1.0,
+                        "leaf": {
+                            "value": value,
+                            "confidence": 1.0,
+                            "support": 1.0,
+                            "risk": 0.0,
+                        },
+                    },
+                ),
+                metadata=coordination_meta,
+            )
+
+        # The coordinator assigns `assigned` to this seat; mark exactly that
+        # action catastrophic and verify the selector routes around it.
+        candidates = [
+            _candidate(assigned, catastrophic=True, value=0.9),
+            _candidate(safe_action, catastrophic=False, value=0.1),
+        ]
+        stage = StageSpec(
+            stage_id="quest_vote_catastrophic",
+            kind="simultaneous",
+            actor_ids=seat_ids,
+            action_ids=("pass", "fail"),
+        )
+        choice = agent.select_action(stage, candidates, context={"step": 3})
+        assert choice == safe_action
+        assert choice != assigned
+    finally:
+        agent.world.close()
