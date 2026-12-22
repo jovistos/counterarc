@@ -59,7 +59,11 @@ $$c_{\min} \le \left| \{ j \in S : \omega_j \in T \} \right| \le c_{\max}.$$
 **Reading the Constraint**: Here $S \subseteq \mathcal{N}$ is the subset of seats involved in the event, $T \subseteq \mathcal{L}$ is the subset of hidden labels capable of producing the count, and $[c_{\min}, c_{\max}]$ bounds how many seats in $S$ hold labels in $T$ in world $\omega$. Conditioning on a `SubsetCountConstraint` is exact:
 - Every world $\omega \in \Omega$ violating the inequality has its log-weight set permanently to $-\infty$ ($P(\omega) = 0$), and the surviving worlds are renormalized in log-sum-exp form.
 - If the constraint comes from a **public** event (like a revealed quest result), the tracker applies it to **both** `public_space` and `focal_space`.
-- If the constraint comes from a **private** or **group** event (like Percival's private vision that exactly two specific seats hold `{Merlin, Morgana}`), the tracker applies it **only** to `focal_space`, leaving `public_space` untouched.
+- If the constraint comes from a **private** or **group** event (like Percival's private vision that exactly two specific seats hold `{Merlin, Morgana}`), the tracker applies it **only** to `focal_space` (and any matching `group` spaces), leaving `public_space` untouched.
+
+Beyond deterministic hard pruning, `HeterogeneousBeliefTracker` also supports two domain-general structural updates directly on `ConstraintSpace`:
+- **Binomial Subset-Count Likelihoods (`apply_subset_likelihood`)**: When an observed subset count $k$ is produced stochastically at per-target rate $q \in (0, 1)$ (rather than deterministically), each world with $c \ge k$ targets receives exact binomial likelihood $\binom{c}{k} q^k (1 - q)^{c - k}$ (and $0$ for $c < k$).
+- **Markovian State Transitions (`apply_markov_transition`)**: In dynamic environments where hidden intents or alliances can drift across turns (such as *Welfare Diplomacy*), a per-entity transition kernel or drift rate propagates matching belief spaces forward while optionally preserving eliminated states and holding pinned stationary entities fixed.
 
 ### Bridging From Logic to Behavior
 
