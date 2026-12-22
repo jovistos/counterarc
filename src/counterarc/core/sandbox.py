@@ -14,9 +14,10 @@ import ast
 import builtins
 import math
 import multiprocessing
+import numbers
 import signal
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from types import FrameType
 from typing import Any
@@ -149,6 +150,110 @@ def _restricted_import(
     return builtins.__import__(name, globals_, locals_, fromlist, level)  # type: ignore[arg-type]
 
 
+def safe_float(value: Any, default: Any = 0.0) -> float:
+    """Sanitizes a value to a finite float, falling back to a sanitized default."""
+    fallback = 0.0
+    if not isinstance(default, bool) and default is not None:
+        try:
+            candidate = float(default)
+        except (TypeError, ValueError):
+            candidate = 0.0
+        if math.isfinite(candidate):
+            fallback = candidate
+    if isinstance(value, bool) or value is None:
+        return fallback
+    try:
+        converted = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(converted):
+        return fallback
+    return converted
+
+
+def clamp(value: Any, lo: Any, hi: Any) -> float:
+    """Orders sanitized bounds and clamps ``value`` into the closed interval.
+
+    ``+inf`` maps to the ordered upper bound and ``-inf`` to the lower bound
+    before unusable values fall back to the lower bound.
+    """
+    lo_f, hi_f = sorted((safe_float(lo, 0.0), safe_float(hi, 0.0)))
+    if isinstance(value, bool) or value is None:
+        return lo_f
+    try:
+        converted = float(value)
+    except (TypeError, ValueError):
+        return lo_f
+    if math.isnan(converted):
+        return lo_f
+    if math.isinf(converted):
+        return hi_f if converted > 0.0 else lo_f
+    return max(lo_f, min(hi_f, converted))
+
+
+def num(mapping: Any, key: Any, default: Any = 0.0) -> float:
+    """Reads one finite float from a mapping with a sanitized default."""
+    fallback = safe_float(default, 0.0)
+    if not isinstance(mapping, Mapping):
+        return fallback
+    return safe_float(mapping.get(key, default), default)
+
+
+def saturate(value: Any, scale: Any = 1.0) -> float:
+    """Non-negative saturating transform ``v / (v + s)`` in ``[0.0, 1.0)``."""
+    s = max(1e-9, safe_float(scale, 1.0))
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    try:
+        converted = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if math.isnan(converted):
+        return 0.0
+    if math.isinf(converted):
+        return 1.0 if converted > 0.0 else 0.0
+    v = max(0.0, converted)
+    return min(v / (v + s), math.nextafter(1.0, 0.0))
+
+
+def signed_saturate(value: Any, scale: Any = 1.0) -> float:
+    """Odd saturating transform ``v / (|v| + s)`` in ``(-1.0, 1.0)``."""
+    s = max(1e-9, safe_float(scale, 1.0))
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    try:
+        converted = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if math.isnan(converted):
+        return 0.0
+    if math.isinf(converted):
+        return 1.0 if converted > 0.0 else -1.0
+    result = converted / (abs(converted) + s)
+    if result > 0.0:
+        return min(result, math.nextafter(1.0, 0.0))
+    if result < 0.0:
+        return max(result, math.nextafter(-1.0, 0.0))
+    return result
+
+
+def lerp(low: Any, high: Any, weight: Any) -> float:
+    """Linearly interpolates between sanitized endpoints by a clamped weight."""
+    lo_f = safe_float(low, 0.0)
+    hi_f = safe_float(high, 0.0)
+    return lo_f + clamp(weight, 0.0, 1.0) * (hi_f - lo_f)
+
+
+_MATH_PRELUDE: Mapping[str, Any] = {
+    "safe_float": safe_float,
+    "clamp": clamp,
+    "num": num,
+    "saturate": saturate,
+    "signed_saturate": signed_saturate,
+    "lerp": lerp,
+}
+
+
 def _safe_builtins() -> dict[str, Any]:
     result = {
         name: getattr(builtins, name)
@@ -156,6 +261,7 @@ def _safe_builtins() -> dict[str, Any]:
         if hasattr(builtins, name)
     }
     result["__import__"] = _restricted_import
+    result.update(_MATH_PRELUDE)
     return result
 
 
@@ -167,6 +273,43 @@ class SandboxValidation:
 
     def __bool__(self) -> bool:
         return self.ok
+
+
+def _bounded_number_error(
+    slot_name: str,
+    key: str,
+    value: Any,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+) -> str | None:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return f"{slot_name}: {key} must be a finite float, got {value!r}"
+    converted = float(value)
+    if not math.isfinite(converted):
+        return f"{slot_name}: {key} must be a finite float, got {value!r}"
+    if lo is not None and converted < lo:
+        return f"{slot_name}: {key} must be >= {lo}, got {value!r}"
+    if hi is not None and converted > hi:
+        return f"{slot_name}: {key} must be <= {hi}, got {value!r}"
+    return None
+
+
+def _unknown_return_key_error(
+    slot_name: str, mapping: Mapping[Any, Any], allowed: Collection[str]
+) -> str | None:
+    allowed_set = set(allowed)
+    unknown = [
+        repr(key)
+        for key in mapping
+        if not isinstance(key, str) or key not in allowed_set
+    ]
+    if not unknown:
+        return None
+    return (
+        f"{slot_name}: unknown return key(s) {', '.join(sorted(unknown))}; "
+        f"allowed keys: {', '.join(sorted(allowed_set))}"
+    )
 
 
 class SandboxValidator:
@@ -307,8 +450,20 @@ class SandboxValidator:
                         "table_action_share": 0.0,
                         "last_actor_action": None,
                         "last_table_action": None,
-                        "likelihood_spread": 0.75,
-                        "likelihood_tv_from_uniform": 0.38,
+                        "likelihood_spread": 0.40,
+                        "likelihood_tv_from_uniform": 0.20,
+                        "labels": ["good", "evil"],
+                        "label_likelihoods": {"good": 0.70, "evil": 0.30},
+                        "actor_prior": {"good": 0.5, "evil": 0.5},
+                        "actor_reliability": 0.0,
+                        "table_reliability": 0.0,
+                        "is_repeat_actor": False,
+                        "is_repeat_table": False,
+                        "table_surprise": 0.0,
+                        "consensus_excess": 0.0,
+                        "choice_freedom": 0.4,
+                        "space_entropy": 0.85,
+                        "is_actor_pinned": False,
                         "domain_context": {"round": 0},
                     },
                     {
@@ -326,8 +481,20 @@ class SandboxValidator:
                         "table_action_share": 0.75,
                         "last_actor_action": "call",
                         "last_table_action": "raise",
-                        "likelihood_spread": 0.12,
-                        "likelihood_tv_from_uniform": 0.06,
+                        "likelihood_spread": 0.04,
+                        "likelihood_tv_from_uniform": 0.02,
+                        "labels": ["good", "evil"],
+                        "label_likelihoods": {"good": 0.52, "evil": 0.48},
+                        "actor_prior": {"good": 0.6, "evil": 0.4},
+                        "actor_reliability": 0.625,
+                        "table_reliability": 0.5714285714285714,
+                        "is_repeat_actor": True,
+                        "is_repeat_table": False,
+                        "table_surprise": -0.4166666666666667,
+                        "consensus_excess": 0.05,
+                        "choice_freedom": 0.4,
+                        "space_entropy": 0.62,
+                        "is_actor_pinned": False,
                         "domain_context": {"round": 1},
                     },
                     {
@@ -345,8 +512,20 @@ class SandboxValidator:
                         "table_action_share": 0.6,
                         "last_actor_action": "reject",
                         "last_table_action": "approve",
-                        "likelihood_spread": 0.45,
-                        "likelihood_tv_from_uniform": 0.22,
+                        "likelihood_spread": 0.70,
+                        "likelihood_tv_from_uniform": 0.35,
+                        "labels": ["good", "evil"],
+                        "label_likelihoods": {"good": 0.85, "evil": 0.15},
+                        "actor_prior": {"good": 1.0, "evil": 0.0},
+                        "actor_reliability": 0.4,
+                        "table_reliability": 0.45454545454545453,
+                        "is_repeat_actor": False,
+                        "is_repeat_table": True,
+                        "table_surprise": -0.1,
+                        "consensus_excess": -0.1,
+                        "choice_freedom": 0.25,
+                        "space_entropy": 0.0,
+                        "is_actor_pinned": True,
                         "domain_context": {"round": 3, "quest": 2},
                     },
                     {
@@ -364,10 +543,35 @@ class SandboxValidator:
                         "table_action_share": 0.0,
                         "last_actor_action": "approve",
                         "last_table_action": "approve",
-                        "likelihood_spread": 0.55,
-                        "likelihood_tv_from_uniform": 0.28,
+                        "likelihood_spread": 0.20,
+                        "likelihood_tv_from_uniform": 0.13333333333333333,
+                        "labels": ["good", "evil", "neutral"],
+                        "label_likelihoods": {"good": 0.4, "evil": 0.4, "neutral": 0.2},
+                        "actor_prior": {"good": 0.3, "evil": 0.2, "neutral": 0.5},
+                        "actor_reliability": 0.4,
+                        "table_reliability": 0.0,
+                        "is_repeat_actor": False,
+                        "is_repeat_table": False,
+                        "table_surprise": 0.0,
+                        "consensus_excess": 0.0,
+                        "choice_freedom": 0.625,
+                        "space_entropy": 0.93,
+                        "is_actor_pinned": False,
                         "domain_context": {"round": 2},
                     },
+                )
+                likelihood_keys = {
+                    "evidence_sharpness",
+                    "strategic_bias",
+                    "noise_blend",
+                    "mixture_decay",
+                    "label_multipliers",
+                }
+                likelihood_bounds = (
+                    ("evidence_sharpness", 0.0, 4.0),
+                    ("strategic_bias", 0.25, 4.0),
+                    ("noise_blend", 0.0, 0.95),
+                    ("mixture_decay", 0.0, 0.50),
                 )
                 for sample in samples:
                     out = runner.call(slot_name, required, sample, timeout_s=timeout_s)
@@ -379,47 +583,66 @@ class SandboxValidator:
                             ),
                             functions=validation.functions,
                         )
-                    if "evidence_sharpness" in out:
-                        val = float(out["evidence_sharpness"])
-                        if isinstance(out["evidence_sharpness"], bool) or not math.isfinite(val) or val < 0.0:
+                    unknown_error = _unknown_return_key_error(
+                        slot_name, out, likelihood_keys
+                    )
+                    if unknown_error is not None:
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(unknown_error,),
+                            functions=validation.functions,
+                        )
+                    for key, lo, hi in likelihood_bounds:
+                        if key not in out:
+                            continue
+                        bound_error = _bounded_number_error(
+                            slot_name, key, out[key], lo=lo, hi=hi
+                        )
+                        if bound_error is not None:
+                            return SandboxValidation(
+                                ok=False,
+                                errors=(bound_error,),
+                                functions=validation.functions,
+                            )
+                    if "label_multipliers" in out:
+                        multipliers = out["label_multipliers"]
+                        if not isinstance(multipliers, Mapping):
                             return SandboxValidation(
                                 ok=False,
                                 errors=(
-                                    f"{slot_name}: evidence_sharpness must be finite >= 0.0, got {out['evidence_sharpness']!r}",
+                                    f"{slot_name}: label_multipliers must be a mapping of str -> finite float in [0.10, 10.0], got {type(multipliers).__name__}",
                                 ),
                                 functions=validation.functions,
                             )
-                    if "strategic_bias" in out:
-                        val = float(out["strategic_bias"])
-                        if isinstance(out["strategic_bias"], bool) or not math.isfinite(val) or val <= 0.0:
-                            return SandboxValidation(
-                                ok=False,
-                                errors=(
-                                    f"{slot_name}: strategic_bias must be finite > 0.0, got {out['strategic_bias']!r}",
-                                ),
-                                functions=validation.functions,
+                        for label, multiplier in multipliers.items():
+                            if not isinstance(label, str):
+                                return SandboxValidation(
+                                    ok=False,
+                                    errors=(
+                                        f"{slot_name}: label_multipliers keys must be str, got {label!r}",
+                                    ),
+                                    functions=validation.functions,
+                                )
+                            bound_error = _bounded_number_error(
+                                slot_name,
+                                f"label_multipliers[{label!r}]",
+                                multiplier,
+                                lo=0.10,
+                                hi=10.0,
                             )
-                    if "noise_blend" in out:
-                        val = float(out["noise_blend"])
-                        if (
-                            isinstance(out["noise_blend"], bool)
-                            or not math.isfinite(val)
-                            or val < 0.0
-                            or val > 1.0
-                        ):
-                            return SandboxValidation(
-                                ok=False,
-                                errors=(
-                                    f"{slot_name}: noise_blend must be finite in [0.0, 1.0], got {out['noise_blend']!r}",
-                                ),
-                                functions=validation.functions,
-                            )
+                            if bound_error is not None:
+                                return SandboxValidation(
+                                    ok=False,
+                                    errors=(bound_error,),
+                                    functions=validation.functions,
+                                )
             elif slot_name == "leaf_evaluator.py":
                 for sample_leaf in (
                     {
                         "value": 0.85,
                         "confidence": 0.9,
                         "support": 1.0,
+                        "support_weight": 1.0,
                         "risk": 0.1,
                         "outcome": "continue",
                         "branch_probability": 0.6,
@@ -431,6 +654,7 @@ class SandboxValidator:
                         "value": 0.4,
                         "confidence": 0.35,
                         "support": 0.5,
+                        "support_weight": 0.6667,
                         "risk": 0.75,
                         "outcome": "contested",
                         "branch_probability": 0.4,
@@ -442,6 +666,7 @@ class SandboxValidator:
                         "value": 0.0,
                         "confidence": 0.5,
                         "support": 1.0,
+                        "support_weight": 1.0,
                         "risk": 0.0,
                         "outcome": "neutral",
                         "branch_probability": 1.0,
@@ -473,12 +698,19 @@ class SandboxValidator:
                         {
                             "action_id": "act_strong",
                             "unconditional_signal": -0.05,
+                            "signal_lower": -0.10,
+                            "signal_upper": 0.0,
+                            "signal_width": 0.10,
                             "public_exposure": 0.05,
                             "ally_bonus": 0.02,
                             "commitment_breaches": 0,
                             "continuation_value": 0.75,
                             "continuation_lower": 0.65,
                             "continuation_upper": 0.85,
+                            "continuation_width": 0.20,
+                            "credal_width": 0.30,
+                            "safety_value": -0.10,
+                            "total_value": 0.70,
                             "expected_risk": 0.10,
                             "expected_confidence": 0.90,
                             "terminal_transition": False,
@@ -487,12 +719,19 @@ class SandboxValidator:
                         {
                             "action_id": "act_mid",
                             "unconditional_signal": -0.02,
+                            "signal_lower": -0.04,
+                            "signal_upper": 0.0,
+                            "signal_width": 0.04,
                             "public_exposure": 0.02,
                             "ally_bonus": 0.0,
                             "commitment_breaches": 0,
                             "continuation_value": 0.50,
                             "continuation_lower": 0.40,
                             "continuation_upper": 0.60,
+                            "continuation_width": 0.20,
+                            "credal_width": 0.24,
+                            "safety_value": -0.20,
+                            "total_value": 0.48,
                             "expected_risk": 0.20,
                             "expected_confidence": 0.80,
                             "terminal_transition": False,
@@ -501,12 +740,19 @@ class SandboxValidator:
                         {
                             "action_id": "act_risky",
                             "unconditional_signal": -0.35,
+                            "signal_lower": -0.50,
+                            "signal_upper": -0.20,
+                            "signal_width": 0.30,
                             "public_exposure": 0.35,
                             "ally_bonus": 0.0,
                             "commitment_breaches": 1,
                             "continuation_value": 0.20,
                             "continuation_lower": 0.05,
                             "continuation_upper": 0.35,
+                            "continuation_width": 0.30,
+                            "credal_width": 0.60,
+                            "safety_value": -1.70,
+                            "total_value": -0.15,
                             "expected_risk": 0.70,
                             "expected_confidence": 0.50,
                             "terminal_transition": True,
@@ -526,26 +772,97 @@ class SandboxValidator:
                         ),
                         functions=validation.functions,
                     )
-                if "credal_conservatism" in out:
-                    val = out["credal_conservatism"]
-                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or not (0.0 <= float(val) <= 1.0):
+                frontier_keys = {
+                    "credal_conservatism",
+                    "dominance_epsilon",
+                    "pareto_axes",
+                    "terminal_safety_penalty",
+                    "protect_top_priority",
+                    "priority_scores",
+                    "soft_veto_ids",
+                }
+                unknown_error = _unknown_return_key_error(slot_name, out, frontier_keys)
+                if unknown_error is not None:
+                    return SandboxValidation(
+                        ok=False,
+                        errors=(unknown_error,),
+                        functions=validation.functions,
+                    )
+                for key, lo, hi in (
+                    ("credal_conservatism", 0.0, 1.0),
+                    ("dominance_epsilon", 0.0, 10.0),
+                    ("terminal_safety_penalty", 0.0, 2.0),
+                ):
+                    if key not in out:
+                        continue
+                    bound_error = _bounded_number_error(
+                        slot_name, key, out[key], lo=lo, hi=hi
+                    )
+                    if bound_error is not None:
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(bound_error,),
+                            functions=validation.functions,
+                        )
+                if "pareto_axes" in out:
+                    axes = out["pareto_axes"]
+                    if (
+                        not isinstance(axes, Collection)
+                        or isinstance(axes, (str, bytes))
+                    ):
                         return SandboxValidation(
                             ok=False,
                             errors=(
-                                f"{slot_name}: credal_conservatism must be finite in [0.0, 1.0], got {val!r}",
+                                f"{slot_name}: pareto_axes must be a non-empty collection of str subset of signal/continuation/safety, got {axes!r}",
                             ),
                             functions=validation.functions,
                         )
-                if "dominance_epsilon" in out:
-                    val = out["dominance_epsilon"]
-                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)) or float(val) < 0.0:
+                    axis_values = list(axes)
+                    if not axis_values:
                         return SandboxValidation(
                             ok=False,
                             errors=(
-                                f"{slot_name}: dominance_epsilon must be finite >= 0.0, got {val!r}",
+                                f"{slot_name}: pareto_axes must be non-empty and include 'continuation', got {axes!r}",
                             ),
                             functions=validation.functions,
                         )
+                    if not all(isinstance(item, str) for item in axis_values):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: pareto_axes items must be str, got {axes!r}",
+                            ),
+                            functions=validation.functions,
+                        )
+                    if any(
+                        item not in {"signal", "continuation", "safety"}
+                        for item in axis_values
+                    ):
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: pareto_axes must be subset of signal/continuation/safety, got {axes!r}",
+                            ),
+                            functions=validation.functions,
+                        )
+                    if "continuation" not in axis_values:
+                        return SandboxValidation(
+                            ok=False,
+                            errors=(
+                                f"{slot_name}: pareto_axes must include 'continuation', got {axes!r}",
+                            ),
+                            functions=validation.functions,
+                        )
+                if "protect_top_priority" in out and not isinstance(
+                    out["protect_top_priority"], bool
+                ):
+                    return SandboxValidation(
+                        ok=False,
+                        errors=(
+                            f"{slot_name}: protect_top_priority must be bool, got {out['protect_top_priority']!r}",
+                        ),
+                        functions=validation.functions,
+                    )
                 if "priority_scores" in out:
                     scores = out["priority_scores"]
                     if not isinstance(scores, Mapping):
@@ -557,21 +874,34 @@ class SandboxValidator:
                             functions=validation.functions,
                         )
                     for k, v in scores.items():
-                        if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                        if not isinstance(k, str):
                             return SandboxValidation(
                                 ok=False,
                                 errors=(
-                                    f"{slot_name}: priority_scores must map str -> finite float, got {k!r}: {v!r}",
+                                    f"{slot_name}: priority_scores keys must be str, got {k!r}",
                                 ),
+                                functions=validation.functions,
+                            )
+                        bound_error = _bounded_number_error(
+                            slot_name, f"priority_scores[{k!r}]", v
+                        )
+                        if bound_error is not None:
+                            return SandboxValidation(
+                                ok=False,
+                                errors=(bound_error,),
                                 functions=validation.functions,
                             )
                 if "soft_veto_ids" in out:
                     vetoes = out["soft_veto_ids"]
-                    if not isinstance(vetoes, Sequence) or isinstance(vetoes, (str, bytes)) or not all(isinstance(item, str) for item in vetoes):
+                    if (
+                        not isinstance(vetoes, Collection)
+                        or isinstance(vetoes, (str, bytes))
+                        or not all(isinstance(item, str) for item in vetoes)
+                    ):
                         return SandboxValidation(
                             ok=False,
                             errors=(
-                                f"{slot_name}: soft_veto_ids must be list[str], got {vetoes!r}",
+                                f"{slot_name}: soft_veto_ids must be a collection of str, got {vetoes!r}",
                             ),
                             functions=validation.functions,
                         )
@@ -816,4 +1146,10 @@ __all__ = [
     "SandboxValidator",
     "SandboxViolation",
     "SandboxedSlotRunner",
+    "clamp",
+    "lerp",
+    "num",
+    "safe_float",
+    "saturate",
+    "signed_saturate",
 ]
