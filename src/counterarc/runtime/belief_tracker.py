@@ -30,7 +30,7 @@ from canonarc.tom import (
     revise_edge_credence,
 )
 
-from counterarc.core.sandbox import SandboxedSlotRunner
+from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float, saturate
 
 GroupSpaceMode = Literal["off", "own", "all"]
 GroupSpaceKind = Literal["own", "projected"]
@@ -192,7 +192,6 @@ class ActionObservation:
     approval: bool | None = None
     exposure_labels: tuple[str, ...] | None = None
     domain_context: Mapping[str, Any] = field(default_factory=dict)
-    context: Mapping[str, Any] = field(default_factory=dict)
     public: bool = True
     group_members: tuple[str, ...] = ()
     force_likelihood_update: bool = False
@@ -222,10 +221,7 @@ class ActionObservation:
                 "strategic_label_likelihoods",
                 {str(k): float(v) for k, v in self.strategic_label_likelihoods.items()},
             )
-        merged_ctx = dict(self.context)
-        merged_ctx.update(dict(self.domain_context))
-        object.__setattr__(self, "domain_context", merged_ctx)
-        object.__setattr__(self, "context", dict(merged_ctx))
+        object.__setattr__(self, "domain_context", dict(self.domain_context))
         object.__setattr__(self, "force_likelihood_update", bool(self.force_likelihood_update))
 
 
@@ -237,6 +233,17 @@ class ActorBeliefState:
     alpha: float
     approval_successes: int = 0
     approval_failures: int = 0
+
+
+@dataclass(frozen=True)
+class _Modulation:
+    """Clamped, finite Core modulation parameters returned by the genome slot."""
+
+    evidence_sharpness: float
+    strategic_bias: float
+    noise_blend: float
+    mixture_decay: float = 0.0
+    label_multipliers: Mapping[str, float] = field(default_factory=dict)
 
 
 def _world_probabilities(space: ConstraintSpace) -> np.ndarray:
@@ -352,6 +359,7 @@ class HeterogeneousBeliefTracker:
             raise ValueError("mixture_prior must have positive total mass")
         self.public_space = public_space.copy()
         self.focal_space = (focal_space or public_space).copy()
+        self._initial_log_capacity = math.log(max(2, self.public_space.support_size()))
         self.focal_id = str(focal_id)
         self.slot_runner = slot_runner
         self.likelihood_floor = float(likelihood_floor)
@@ -511,6 +519,13 @@ class HeterogeneousBeliefTracker:
         tv = 0.5 * sum(abs((v / total) - uniform_p) for v in vals)
         return max(0.0, spread), min(1.0, max(0.0, float(tv)))
 
+    def _capacity_entropy(self, space: ConstraintSpace) -> float:
+        """Prior-capacity-normalized entropy in ``[0.0, 1.0]``."""
+        if space.support_size() <= 1:
+            return 0.0
+        raw = space.entropy(normalized=False) / self._initial_log_capacity
+        return clamp(raw, 0.0, 1.0)
+
     def _modulation_payload(
         self,
         observation: ActionObservation,
@@ -527,27 +542,87 @@ class HeterogeneousBeliefTracker:
         table_count = int(ledger.table_counts.get(act, 0))
         table_total = int(ledger.table_total)
         spread, tv_uniform = self._intrinsic_diagnosticity(observation, space)
+        choice_count = len(observation.legal_actions)
+        actor_action_share = (
+            float(actor_count) / float(actor_total) if actor_total > 0 else 0.0
+        )
+        table_action_share = (
+            float(table_count) / float(table_total) if table_total > 0 else 0.0
+        )
+        labels = tuple(str(label) for label in space.labels)
+        raw_prior = space.marginals().get(actor, {})
+        actor_prior = {
+            label: safe_float(
+                raw_prior.get(label, 0.0) if isinstance(raw_prior, Mapping) else 0.0,
+                0.0,
+            )
+            for label in labels
+        }
+        source_likelihoods = (
+            observation.strategic_label_likelihoods
+            or observation.public_label_likelihoods
+        )
+        if source_likelihoods:
+            label_likelihoods = {
+                label: max(
+                    self.likelihood_floor,
+                    safe_float(
+                        source_likelihoods.get(label, self.likelihood_floor),
+                        self.likelihood_floor,
+                    ),
+                )
+                for label in labels
+            }
+        else:
+            uniform_weight = 1.0 / float(len(labels)) if labels else 0.0
+            label_likelihoods = {
+                label: max(self.likelihood_floor, uniform_weight) for label in labels
+            }
+        last_actor_action = ledger.last_actor_action.get(actor)
+        last_table_action = ledger.last_table_action
         return {
             "action": act,
             "actor_id": actor,
             "observer_id": str(observer_id),
             "space_kind": space_kind,
             "is_self_actor": bool(actor == str(observer_id)),
-            "choice_count": len(observation.legal_actions),
+            "choice_count": choice_count,
             "actor_action_count": actor_count,
             "actor_total_actions": actor_total,
-            "actor_action_share": (
-                float(actor_count) / float(actor_total) if actor_total > 0 else 0.0
-            ),
+            "actor_action_share": actor_action_share,
             "is_novel_for_actor": actor_count == 0,
             "table_action_count": table_count,
-            "table_action_share": (
-                float(table_count) / float(table_total) if table_total > 0 else 0.0
-            ),
-            "last_actor_action": ledger.last_actor_action.get(actor),
-            "last_table_action": ledger.last_table_action,
+            "table_action_share": table_action_share,
+            "last_actor_action": last_actor_action,
+            "last_table_action": last_table_action,
             "likelihood_spread": float(spread),
             "likelihood_tv_from_uniform": float(tv_uniform),
+            "labels": labels,
+            "label_likelihoods": label_likelihoods,
+            "actor_prior": actor_prior,
+            "actor_reliability": saturate(actor_total, 3.0),
+            "table_reliability": saturate(table_total, 6.0),
+            "is_repeat_actor": bool(
+                last_actor_action is not None and last_actor_action == act
+            ),
+            "is_repeat_table": bool(
+                last_table_action is not None and last_table_action == act
+            ),
+            "table_surprise": (
+                (1.0 / max(1, choice_count)) - table_action_share
+                if table_total > 0
+                else 0.0
+            ),
+            "consensus_excess": (
+                actor_action_share - table_action_share
+                if actor_total > 0 and table_total > 0
+                else 0.0
+            ),
+            "choice_freedom": saturate(max(0, choice_count - 1), 3.0),
+            "space_entropy": float(self._capacity_entropy(space)),
+            "is_actor_pinned": bool(
+                actor_prior and max(actor_prior.values()) >= 1.0 - 1e-9
+            ),
             "domain_context": dict(observation.domain_context),
         }
 
@@ -559,7 +634,7 @@ class HeterogeneousBeliefTracker:
         space_kind: Literal["public", "focal", "group"],
         observer_id: str,
         ledger: _ActionHistoryLedger,
-    ) -> tuple[float, float, float]:
+    ) -> _Modulation:
         """Calls ``likelihood_modulator.py`` and clamps to Core-safe finite bounds."""
         self._features_calls += 1
         raw = self.slot_runner.call(
@@ -575,22 +650,41 @@ class HeterogeneousBeliefTracker:
         )
         mapping = dict(raw) if isinstance(raw, Mapping) else {}
 
-        def _bounded(key: str, default: float, lo: float, hi: float) -> float:
-            val = mapping.get(key, default)
-            if isinstance(val, bool):
+        def _bounded(raw_value: Any, default: float, lo: float, hi: float) -> float:
+            if isinstance(raw_value, bool) or raw_value is None:
                 return default
             try:
-                f = float(val)
+                f = float(raw_value)
             except (TypeError, ValueError):
                 return default
             if not math.isfinite(f):
                 return default
             return max(lo, min(hi, f))
 
-        sharpness = _bounded("evidence_sharpness", 1.0, 0.0, 4.0)
-        strategic_bias = _bounded("strategic_bias", 1.0, 0.25, 4.0)
-        noise_blend = _bounded("noise_blend", 0.0, 0.0, 0.95)
-        return sharpness, strategic_bias, noise_blend
+        sharpness = _bounded(
+            mapping.get("evidence_sharpness", 1.0), 1.0, 0.0, 4.0
+        )
+        strategic_bias = _bounded(
+            mapping.get("strategic_bias", 1.0), 1.0, 0.25, 4.0
+        )
+        noise_blend = _bounded(mapping.get("noise_blend", 0.0), 0.0, 0.0, 0.95)
+        mixture_decay = _bounded(
+            mapping.get("mixture_decay", 0.0), 0.0, 0.0, 0.50
+        )
+        label_multipliers: dict[str, float] = {}
+        raw_multipliers = mapping.get("label_multipliers")
+        if isinstance(raw_multipliers, Mapping):
+            for label, value in raw_multipliers.items():
+                if not isinstance(label, str):
+                    continue
+                label_multipliers[label] = _bounded(value, 1.0, 0.10, 10.0)
+        return _Modulation(
+            evidence_sharpness=sharpness,
+            strategic_bias=strategic_bias,
+            noise_blend=noise_blend,
+            mixture_decay=mixture_decay,
+            label_multipliers=label_multipliers,
+        )
 
     def _raw_components(
         self,
@@ -643,22 +737,69 @@ class HeterogeneousBeliefTracker:
 
         return uniform, public, strategic
 
+    def _prior_weights(
+        self,
+        state: ActorBeliefState,
+        mixture_decay: float,
+    ) -> tuple[float, float, float]:
+        decay = clamp(mixture_decay, 0.0, 0.50)
+        w0, w1, w2 = state.mixture_weights
+        if decay <= 0.0:
+            return w0, w1, w2
+        prior0, prior1, prior2 = self._normalized_prior
+        return (
+            (1.0 - decay) * w0 + decay * prior0,
+            (1.0 - decay) * w1 + decay * prior1,
+            (1.0 - decay) * w2 + decay * prior2,
+        )
+
     def _tempered_mixture(
         self,
         observation: ActionObservation,
         space: ConstraintSpace,
         state: ActorBeliefState,
-        modulation: tuple[float, float, float],
+        modulation: _Modulation,
     ) -> np.ndarray:
         uniform, public, strategic = self._raw_components(observation, space)
-        sharpness, strategic_bias, noise_blend = modulation
-        w0, w1, w2 = state.mixture_weights
+        sharpness = modulation.evidence_sharpness
+        strategic_bias = modulation.strategic_bias
+        noise_blend = modulation.noise_blend
+        if modulation.label_multipliers:
+            actor_column = space.entities.index(observation.actor_id)
+            actor_labels = [
+                str(space.labels[int(label_index)])
+                for label_index in space.label_matrix[:, actor_column]
+            ]
+            multipliers = np.asarray(
+                [
+                    modulation.label_multipliers.get(label, 1.0)
+                    for label in actor_labels
+                ],
+                dtype=float,
+            )
+            if multipliers.size and not bool(np.all(multipliers == multipliers[0])):
+                tilted = strategic * multipliers
+                finite = np.isfinite(space.log_weights)
+                if not bool(finite.any()):
+                    finite = np.ones(space.log_weights.shape, dtype=bool)
+                mean_strategic = float(np.mean(strategic[finite]))
+                mean_tilted = float(np.mean(tilted[finite]))
+                if (
+                    mean_strategic > 0.0
+                    and mean_tilted > 0.0
+                    and math.isfinite(mean_tilted)
+                ):
+                    strategic = np.maximum(
+                        self.likelihood_floor,
+                        tilted * (mean_strategic / mean_tilted),
+                    )
+        w0, w1, w2 = self._prior_weights(state, modulation.mixture_decay)
         w2_tilted = w2 * strategic_bias
         w_total = w0 + w1 + w2_tilted
         if w_total > 0.0 and math.isfinite(w_total):
             n0, n1, n2 = w0 / w_total, w1 / w_total, w2_tilted / w_total
         else:
-            n0, n1, n2 = state.mixture_weights
+            n0, n1, n2 = w0, w1, w2
         raw_mix = n0 * uniform + n1 * public + n2 * strategic
         blended = (1.0 - noise_blend) * raw_mix + noise_blend * uniform
         safe = np.maximum(blended, self.likelihood_floor)
@@ -672,6 +813,7 @@ class HeterogeneousBeliefTracker:
         space: ConstraintSpace,
         *,
         states: dict[str, ActorBeliefState] | None = None,
+        mixture_decay: float = 0.0,
     ) -> ActorBeliefState:
         """Updates online actor mixture weights using strictly normalized Bayesian evidences."""
         target_states = self._states if states is None else states
@@ -685,7 +827,9 @@ class HeterogeneousBeliefTracker:
             ],
             dtype=float,
         )
-        old_weights = np.asarray(state.mixture_weights, dtype=float)
+        old_weights = np.asarray(
+            self._prior_weights(state, mixture_decay), dtype=float
+        )
         updated = old_weights * evidences
         total = float(updated.sum())
         if not math.isfinite(total) or total <= 0.0:
@@ -857,7 +1001,9 @@ class HeterogeneousBeliefTracker:
         focal_likelihoods = self._tempered_mixture(
             observation, self.focal_space, focal_state, focal_mod
         )
-        new_state = self._update_actor_state_from_space(observation, prior_focal)
+        new_state = self._update_actor_state_from_space(
+            observation, prior_focal, mixture_decay=focal_mod.mixture_decay
+        )
         if observation.public:
             pub_state = self._ensure_actor_in(self._public_states, observation.actor_id)
             pub_mod = self._modulate(
@@ -872,7 +1018,10 @@ class HeterogeneousBeliefTracker:
                 observation, self.public_space, pub_state, pub_mod
             )
             self._update_actor_state_from_space(
-                observation, prior_pub, states=self._public_states
+                observation,
+                prior_pub,
+                states=self._public_states,
+                mixture_decay=pub_mod.mixture_decay,
             )
             self.public_space.apply_world_likelihoods(
                 public_likelihoods, likelihood_floor=self.likelihood_floor
@@ -906,6 +1055,7 @@ class HeterogeneousBeliefTracker:
                 observation,
                 prior_grp,
                 states=managed.states,
+                mixture_decay=grp_mod.mixture_decay,
             )
             managed.space.apply_world_likelihoods(
                 grp_likelihoods, likelihood_floor=self.likelihood_floor
@@ -1301,7 +1451,7 @@ class HeterogeneousBeliefTracker:
         **kwargs: Any,
     ) -> GoalInferenceResult | None:
         """Runs POV-nested goal inversion on high-entropy dialogue turns."""
-        if self.focal_space.entropy(normalized=True) < float(entropy_threshold):
+        if self._capacity_entropy(self.focal_space) < float(entropy_threshold):
             return None
         return infer_actor_goals(
             timeline,
@@ -1315,11 +1465,11 @@ class HeterogeneousBeliefTracker:
 
     def entropies(self) -> dict[str, float]:
         result = {
-            "public": float(self.public_space.entropy(normalized=True)),
-            "focal": float(self.focal_space.entropy(normalized=True)),
+            "public": float(self._capacity_entropy(self.public_space)),
+            "focal": float(self._capacity_entropy(self.focal_space)),
         }
         for space_id, managed in self._group_spaces.items():
-            result[space_id] = float(managed.space.entropy(normalized=True))
+            result[space_id] = float(self._capacity_entropy(managed.space))
         return result
 
     def posterior(self, space: str = "focal") -> dict[str, dict[str, float]]:
