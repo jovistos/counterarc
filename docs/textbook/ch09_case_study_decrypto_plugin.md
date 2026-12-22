@@ -76,7 +76,7 @@ Remember from Notation Conventions (Preface) that $\mathcal{L}$ is a finite set 
 - **`decoder` style labels**: `{decoder_literal, decoder_associative}` (Does Bob match clues conservatively by direct lexical similarity or broadly across loose associations?)
 - **`interceptor` style labels**: `{interceptor_history, interceptor_global}` (Does Eve rely strictly on cross-round digit-cluster history, or aggressively guess Round-1/unseen digit patterns via global clue geometry?)
 
-This gives $|\Omega| = 3 \times 2 \times 2 = 12$ joint behavioral-style worlds! Every clue transmission and code guess emits `ActionObservation` likelihoods over these style labels. As rounds progress, `HeterogeneousBeliefTracker` learns online whether Alice is playing cryptically or directly, and whether Eve is clustering history aggressively—keeping dual-space shifts, $L_0/L_1/L_2$ mixtures, and the `1 - Brier` calibration objective completely unified across social deduction and semantic encryption!
+This gives $|\Omega| = 3 \times 2 \times 2 = 12$ joint behavioral-style worlds! Every clue transmission and code guess emits canonical `ActionObservationSpec` likelihoods over these style labels (identical across lookahead preview and commit). As rounds progress, `HeterogeneousBeliefTracker` learns online whether Alice is playing cryptically or directly, and whether Eve is clustering history aggressively—keeping dual-space shifts, $L_0/L_1/L_2$ mixtures, and the `1 - Brier` calibration objective completely unified across social deduction and semantic encryption!
 
 ### 9.2.4 Three-Tier Pragmatic Belief Lattice (`--group-spaces own`: `group:encoder|decoder`)
 
