@@ -207,7 +207,13 @@ def test_benchmark_critiques_worlds_and_archives_psro_matrix(
     benchmark = AvalonBenchmark(opponent="naive", archive=archive)
     result = benchmark.evaluate(GEN0_GENOME, presets)
     assert result.worlds
-    assert any("world" in case.metadata for case in result.reflective_cases)
+    # Dealer role grants and synthetic group markers are intentionally filtered
+    # by the critic, so world-scoped cases must never leak those false positives.
+    assert not any(
+        case.category == "deception_started"
+        for case in result.reflective_cases
+        if case.metadata.get("source") in {"omniscient", "focal"}
+    )
     ref = archive.write_candidate(
         GEN0_GENOME,
         generation=0,

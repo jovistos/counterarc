@@ -89,6 +89,7 @@ def test_critic_compiles_turning_points_issues_contradictions_and_calibration() 
                         episode_id="secret_ep",
                         predicate="secret",
                         summary="A hidden secret reached the table.",
+                        participants={"a": "actor"},
                         witnesses=["a"],
                     )
                 ],
@@ -143,6 +144,157 @@ def test_critic_compiles_turning_points_issues_contradictions_and_calibration() 
         assert "likelihood_modulator.py" in slots  # calibration + terminal miss
         assert any("diagnostic" not in case.category for case in cases)
         assert len(cases) >= 5
+    finally:
+        world.close()
+
+
+def test_critic_filters_internal_inference_edges_and_group_entity_markers() -> None:
+    world = World(":memory:")
+    try:
+        timeline = world.timeline("main")
+        timeline.commit_step(
+            1,
+            delta=StepDelta(
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["a"],
+                        target_type="edge",
+                        target_key="a:stance->b",
+                        source="inference",
+                        believed_payload={"stance": "hostile"},
+                        is_deceptive=True,
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["a"],
+                        target_type="entity",
+                        target_key="group:a|b",
+                        source="inference",
+                        believed_payload={"group_members": ["a", "b"]},
+                    ),
+                ],
+            ),
+        )
+        report = EpistemicCritic().critique_report(world, "main", focal_id="a")
+        assert report.metadata["raw_turning_point_count"] >= 2
+        assert report.turning_point_count == 0
+        assert not any(
+            case.category == "deception_started" for case in report.cases
+        )
+        assert not any(
+            "a:stance->b" in case.summary or "group:a|b" in case.summary
+            for case in report.cases
+        )
+    finally:
+        world.close()
+
+
+def test_critic_filters_group_dispatches_and_dealer_grants_but_keeps_authored_secrets() -> None:
+    world = World(":memory:")
+    try:
+        timeline = world.timeline("main")
+        timeline.commit_step(
+            1,
+            delta=StepDelta(
+                episodes=[
+                    EpisodeInput(
+                        episode_id="bilateral_press_a_b_s1",
+                        predicate="group_speech",
+                        summary="[Private a -> b] DMZ offer.",
+                        participants={"a": "actor"},
+                        witnesses=["a", "b"],
+                    ),
+                    EpisodeInput(
+                        episode_id="secret_code_t0_s1",
+                        predicate="secret_code",
+                        summary="Round 1 secret code from the dealer.",
+                    ),
+                    EpisodeInput(
+                        episode_id="secret_dealer_flagged",
+                        predicate="event",
+                        summary="A flagged dealer grant.",
+                        participants={"a": "actor"},
+                        witnesses=["a"],
+                    ),
+                    EpisodeInput(
+                        episode_id="authored_secret",
+                        predicate="secret",
+                        summary="a privately confided a plan.",
+                        participants={"a": "actor"},
+                        witnesses=["a"],
+                    ),
+                ],
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="group",
+                        group_members=["a", "b"],
+                        target_type="episode",
+                        target_key="bilateral_press_a_b_s1",
+                        source="testimony",
+                        believed_payload={
+                            "summary": "[Private a -> b] DMZ offer.",
+                            "group_members": ["a", "b"],
+                        },
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["a"],
+                        target_type="episode",
+                        target_key="secret_code_t0_s1",
+                        source="perception",
+                        believed_payload={"summary": "Round 1 secret code from the dealer."},
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["a"],
+                        target_type="episode",
+                        target_key="secret_dealer_flagged",
+                        source="perception",
+                        believed_payload={
+                            "summary": "A flagged dealer grant.",
+                            "dealer_grant": True,
+                        },
+                    ),
+                    EpistemicUpdate(
+                        scope="chain",
+                        observer_chain=["a"],
+                        target_type="episode",
+                        target_key="authored_secret",
+                        source="perception",
+                        believed_payload={"summary": "a privately confided a plan."},
+                    ),
+                ],
+            ),
+        )
+        timeline.commit_step(
+            2,
+            delta=StepDelta(
+                epistemic_updates=[
+                    EpistemicUpdate(
+                        scope="public",
+                        target_type="episode",
+                        target_key="authored_secret",
+                        source="testimony",
+                        believed_payload={"summary": "a privately confided a plan."},
+                    )
+                ]
+            ),
+        )
+        report = EpistemicCritic().critique_report(world, "main", focal_id="a")
+        assert report.metadata["raw_turning_point_count"] >= 4
+        assert report.turning_point_count == 2
+        kept = {(case.category, case.step): case.summary for case in report.cases}
+        assert ("gap_opened", 1) in kept
+        assert "authored_secret" in kept[("gap_opened", 1)]
+        assert ("gap_closed", 2) in kept
+        assert "authored_secret" in kept[("gap_closed", 2)]
+        for target in (
+            "bilateral_press_a_b_s1",
+            "secret_code_t0_s1",
+            "secret_dealer_flagged",
+        ):
+            assert not any(target in case.summary for case in report.cases)
     finally:
         world.close()
 
