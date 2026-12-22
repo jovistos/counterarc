@@ -118,6 +118,8 @@ def test_match_loss_cases_include_public_events_and_detect_terminal_identificati
 
     assert "5p_standard_first_merlin_cover_persuasion" in by_id
     assert "assassinated Merlin" in by_id["5p_standard_first_good_loss_playbook"].summary
+    assert by_id["5p_standard_first_good_loss_frontier"].target_slot == "frontier_policy.py"
+    assert by_id["5p_standard_first_good_loss_rollout"].target_slot == "leaf_evaluator.py"
     assert "5p_standard_second_assassin_miss_belief" in by_id
     assert "misidentified Merlin" in by_id["5p_standard_second_evil_loss_playbook"].summary
     for case in cases:
