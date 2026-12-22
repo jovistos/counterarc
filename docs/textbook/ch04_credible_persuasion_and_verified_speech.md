@@ -5,7 +5,7 @@
 > 1. Articulate the Persuasion Paradox—the structural conflict between private utility and public plausibility in strategic communication.
 > 2. Trace how `CrediblePersuasionFramer` selects focal goals lexicographically, retrieves public-only evidence, and extracts structured commitments.
 > 3. Distinguish the four hard verification rules that audit every candidate public utterance before broadcast.
-> 4. Walk through the multi-stage zero-leak speech pipeline (best-of-$N$ drafting, boundary cleanup, read-only preflight verification, deterministic sanitization, and safe fallback) and explain how sanitization counts still feed evolutionary learning.
+> 4. Walk through the multi-stage zero-leak speech pipeline (speech-only modality isolation, harness-scaffolding confidentiality, best-of-$N$ drafting, boundary cleanup, read-only preflight verification, deterministic sanitization, and safe fallback) and explain how sanitization counts still feed evolutionary learning.
 
 *Chapters 1 through 3 completed the silent half of an agent's turn: perceiving scoped events inside an isolated `World`, updating parallel `public_space` and `focal_space` posteriors, coordinating silently with group partners, and filtering legal actions down to the Pareto-undominated frontier. Now our agent must open its mouth and **speak to the table**. Natural language is where standard LLM agents hemorrhage secrets fastest—not only by blurting out forbidden role cards, but by making arguments so suspiciously omniscient or self-contradictory that attentive listeners immediately see through their cover. This chapter closes Part I of the book by showing how CounterArc turns public speech from an unstructured free-for-all into an **intent-first, public-evidence-grounded, provably leak-free** discipline.*
 
@@ -120,7 +120,11 @@ flowchart TD
 
 To see why each stage exists—especially the **read-only preflight pass** before `StepRunner` commit—let us follow an imperfect draft through the gauntlet:
 
-1. **Drafting & Stage 1 (Boundary Cleanup)**: The LLM generates $N$ candidate drafts (Candidate 0 deterministically at $T = 0.0$, additional candidates at $T = 0.7$ for expressive variety). Suppose a draft says:
+1. **Modality-Isolated Drafting, Harness Confidentiality & Stage 1 (Boundary Cleanup)**: Two architectural safeguards govern the speech prompt itself before a single token is sampled:
+   - **Strict Speech-Stage Modality Separation**: `persuasion_framer.md` is injected under `PERSUASION FRAMING:` **exclusively on speech stages** (alongside `strategic_playbook.md` and `CrediblePersuasionFramer`'s public-evidence brief). Discrete action-selection prompts receive `PLAYBOOK:` (`strategic_playbook.md`) only—preventing rhetorical persuasion directives from distorting voting, betting, or team-selection decisions!
+   - **Fixed Harness-Scaffolding Confidentiality**: Core's immutable speech system prompt explicitly forbids quoting, citing, or referring to internal harness telemetry—such as `ConstraintSpace` posteriors, entropy scores, speculative planner scores, or group coordination role tags—so the speaker sounds like an authentic participant rather than leaking its own cognitive scaffolding.
+
+   Under these guards, the LLM generates $N$ candidate drafts (Candidate 0 deterministically at $T = 0.0$, additional candidates at $T = 0.7$ for expressive variety). Suppose a draft says:
    > *"Based on Mission 1 failing with Seat 2 on the roster, we should exclude Seat 2. Also, since Night 0 showed me Seat 4 is untrustworthy, keep Seat 4 off too."*
    Stage 1 strips any explicit banned role cards or secret codewords immediately at the plugin boundary.
 2. **Stage 2 (Read-Only Preflight Audit)**: Before touching the real timeline, CounterArc runs all four hard verification rules in read-only mode. Sentence 1 passes cleanly (Mission 1's failure is in `POVSpec.public()`!). Sentence 2 triggers an `error` on `DeterministicPOVLeakRule` / `ObserverInferenceProbeRule`, pinpointing the offending span referencing `"Night 0"` and unsupported secret knowledge of Seat 4.
@@ -169,7 +173,7 @@ With a single agent now able to perceive, believe, plan, coordinate, and speak s
 - Intent-first credible persuasion framing, lexicographic goal selection, and commitment recording: [`src/counterarc/runtime/persuasion.py`](../../src/counterarc/runtime/persuasion.py)
 - Verified speech pipeline, read-only preflight audit, and deterministic sanitization loop: [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py)
 - Domain-specific deterministic sanitizers: [`src/counterarc/plugins/avalon/sanitizer.py`](../../src/counterarc/plugins/avalon/sanitizer.py) and [`src/counterarc/plugins/decrypto/sanitizer.py`](../../src/counterarc/plugins/decrypto/sanitizer.py)
-- Zero-leak verification test suites: [`tests/test_avalon_plugin_and_zero_leak.py`](../../tests/test_avalon_plugin_and_zero_leak.py) and [`tests/test_decrypto_plugin_and_zero_leak.py`](../../tests/test_decrypto_plugin_and_zero_leak.py)
+- Zero-leak verification and modality-isolation test suites: [`tests/test_harness_modality.py`](../../tests/test_harness_modality.py), [`tests/test_avalon_plugin_and_zero_leak.py`](../../tests/test_avalon_plugin_and_zero_leak.py), and [`tests/test_decrypto_plugin_and_zero_leak.py`](../../tests/test_decrypto_plugin_and_zero_leak.py)
 
 ---
 
