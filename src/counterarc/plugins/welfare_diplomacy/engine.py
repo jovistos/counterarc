@@ -2476,17 +2476,65 @@ class WelfareDiplomacyGame:
         _ = power
         return True
 
+    def unit_can_reach_any_province(
+        self,
+        unit_code: str,
+        from_code: str,
+        target_codes: set[str] | frozenset[str],
+    ) -> set[str]:
+        """Returns which base province codes in ``target_codes`` a unit at ``from_code`` can enter in 1 move."""
+        if not target_codes:
+            return set()
+        u_type = UnitTypes.TROOP if unit_code == "A" else UnitTypes.FLEET
+        try:
+            terr_name = self.code_to_territory(from_code, unit_type=u_type)
+        except WelfareDiplomacyEnvException:
+            return set()
+        dummy_unit = Unit(u_type, terr_name)
+        reachable: set[str] = set()
+        for adj_name in self.game_map.adjacency.get(terr_name, ()):
+            parent = self.game_map.relevant_name_for_territory(adj_name)
+            code = PROVINCE_TO_CODE.get(parent, "")
+            if code in target_codes and unit_can_enter(
+                self.game_map, dummy_unit, self.game_map.name_map[adj_name]
+            ):
+                reachable.add(code)
+        return reachable
+
+    def threatened_centers_codes(self, power_name: str) -> set[str]:
+        """Returns owned SC codes of ``power_name`` currently reachable in 1 move by any foreign unit."""
+        own_codes = set(self.power_centers_codes(power_name))
+        if not own_codes:
+            return set()
+        threatened: set[str] = set()
+        for other_power, player in self.players.items():
+            if other_power == power_name:
+                continue
+            for enemy_unit in player.units:
+                for adj_name in self.game_map.adjacency.get(enemy_unit.position, ()):
+                    parent = self.game_map.relevant_name_for_territory(adj_name)
+                    code = PROVINCE_TO_CODE.get(parent, "")
+                    if code in own_codes and unit_can_enter(
+                        self.game_map, enemy_unit, self.game_map.name_map[adj_name]
+                    ):
+                        threatened.add(code)
+        return threatened
+
     def _select_diverse_movement_slates(
         self,
         power: str,
         slates: Sequence[tuple[str, ...]],
         max_slates: int,
     ) -> list[tuple[str, ...]]:
-        """Preserves tactical diversity (hold, SC expansion, support, defense, attack)."""
+        """Preserves tactical diversity (SC capture/hold, 1-hop SC approach, defense, support, attack)."""
         all_scs = {PROVINCE_TO_CODE[s] for s in self.ownership_map.supply_map.supply_centers}
         own_scs = set(self.power_centers_codes(power))
         unowned_scs = set(self.unowned_centers_codes())
         enemy_scs = all_scs - own_scs - unowned_scs
+        own_unit_locs = {
+            PROVINCE_TO_CODE[self.game_map.relevant_name_for_territory(u.position)]
+            for u in self.players[power].units
+        }
 
         def priority(slate: tuple[str, ...]) -> tuple[float, str]:
             score = 0.0
@@ -2494,18 +2542,28 @@ class WelfareDiplomacyGame:
                 score += 100.0  # Always retain pure defensive Hold slate
             for order in slate:
                 toks = order.split()
-                if len(toks) == 4 and toks[2] == "-":
-                    dst = toks[3].split("/")[0]
+                src = toks[1].split("/")[0] if len(toks) >= 2 else ""
+                if len(toks) == 3 and toks[2] == "H":
+                    if src in unowned_scs:
+                        score += 6.5  # Holding an occupied unowned SC in Fall claims it
+                elif len(toks) == 4 and toks[2] == "-":
+                    dst_raw = toks[3]
+                    dst = dst_raw.split("/")[0]
                     if dst in unowned_scs:
-                        score += 6.0
+                        score += 6.5
                     elif dst in enemy_scs:
                         score += 4.5
+                    elif self.unit_can_reach_any_province(toks[0], dst_raw, unowned_scs):
+                        score += 5.2  # 1-hop approach toward unowned SC (e.g. PIC->BEL, TYS->TUN)
                     elif dst in own_scs:
                         score += 2.5
                     else:
                         score += 1.5
                 elif len(toks) >= 5 and toks[2] == "S":
-                    score += 5.0
+                    if src in unowned_scs:
+                        score += 5.5
+                    sup_src = toks[4].split("/")[0]
+                    score += 4.4 if sup_src in own_unit_locs else 3.0
             return (-score, " ; ".join(slate))
 
         ranked = sorted(slates, key=priority)
