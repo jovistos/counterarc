@@ -128,11 +128,27 @@ def test_quest_constraints_are_consistent_after_two_failo_quest() -> None:
     constraint = plugin.constraint_history()[-1]
     assert constraint.min_count == 2
     assert set(constraint.target_labels) == set(EVIL_LABELS)
-    for space in (plugin.public_space, *plugin.focal_role_spaces.values()):
-        assert not space.conflict_detected
-        for assignment in space.assignments:
-            assert sum(1 for member in team if assignment[member] in EVIL_LABELS) >= 2
-        assert space.support_size() > 0
+    agents = {
+        seat: CounterArcAgent(
+            seat,
+            seat_ids=plugin.participants(),
+            fact_predicates=plugin.fact_predicates,
+            public_space=plugin.public_space,
+            focal_space=plugin.focal_space(seat),
+        )
+        for seat in plugin.participants()
+    }
+    from counterarc.core.match import observations_for_seat
+
+    for seat, agent in agents.items():
+        agent.observe(observations_for_seat(events, seat))
+        tracker = agent.belief_tracker
+        assert tracker is not None
+        for space in (tracker.public_space, tracker.focal_space):
+            assert not space.conflict_detected
+            for assignment in space.assignments:
+                assert sum(1 for member in team if assignment[member] in EVIL_LABELS) >= 2
+            assert space.support_size() > 0
     _ = roles
 
 
@@ -405,7 +421,7 @@ def test_credal_shield_keeps_uncertain_servant_choices_and_prunes_provably_taint
     plugin.env.phase = 0
     plugin.env.quest_leader = 3
     prop_stage = plugin._build_proposal_stage(20)
-    prop_candidates = plugin.legal_actions("seat_3", prop_stage)
+    prop_candidates = plugin.legal_actions("seat_3", prop_stage, belief_view=servant.belief_view())
     prop_plan = servant.planner.evaluate(prop_candidates, step=20, actor_id="seat_3")
     kept_proposals = {c.action_id for c in prop_plan.candidates}
     assert "propose:1,3" not in kept_proposals
@@ -418,7 +434,9 @@ def test_credal_shield_keeps_uncertain_servant_choices_and_prunes_provably_taint
         plugin.env.phase = 1
         plugin.env.quest_team = frozenset({1, 3})
         tainted_vote_stage = plugin._build_team_vote_stage(30 + rnd)
-        tainted_cands = plugin.legal_actions("seat_3", tainted_vote_stage)
+        tainted_cands = plugin.legal_actions(
+            "seat_3", tainted_vote_stage, belief_view=servant.belief_view()
+        )
         tainted_plan = servant.planner.evaluate(tainted_cands, step=30 + rnd, actor_id="seat_3")
         rej_plan = tainted_plan.by_id("reject")
         app_plan = tainted_plan.by_id("approve")
@@ -433,36 +451,50 @@ def test_task_zero_fail_soft_likelihood_and_taint_conditioned_vote_likelihoods()
         "quest_leader": 0,
     }
     plugin = AvalonEnvPlugin(preset)
-    prior_evil_0 = sum(
-        plugin.public_posterior()["seat_0"].get(lbl, 0.0) for lbl in EVIL_LABELS
+    observer = CounterArcAgent(
+        "seat_2",
+        seat_ids=plugin.participants(),
+        public_space=plugin.public_space,
+        focal_space=plugin.focal_space("seat_2"),
     )
-
-    # Task 1 succeeds with [seat_0, seat_3] (0 failures): soft likelihood must reduce P(evil).
-    plugin.env.phase = 2
-    plugin.env.turn = 0
-    plugin.env.quest_team = frozenset({0, 3})
-    q1 = plugin.current_stage()
-    assert q1 is not None
-    plugin.apply(
-        (
-            TurnDecision(actor_id="seat_0", stage_id=q1.stage_id, action_id="pass"),
-            TurnDecision(actor_id="seat_3", stage_id=q1.stage_id, action_id="pass"),
+    try:
+        assert observer.belief_tracker is not None
+        prior_evil_0 = sum(
+            observer.belief_tracker.posterior("public")["seat_0"].get(lbl, 0.0)
+            for lbl in EVIL_LABELS
         )
-    )
-    post_clean_evil_0 = sum(
-        plugin.public_posterior()["seat_0"].get(lbl, 0.0) for lbl in EVIL_LABELS
-    )
-    assert post_clean_evil_0 < prior_evil_0
 
-    # Off-team approval of a 3-player team in 5p (impossible to be all-Good if voter is Good)
-    # must assign higher likelihood to Evil than Good/Merlin, and differentiate Merlin from Servant.
-    likes_app = plugin._action_label_likelihoods(
-        actor="seat_2",
-        team=("seat_0", "seat_1", "seat_3"),
-        action_kind="vote_approve",
-        round_index=0,
-    )
-    assert likes_app["Assassin"] > likes_app["Servant"] > likes_app["Merlin"]
+        # Task 1 succeeds with [seat_0, seat_3] (0 failures): soft likelihood must reduce P(evil).
+        plugin.env.phase = 2
+        plugin.env.turn = 0
+        plugin.env.quest_team = frozenset({0, 3})
+        q1 = plugin.current_stage()
+        assert q1 is not None
+        events = plugin.apply(
+            (
+                TurnDecision(actor_id="seat_0", stage_id=q1.stage_id, action_id="pass"),
+                TurnDecision(actor_id="seat_3", stage_id=q1.stage_id, action_id="pass"),
+            )
+        )
+        observer.observe(events)
+        post_clean_evil_0 = sum(
+            observer.belief_tracker.posterior("public")["seat_0"].get(lbl, 0.0)
+            for lbl in EVIL_LABELS
+        )
+        assert post_clean_evil_0 < prior_evil_0
+
+        # Off-team approval of a 3-player team in 5p (impossible to be all-Good if voter is Good)
+        # must assign higher likelihood to Evil than Good/Merlin, and differentiate Merlin from Servant.
+        likes_app = plugin._action_label_likelihoods(
+            actor="seat_2",
+            team=("seat_0", "seat_1", "seat_3"),
+            action_kind="vote_approve",
+            round_index=0,
+            belief_view=observer.belief_view(),
+        )
+        assert likes_app["Assassin"] > likes_app["Servant"] > likes_app["Merlin"]
+    finally:
+        observer.world.close()
 
 
 def test_merlin_round_zero_cover_option_preserved() -> None:

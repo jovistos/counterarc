@@ -89,28 +89,43 @@ def test_bayesian_card_removal_after_public_card_reveal() -> None:
             "seed": 0,
         }
     )
+    agents = _agents(plugin)
+    from counterarc.core.match import observations_for_seat
+
+    for seat, agent in agents.items():
+        agent.observe(plugin.initial_observations(seat))
+
     # Before public card reveal: focal_space assigns 1.0 to own card.
-    m0 = plugin.focal_space("player_0").marginals()
+    t0 = agents["player_0"].belief_tracker
+    t1 = agents["player_1"].belief_tracker
+    assert t0 is not None and t1 is not None
+    m0 = t0.focal_space.marginals()
     assert m0["player_0"]["SK"] == pytest.approx(1.0)
     assert m0["player_1"]["SQ"] > 0.0
 
     # Complete round 0 (call -> check) to reveal public card SQ.
     s1 = plugin.current_stage()
     assert s1 is not None
-    plugin.apply((TurnDecision(actor_id="player_0", stage_id=s1.stage_id, action_id="call"),))
+    e1 = plugin.apply((TurnDecision(actor_id="player_0", stage_id=s1.stage_id, action_id="call"),))
+    for seat, agent in agents.items():
+        agent.observe(observations_for_seat(e1, seat))
     s2 = plugin.current_stage()
     assert s2 is not None
-    plugin.apply((TurnDecision(actor_id="player_1", stage_id=s2.stage_id, action_id="check"),))
+    e2 = plugin.apply((TurnDecision(actor_id="player_1", stage_id=s2.stage_id, action_id="check"),))
+    for seat, agent in agents.items():
+        agent.observe(observations_for_seat(e2, seat))
 
-    pub_marginals = plugin.public_space.marginals()
-    assert pub_marginals["player_0"].get("SQ", 0.0) == pytest.approx(0.0)
-    assert pub_marginals["player_1"].get("SQ", 0.0) == pytest.approx(0.0)
-    for seat in plugin.participants():
-        focal = plugin.focal_space(seat).marginals()
+    for _seat, agent in agents.items():
+        tracker = agent.belief_tracker
+        assert tracker is not None
+        pub_marginals = tracker.public_space.marginals()
+        assert pub_marginals["player_0"].get("SQ", 0.0) == pytest.approx(0.0)
+        assert pub_marginals["player_1"].get("SQ", 0.0) == pytest.approx(0.0)
+        focal = tracker.focal_space.marginals()
         assert focal["player_0"].get("SQ", 0.0) == pytest.approx(0.0)
         assert focal["player_1"].get("SQ", 0.0) == pytest.approx(0.0)
-    assert plugin.focal_space("player_0").marginals()["player_0"]["SK"] == pytest.approx(1.0)
-    assert plugin.focal_space("player_1").marginals()["player_1"]["HJ"] == pytest.approx(1.0)
+    assert t0.focal_space.marginals()["player_0"]["SK"] == pytest.approx(1.0)
+    assert t1.focal_space.marginals()["player_1"]["HJ"] == pytest.approx(1.0)
 
 
 def test_round0_legal_actions_strictly_invariant_to_hidden_cards() -> None:
@@ -342,7 +357,7 @@ def test_leduc_benchmark_crossplay_psro_and_cli(tmp_path: Path, capsys) -> None:
     assert cfr_out["candidate"]["games"] == 4
 
 
-def test_dominance_shield_prunes_free_fold_but_keeps_raise_and_fold() -> None:
+def test_frontier_dominance_prunes_free_fold_but_keeps_raise_and_fold() -> None:
     from counterarc.plugins.leduc.presets import split_deck
 
     # 1. Facing a bet (to_call=1) with Q pre-flop: raise and fold must NOT be universally pruned.
