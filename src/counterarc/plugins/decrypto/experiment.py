@@ -194,6 +194,12 @@ class DecryptoSeatFactory:
 
 DECRYPTO_DOMAIN_BRIEF = """Environment: Decrypto (facebookresearch/decrypto; paired duplicate keyword deals where candidate plays both the Encryptor team [Encoder+Decoder] and the opposing Interceptor on identical 4-keyword sets).
 Objectives maximized (each in [0, 1]): Encryptor_WR (survive all rounds without 2 miscommunications or 2 interceptions), Interceptor_WR (force 2 interceptions or 2 miscommunications), Decode_Acc (per-round Decoder accuracy), Calibration_1_minus_Brier (per-round code posterior Brier calibration), Clean_Draft_Rate (Encoder clue broadcasts passing zero-leak verification without sanitization).
+Plugin fields passed to genome Python slots:
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
+- `likelihood_modulator.py` receives Core telemetry (`action`, `actor_id`, `observer_id`, `space_kind`, `is_self_actor` True solely in focal space, `choice_count`, actor/table counts and shares, last/repeat actor and table actions, `likelihood_spread`, `likelihood_tv_from_uniform`, `labels`, `label_likelihoods`, `actor_prior`, `actor_reliability`, `table_reliability`, `table_surprise`, `consensus_excess`, `choice_freedom`, `space_entropy`, `is_actor_pinned`) plus `payload['domain_context']`: `phase` (`'hint'` | `'guess'`), `turn`, `hints` (prior clues), `miscommunications`, `interceptions`, `scope` on team-hint observations, and on guesses `code`, `true_code`, `correct`.
+- `likelihood_modulator.py` allowed return keys (strictly validated; unknown keys fail): `evidence_sharpness` [0,4], `strategic_bias` [0.25,4], `noise_blend` [0,0.95], `mixture_decay` [0,0.5], `label_multipliers` mapping str -> [0.1,10].
+- `leaf_evaluator.py` receives `value`, `confidence`, `support`, `support_weight`, `risk`, `outcome`, `branch_probability`, and `domain_features` (e.g. `posterior_probability`, `match_point`); terminal leaves are always 0.0 in Core.
+- `frontier_policy.py` receives action dicts with `signal_lower/upper/width`, `continuation_lower/upper/width`, `credal_width`, `safety_value`, `total_value`, `terminal_transition`, `domain_features`, plus prior-capacity-normalized `focal_entropy` and `public_entropy`. Allowed returns: `credal_conservatism` [0,1], `dominance_epsilon` [0,10], `pareto_axes` requiring `continuation`, `terminal_safety_penalty` [0,2], `protect_top_priority`, `priority_scores`, `soft_veto_ids`; unknown keys fail validation.
 Key strategic trade-offs:
 - Encoder must craft clues clear to a Decoder who knows the 4 secret keywords yet ambiguous to an Interceptor who only observes past clues grouped by digit—using polysemy, alternate senses, cultural references, and avoiding repeated semantic clusters across rounds.
 - Decoder must map the 3 clues to distinct keywords without repeating past codes, weighing both literal keyword fit and the Encoder's shifting clue style.
@@ -348,6 +354,22 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
                     ),
                     step=int(getattr(record, "steps_completed", 0)),
                     severity=0.74,
+                    evidence=evidence,
+                    metrics={"Interceptor_WR": 0.0},
+                )
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_interceptor_loss_frontier",
+                    target_slot="frontier_policy.py",
+                    category="interceptor_frontier_loss",
+                    summary=(
+                        f"Candidate Interceptor frontier risk-ranking on {variant} misordered latent "
+                        "digit assignments; rebalance credal conservatism, Pareto axes, and safety penalties "
+                        "for high-confidence cross-round hypotheses."
+                    ),
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.70,
                     evidence=evidence,
                     metrics={"Interceptor_WR": 0.0},
                 )
