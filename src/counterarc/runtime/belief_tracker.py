@@ -120,9 +120,46 @@ class _ManagedGroupSpace:
     seen_actions: dict[str, list[str]] = field(default_factory=dict)
 
 
+class TrackerBeliefView:
+    """Read-only seat-scoped projection of a :class:`HeterogeneousBeliefTracker`."""
+
+    def __init__(self, tracker: HeterogeneousBeliefTracker) -> None:
+        self._tracker = tracker
+        self.focal_id: str = tracker.focal_id
+
+    def marginals(self, space: str = "focal") -> dict[str, dict[str, float]]:
+        return self._tracker.get_space(space).marginals()
+
+    def group_marginals(
+        self, target_labels: Collection[str], *, space: str = "focal"
+    ) -> dict[str, float]:
+        return self._tracker.get_space(space).group_marginals(target_labels)
+
+    def prob_subset_count(
+        self,
+        entities: Sequence[str],
+        target_labels: Collection[str],
+        *,
+        min_count: int = 0,
+        max_count: int | None = None,
+        space: str = "focal",
+    ) -> float:
+        return float(
+            self._tracker.get_space(space).prob_subset_count(
+                entities,
+                target_labels,
+                min_count=min_count,
+                max_count=max_count,
+            )
+        )
+
+    def entropies(self) -> dict[str, float]:
+        return self._tracker.entropies()
+
+
 @dataclass(frozen=True)
 class ActionObservation:
-    """A public or private action with optional per-label behavioral models."""
+    """A public, group, or private action with optional per-label behavioral models."""
 
     actor_id: str
     action: str
@@ -131,9 +168,11 @@ class ActionObservation:
     strategic_label_likelihoods: Mapping[str, float] | None = None
     approval: bool | None = None
     exposure_labels: tuple[str, ...] | None = None
+    domain_context: Mapping[str, Any] = field(default_factory=dict)
     context: Mapping[str, Any] = field(default_factory=dict)
     public: bool = True
     group_members: tuple[str, ...] = ()
+    force_likelihood_update: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "legal_actions", tuple(str(a) for a in self.legal_actions))
@@ -160,7 +199,11 @@ class ActionObservation:
                 "strategic_label_likelihoods",
                 {str(k): float(v) for k, v in self.strategic_label_likelihoods.items()},
             )
-        object.__setattr__(self, "context", dict(self.context))
+        merged_ctx = dict(self.context)
+        merged_ctx.update(dict(self.domain_context))
+        object.__setattr__(self, "domain_context", merged_ctx)
+        object.__setattr__(self, "context", dict(merged_ctx))
+        object.__setattr__(self, "force_likelihood_update", bool(self.force_likelihood_update))
 
 
 @dataclass(frozen=True)
@@ -310,6 +353,10 @@ class HeterogeneousBeliefTracker:
         self._features_calls = 0
         for raw_spec in group_spaces:
             self.register_group_space(raw_spec)
+
+    def belief_view(self) -> TrackerBeliefView:
+        """Returns a read-only seat-scoped projection of this tracker."""
+        return TrackerBeliefView(self)
 
     def _initial_state(self, weights: Sequence[float]) -> ActorBeliefState:
         prior_a, prior_b = self.approval_prior
@@ -1136,6 +1183,7 @@ __all__ = [
     "GroupSpaceRole",
     "GroupSpaceSpec",
     "HeterogeneousBeliefTracker",
+    "TrackerBeliefView",
     "VALID_GROUP_SPACE_MODES",
     "belief_shift",
     "normalize_group_space_mode",

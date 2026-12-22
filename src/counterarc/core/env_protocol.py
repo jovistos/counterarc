@@ -10,7 +10,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
-from .types import ActionCandidate, ObservationEvent, SeatMatchMetrics, StageSpec, TurnDecision
+from .types import (
+    ActionCandidate,
+    BeliefView,
+    ObservationEvent,
+    SeatMatchMetrics,
+    StageSpec,
+    TurnDecision,
+)
 
 
 @runtime_checkable
@@ -28,7 +35,13 @@ class MultiAgentEnvPlugin(Protocol):
     def participants(self) -> tuple[str, ...]:
         """Return all seat/participant identifiers in the match."""
 
-    def legal_actions(self, actor_id: str, stage: StageSpec) -> tuple[ActionCandidate, ...]:
+    def legal_actions(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[ActionCandidate, ...]:
         """Return the legal actions for ``actor_id`` at ``stage``."""
 
     def apply(self, decisions: Sequence[TurnDecision]) -> tuple[ObservationEvent, ...]:

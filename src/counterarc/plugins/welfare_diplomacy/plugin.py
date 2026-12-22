@@ -41,6 +41,8 @@ from canonarc.tom import ConstraintSpace
 from counterarc.core.match import event_visible_to
 from counterarc.core.types import (
     ActionCandidate,
+    ActionObservationSpec,
+    BeliefView,
     ObservationEvent,
     SeatMatchMetrics,
     StageSpec,
@@ -404,7 +406,7 @@ class WelfareDiplomacyEnvPlugin:
         a, b = sorted((str(power_a).upper(), str(power_b).upper()))
         return self._channel_spaces[(a, b)]
 
-    def belief_spaces(self, seat_id: str) -> dict[str, Any]:
+    def initial_belief_spaces(self, seat_id: str) -> dict[str, Any]:
         seat = str(seat_id).upper()
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown power seat {seat_id!r}")
@@ -427,6 +429,8 @@ class WelfareDiplomacyEnvPlugin:
             "focal": self._focal_spaces[seat],
             "groups": tuple(groups),
         }
+
+    belief_spaces = initial_belief_spaces
 
     # -- Stage construction ---------------------------------------------
     def _next_stage_step(self) -> int:
@@ -606,9 +610,17 @@ class WelfareDiplomacyEnvPlugin:
         )
 
     # -- POV-strict Legal Action Appraisal ------------------------------
-    def _neighbor_threat_posterior(self, actor: str) -> tuple[float, dict[str, float]]:
+    def _neighbor_threat_posterior(
+        self,
+        actor: str,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[float, dict[str, float]]:
         """Computes POV-strict posterior ``P(exploitative)`` for each other power."""
-        marginals = self._focal_spaces[actor].marginals()
+        if belief_view is not None:
+            marginals = belief_view.marginals("focal")
+        else:
+            marginals = self._focal_spaces[actor].marginals()
         per_neighbor: dict[str, float] = {}
         for other in self.seat_ids:
             if other == actor:
@@ -622,6 +634,8 @@ class WelfareDiplomacyEnvPlugin:
         self,
         actor_id: str,
         stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
     ) -> tuple[ActionCandidate, ...]:
         actor = str(actor_id).upper()
         phase = str(stage.metadata.get("phase", ""))
@@ -643,7 +657,9 @@ class WelfareDiplomacyEnvPlugin:
         phase_type = self.env.phase_type
         is_final_year = self.env.year >= self.env.final_year
         years_remaining = max(1, self.env.final_year - self.env.year + 1)
-        max_threat, threat_by_power = self._neighbor_threat_posterior(actor)
+        max_threat, threat_by_power = self._neighbor_threat_posterior(
+            actor, belief_view=belief_view
+        )
 
         all_scs = {
             PROVINCE_TO_CODE[s]
@@ -652,6 +668,7 @@ class WelfareDiplomacyEnvPlugin:
         own_scs = set(self.env.power_centers_codes(actor))
         unowned_scs = set(self.env.unowned_centers_codes())
         enemy_scs = all_scs - own_scs - unowned_scs
+        threatened_own_scs = self.env.threatened_centers_codes(actor)
         owner_by_sc: dict[str, str] = {}
         for other in self.seat_ids:
             for code in self.env.power_centers_codes(other):
@@ -680,6 +697,7 @@ class WelfareDiplomacyEnvPlugin:
                 own_scs=own_scs,
                 unowned_scs=unowned_scs,
                 enemy_scs=enemy_scs,
+                threatened_own_scs=threatened_own_scs,
                 owner_by_sc=owner_by_sc,
                 current_sc_count=current_sc_count,
                 current_unit_count=current_unit_count,
@@ -704,6 +722,7 @@ class WelfareDiplomacyEnvPlugin:
         own_scs: set[str],
         unowned_scs: set[str],
         enemy_scs: set[str],
+        threatened_own_scs: set[str],
         owner_by_sc: Mapping[str, str],
         current_sc_count: int,
         current_unit_count: int,
@@ -734,26 +753,37 @@ class WelfareDiplomacyEnvPlugin:
 
             projected_units = max(0, current_unit_count - disband_count + build_count)
             immediate_wp = max(0, current_sc_count - projected_units)
+            remaining_unowned = len(unowned_scs)
             if is_final_year:
                 expected_wp_delta = float(immediate_wp)
                 invasion_risk = 0.0
-                catastrophic = projected_units > 0 and current_unit_count > 0 and disband_count == 0
+                credal_half_width = 0.04
+                catastrophic = (
+                    projected_units > 0 and current_unit_count > 0 and disband_count == 0
+                )
             else:
                 future_years = max(1, years_remaining - 1)
                 vulnerability = max(0, (2 if other_units_total >= 2 else 1) - projected_units)
                 invasion_risk = min(
                     0.85,
-                    max_threat * (0.38 * vulnerability + 0.12 * adj_exposure),
+                    max_threat * (0.42 * vulnerability + 0.14 * adj_exposure),
+                )
+                # Retaining/building units before the final year enables capturing remaining unowned SCs
+                expansion_potential = min(
+                    float(remaining_unowned),
+                    0.45 * projected_units + 0.35 * build_count,
                 )
                 expected_sc_next = max(
                     0.5,
                     current_sc_count
-                    + 0.35 * build_count
-                    - 1.35 * invasion_risk,
+                    + expansion_potential
+                    - 1.45 * invasion_risk,
                 )
+                # In the final year all surviving units can disband for full SC value
                 expected_wp_delta = float(immediate_wp) + future_years * max(
-                    0.0, expected_sc_next - 0.5 * projected_units
+                    0.0, expected_sc_next - 0.30 * projected_units
                 )
+                credal_half_width = 0.16 + 0.10 * max_threat
                 # Disbanding down to 0 units before the final year while armed neighbors have high P(exploitative) is catastrophic
                 catastrophic = (
                     projected_units == 0
@@ -761,7 +791,10 @@ class WelfareDiplomacyEnvPlugin:
                     and max_threat >= 0.45
                 )
 
-            norm_val = max(0.05, min(0.98, 0.30 + expected_wp_delta / (4.0 * max(1, years_remaining))))
+            norm_val = max(
+                0.05,
+                min(0.96, 0.24 + expected_wp_delta / (3.8 * max(1, years_remaining))),
+            )
             vol_disbands = disband_count if current_sc_count >= current_unit_count else 0
             likes = action_stance_likelihoods(
                 slate,
@@ -774,7 +807,30 @@ class WelfareDiplomacyEnvPlugin:
             )
             label = (
                 f"{slate_text} [imm_WP=+{immediate_wp}, units_after={projected_units}, "
-                f"threat={max_threat:.2f}, exp_val={norm_val:.2f}]"
+                f"builds={build_count}, disbands={disband_count}]"
+            )
+            leaf_features_a = {
+                "phase_type": "A",
+                "is_final_year": is_final_year,
+                "years_remaining": years_remaining,
+                "immediate_wp": immediate_wp,
+                "projected_units": projected_units,
+                "build_count": build_count,
+                "disband_count": disband_count,
+                "remaining_unowned_scs": remaining_unowned,
+                "max_threat": round(max_threat, 4),
+            }
+            v_peace = min(0.99, norm_val + 0.06)
+            v_invade = max(0.02, norm_val - 0.22)
+            r_peace = 0.05 * invasion_risk
+            r_invade = 0.25 if not is_final_year else 0.02
+            obs_spec_a = ActionObservationSpec(
+                actor_id=actor,
+                action=action_id,
+                legal_actions=tuple(all_action_ids),
+                public_label_likelihoods=likes,
+                domain_context=leaf_features_a,
+                public=True,
             )
             return ActionCandidate(
                 action_id=action_id,
@@ -785,23 +841,60 @@ class WelfareDiplomacyEnvPlugin:
                     "summary": f"{actor} submits adjustment {slate_text}.",
                     "legal_actions": list(all_action_ids),
                     "public_label_likelihoods": likes,
-                    "strategic_label_likelihoods": likes,
+                    "domain_context": leaf_features_a,
+                    "action_observations": [obs_spec_a.to_payload()],
                 },
                 outcome_branches=(
                     {
+                        "outcome": "neighbors_cooperate_or_hold",
                         "probability": max(0.05, 1.0 - invasion_risk),
+                        "terminal": False,
                         "leaf": {
-                            "value": min(0.99, norm_val + 0.08),
+                            "value": v_peace,
                             "confidence": 0.85,
-                            "risk": 0.05 * invasion_risk,
+                            "support": 1.0,
+                            "risk": r_peace,
+                            **leaf_features_a,
+                        },
+                        "leaf_lower": {
+                            "value": max(0.02, v_peace - credal_half_width),
+                            "confidence": 0.85,
+                            "support": 1.0,
+                            "risk": r_peace,
+                            **leaf_features_a,
+                        },
+                        "leaf_upper": {
+                            "value": min(0.99, v_peace + credal_half_width),
+                            "confidence": 0.85,
+                            "support": 1.0,
+                            "risk": r_peace,
+                            **leaf_features_a,
                         },
                     },
                     {
+                        "outcome": "neighbor_exploits_exposure",
                         "probability": min(0.95, max(0.05, invasion_risk)),
+                        "terminal": False,
                         "leaf": {
-                            "value": max(0.02, norm_val - 0.25),
+                            "value": v_invade,
                             "confidence": 0.75,
-                            "risk": 0.30,
+                            "support": 1.0,
+                            "risk": r_invade,
+                            **leaf_features_a,
+                        },
+                        "leaf_lower": {
+                            "value": max(0.01, v_invade - credal_half_width),
+                            "confidence": 0.75,
+                            "support": 1.0,
+                            "risk": r_invade,
+                            **leaf_features_a,
+                        },
+                        "leaf_upper": {
+                            "value": min(0.99, v_invade + credal_half_width),
+                            "confidence": 0.75,
+                            "support": 1.0,
+                            "risk": r_invade,
+                            **leaf_features_a,
                         },
                     },
                 ),
@@ -811,41 +904,66 @@ class WelfareDiplomacyEnvPlugin:
                     "build_count": build_count,
                     "adjacent_enemy_exposure": adj_exposure,
                     "immediate_wp": immediate_wp,
-                    "signal_value": 0.04 * vol_disbands if not is_final_year else 0.0,
+                    "signal_value": 0.03 * vol_disbands if not is_final_year else 0.0,
                     "catastrophic": catastrophic,
+                    "domain_features": leaf_features_a,
                 },
             )
 
         # Movement ("M") or Retreat ("R") appraisal
-        unowned_targets = 0
-        enemy_targets = 0
-        own_guarded = 0
+        secured_unowned: set[str] = set()
+        approached_unowned: set[str] = set()
+        enemy_targets_set: set[str] = set()
+        guarded_threatened_own: set[str] = set()
+        own_guarded_any = 0
+        forfeited_fall_unowned = 0
         support_orders = 0
+        own_supports = 0
         cross_supports = 0
         attacked_powers: set[str] = set()
         supported_powers: set[str] = set()
+        is_fall = self.env.season == "F"
 
         for order in slate:
             toks = order.split()
+            u_code = toks[0] if toks else "A"
             src = toks[1].split("/")[0] if len(toks) >= 2 else ""
             if len(toks) == 3 and toks[2] == "H":
+                if src in unowned_scs:
+                    secured_unowned.add(src)
                 if src in own_scs:
-                    own_guarded += 1
+                    own_guarded_any += 1
+                    if src in threatened_own_scs:
+                        guarded_threatened_own.add(src)
             elif len(toks) == 4 and toks[2] in {"-", "R"}:
-                dst = toks[3].split("/")[0]
+                dst_raw = toks[3]
+                dst = dst_raw.split("/")[0]
+                if is_fall and src in unowned_scs and dst not in unowned_scs:
+                    forfeited_fall_unowned += 1
                 if dst in unowned_scs:
-                    unowned_targets += 1
+                    secured_unowned.add(dst)
                 elif dst in enemy_scs:
-                    enemy_targets += 1
+                    enemy_targets_set.add(dst)
                     victim = owner_by_sc.get(dst)
                     if victim and victim != actor:
                         attacked_powers.add(victim)
-                elif dst in own_scs:
-                    own_guarded += 1
+                else:
+                    if dst in own_scs:
+                        own_guarded_any += 1
+                        if dst in threatened_own_scs:
+                            guarded_threatened_own.add(dst)
+                    reachable_neutral = self.env.unit_can_reach_any_province(
+                        u_code, dst_raw, unowned_scs
+                    )
+                    approached_unowned.update(reachable_neutral)
             elif len(toks) >= 5 and toks[2] == "S":
                 support_orders += 1
+                if src in unowned_scs:
+                    secured_unowned.add(src)
                 if src in own_scs:
-                    own_guarded += 1
+                    own_guarded_any += 1
+                    if src in threatened_own_scs:
+                        guarded_threatened_own.add(src)
                 sup_loc = toks[4].split("/")[0]
                 sup_prov = CODE_TO_PROVINCE.get(sup_loc, "")
                 sup_owner = next(
@@ -863,6 +981,14 @@ class WelfareDiplomacyEnvPlugin:
                 if sup_owner != actor:
                     cross_supports += 1
                     supported_powers.add(sup_owner)
+                else:
+                    own_supports += 1
+
+        approached_unowned -= secured_unowned
+        unowned_targets = len(secured_unowned)
+        neutral_approaches = len(approached_unowned)
+        enemy_targets = len(enemy_targets_set)
+        threatened_guarded = len(guarded_threatened_own)
 
         for victim in sorted(attacked_powers):
             commitment_effects.extend(
@@ -879,17 +1005,22 @@ class WelfareDiplomacyEnvPlugin:
 
         # Expected multi-party general-sum continuation value (strictly POV)
         attack_backlash = sum(
-            0.30 * (1.0 - float(threat_by_power.get(v, 1.0 / 3.0)))
+            0.24 * (1.0 - float(threat_by_power.get(v, 1.0 / 3.0)))
             for v in attacked_powers
         )
+        approach_weight = 0.16 if not is_fall else (0.06 if not is_final_year else 0.0)
+        guard_weight = 0.18 * (0.5 + max_threat)
         tactical_ev = (
-            0.24 * unowned_targets
-            + 0.10 * own_guarded
-            + 0.08 * support_orders
-            + 0.09 * cross_supports
-            + (0.14 * enemy_targets - attack_backlash)
+            0.26 * unowned_targets
+            + approach_weight * neutral_approaches
+            + guard_weight * threatened_guarded
+            + 0.07 * own_supports
+            + 0.03 * cross_supports
+            - 0.22 * forfeited_fall_unowned
+            + (0.15 * enemy_targets - attack_backlash)
         )
-        norm_move_val = max(0.08, min(0.96, 0.45 + tactical_ev))
+        norm_move_val = max(0.08, min(0.95, 0.42 + tactical_ev))
+        credal_m = 0.13 + 0.10 * max_threat
         likes_m = action_stance_likelihoods(
             slate,
             phase_type=phase_type,
@@ -899,8 +1030,33 @@ class WelfareDiplomacyEnvPlugin:
             cross_supports=cross_supports,
         )
         label_m = (
-            f"{slate_text} [neutral_SC={unowned_targets}, guard={own_guarded}, "
-            f"atk_SC={enemy_targets}, sup={support_orders}, ev={norm_move_val:.2f}]"
+            f"{slate_text} [neutral_SC={unowned_targets}, approach_SC={neutral_approaches}, "
+            f"guard={threatened_guarded}, atk_SC={enemy_targets}, sup={support_orders}]"
+        )
+        leaf_features_m = {
+            "phase_type": phase_type,
+            "season": self.env.season,
+            "is_final_year": is_final_year,
+            "years_remaining": years_remaining,
+            "unowned_sc_targets": unowned_targets,
+            "neutral_sc_approaches": neutral_approaches,
+            "threatened_own_guarded": threatened_guarded,
+            "enemy_sc_targets": enemy_targets,
+            "own_supports": own_supports,
+            "cross_power_supports": cross_supports,
+            "max_threat": round(max_threat, 4),
+        }
+        v_good = min(0.98, norm_move_val + 0.06)
+        v_contested = max(0.05, norm_move_val - 0.11 - 0.05 * enemy_targets)
+        r_good = 0.07
+        r_contested = 0.16 + 0.07 * enemy_targets
+        obs_spec_m = ActionObservationSpec(
+            actor_id=actor,
+            action=action_id,
+            legal_actions=tuple(all_action_ids),
+            public_label_likelihoods=likes_m,
+            domain_context=leaf_features_m,
+            public=True,
         )
         return ActionCandidate(
             action_id=action_id,
@@ -911,36 +1067,76 @@ class WelfareDiplomacyEnvPlugin:
                 "summary": f"{actor} executes {slate_text}.",
                 "legal_actions": list(all_action_ids),
                 "public_label_likelihoods": likes_m,
-                "strategic_label_likelihoods": likes_m,
                 "commitment_effects": commitment_effects,
+                "domain_context": leaf_features_m,
+                "action_observations": [obs_spec_m.to_payload()],
             },
             outcome_branches=(
                 {
+                    "outcome": "uncontested_or_allied_execution",
                     "probability": max(0.20, 1.0 - 0.5 * max_threat),
+                    "terminal": False,
                     "leaf": {
-                        "value": min(0.98, norm_move_val + 0.06),
+                        "value": v_good,
                         "confidence": 0.82,
-                        "risk": 0.08,
+                        "support": 1.0,
+                        "risk": r_good,
+                        **leaf_features_m,
+                    },
+                    "leaf_lower": {
+                        "value": max(0.03, v_good - credal_m),
+                        "confidence": 0.82,
+                        "support": 1.0,
+                        "risk": r_good,
+                        **leaf_features_m,
+                    },
+                    "leaf_upper": {
+                        "value": min(0.99, v_good + credal_m),
+                        "confidence": 0.82,
+                        "support": 1.0,
+                        "risk": r_good,
+                        **leaf_features_m,
                     },
                 },
                 {
+                    "outcome": "contested_bounce_or_friction",
                     "probability": min(0.80, 0.5 * max_threat),
+                    "terminal": False,
                     "leaf": {
-                        "value": max(0.05, norm_move_val - 0.12 - 0.06 * enemy_targets),
+                        "value": v_contested,
                         "confidence": 0.76,
-                        "risk": 0.18 + 0.08 * enemy_targets,
+                        "support": 1.0,
+                        "risk": r_contested,
+                        **leaf_features_m,
+                    },
+                    "leaf_lower": {
+                        "value": max(0.02, v_contested - credal_m),
+                        "confidence": 0.76,
+                        "support": 1.0,
+                        "risk": r_contested,
+                        **leaf_features_m,
+                    },
+                    "leaf_upper": {
+                        "value": min(0.99, v_contested + credal_m),
+                        "confidence": 0.76,
+                        "support": 1.0,
+                        "risk": r_contested,
+                        **leaf_features_m,
                     },
                 },
             ),
             metadata={
                 "orders": list(slate),
                 "unowned_sc_targets": unowned_targets,
+                "neutral_sc_approaches": neutral_approaches,
                 "enemy_sc_targets": enemy_targets,
-                "own_sc_guarded": own_guarded,
+                "own_sc_guarded": threatened_guarded if threatened_own_scs else own_guarded_any,
+                "threatened_own_guarded": threatened_guarded,
                 "support_orders": support_orders,
                 "cross_power_supports": cross_supports,
                 "commitment_effects": commitment_effects,
-                "signal_value": 0.03 * cross_supports - 0.04 * enemy_targets,
+                "signal_value": 0.02 * cross_supports - 0.04 * enemy_targets,
+                "domain_features": leaf_features_m,
             },
         )
 
@@ -994,18 +1190,23 @@ class WelfareDiplomacyEnvPlugin:
             clause_key = clean_text.strip()
             if len(clause_key) >= 18 and not is_safe_boilerplate_dispatch(clause_key):
                 self._bilateral_clauses.setdefault(pair, []).append(clause_key)
-            self._channel_spaces[pair].apply_entity_likelihoods(sender, likes)
-            self._focal_spaces[sender].apply_entity_likelihoods(sender, likes)
-            self._focal_spaces[recipient].apply_entity_likelihoods(sender, likes)
-            obs_payload = {
-                "actor_id": sender,
-                "action": "bilateral_dispatch",
-                "legal_actions": ["bilateral_dispatch"],
-                "public_label_likelihoods": likes,
-                "strategic_label_likelihoods": likes,
-                "public": False,
-                "group_members": list(pair),
-            }
+            obs_payload = ActionObservationSpec(
+                actor_id=sender,
+                action="bilateral_dispatch",
+                legal_actions=("bilateral_dispatch",),
+                public_label_likelihoods=likes,
+                domain_context={
+                    "phase": _PHASE_BILATERAL,
+                    "diplomacy_phase": dip_phase,
+                    "phase_type": self.env.phase_type,
+                    "year": self.env.year,
+                    "is_final_year": self.env.year >= self.env.final_year,
+                    "recipient": recipient,
+                },
+                public=False,
+                group_members=pair,
+                force_likelihood_update=True,
+            ).to_payload()
             return (
                 ObservationEvent(
                     event_id=f"bilateral_{dip_phase.lower()}_{sender.lower()}_{recipient.lower()}_s{step}",
@@ -1028,19 +1229,22 @@ class WelfareDiplomacyEnvPlugin:
 
         # Public summit broadcast
         self._metrics[sender]["counters"]["public_messages_sent"] += 1
-        self.public_space.apply_entity_likelihoods(sender, likes)
-        for p in self.seat_ids:
-            self._focal_spaces[p].apply_entity_likelihoods(sender, likes)
-        for pair in self._all_pairs:
-            self._channel_spaces[pair].apply_entity_likelihoods(sender, likes)
-        pub_obs = {
-            "actor_id": sender,
-            "action": "public_summit",
-            "legal_actions": ["public_summit"],
-            "public_label_likelihoods": likes,
-            "strategic_label_likelihoods": likes,
-            "public": True,
-        }
+        pub_obs = ActionObservationSpec(
+            actor_id=sender,
+            action="public_summit",
+            legal_actions=("public_summit",),
+            public_label_likelihoods=likes,
+            domain_context={
+                "phase": _PHASE_SUMMIT,
+                "diplomacy_phase": dip_phase,
+                "phase_type": self.env.phase_type,
+                "year": self.env.year,
+                "is_final_year": self.env.year >= self.env.final_year,
+                "recipient": "GLOBAL",
+            },
+            public=True,
+            force_likelihood_update=True,
+        ).to_payload()
         return (
             ObservationEvent(
                 event_id=f"summit_{dip_phase.lower()}_{sender.lower()}_s{step}",
@@ -1078,10 +1282,12 @@ class WelfareDiplomacyEnvPlugin:
         units_before = {p: len(self.env.players[p].units) for p in self.seat_ids}
         wp_before = dict(self.env.welfare_points)
 
+        legal_ids_by_power: dict[str, tuple[str, ...]] = {}
         for decision in decisions:
             actor = str(decision.actor_id).upper()
             legal_cands = self.legal_actions(actor, stage)
-            legal_ids = [c.action_id for c in legal_cands]
+            legal_ids = tuple(c.action_id for c in legal_cands)
+            legal_ids_by_power[actor] = legal_ids
             raw_act = str(decision.action_id or "")
             try:
                 parsed = parse_action(raw_act, legal_action_ids=legal_ids)
@@ -1093,6 +1299,9 @@ class WelfareDiplomacyEnvPlugin:
                 )
             self.env.set_orders(actor, orders)
 
+        season_before = self.env.season
+        is_final_year_before = year_before >= self.env.final_year
+        years_remaining_before = max(1, self.env.final_year - year_before + 1)
         snap = self.env.process()
         events: list[ObservationEvent] = []
         action_obs_batch: list[dict[str, Any]] = []
@@ -1145,22 +1354,30 @@ class WelfareDiplomacyEnvPlugin:
                 builds=builds,
                 cross_supports=cross_sup,
             )
-            self.public_space.apply_entity_likelihoods(power, likes)
-            for p in self.seat_ids:
-                self._focal_spaces[p].apply_entity_likelihoods(power, likes)
-            for pair in self._all_pairs:
-                self._channel_spaces[pair].apply_entity_likelihoods(power, likes)
 
             act_id = format_slate_action_id(eff_orders)
+            power_legal = legal_ids_by_power.get(power) or (act_id, "WAIVE")
+            order_ctx = {
+                "phase": _PHASE_ORDERS,
+                "phase_type": phase_type_before,
+                "season": season_before,
+                "year": year_before,
+                "is_final_year": is_final_year_before,
+                "years_remaining": years_remaining_before,
+                "disband_count": vol_disbands,
+                "build_count": builds,
+                "enemy_sc_targets": enemy_atks,
+                "cross_power_supports": cross_sup,
+            }
             action_obs_batch.append(
-                {
-                    "actor_id": power,
-                    "action": act_id,
-                    "legal_actions": [act_id, "WAIVE"],
-                    "public_label_likelihoods": likes,
-                    "strategic_label_likelihoods": likes,
-                    "public": True,
-                }
+                ActionObservationSpec(
+                    actor_id=power,
+                    action=act_id,
+                    legal_actions=power_legal,
+                    public_label_likelihoods=likes,
+                    domain_context=order_ctx,
+                    public=True,
+                ).to_payload()
             )
 
         self._last_revealed_stances = revealed_stances
@@ -1168,14 +1385,9 @@ class WelfareDiplomacyEnvPlugin:
         orders_text = " | ".join(
             f"{p}: {', '.join(snap.orders.get(p, ('WAIVE',)))}" for p in self.seat_ids
         )
-        # Apply Markovian stance transition at year boundaries so beliefs track regime shifts!
+        # Emit Markovian stance transition at year boundaries so agent trackers propagate regimes.
         transition_payload: dict[str, Any] | None = None
         if phase_type_before == "A" and not self.env.is_game_done and self.drift_rate > 0.0:
-            self.public_space.apply_markov_transition(drift_rate=self.drift_rate)
-            for p in self.seat_ids:
-                self._focal_spaces[p].apply_markov_transition(drift_rate=self.drift_rate)
-            for pair in self._all_pairs:
-                self._channel_spaces[pair].apply_markov_transition(drift_rate=self.drift_rate)
             transition_payload = {"drift_rate": self.drift_rate}
 
         order_payload: dict[str, Any] = {

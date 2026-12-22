@@ -44,6 +44,8 @@ from canonarc.tom import ConstraintSpace
 from counterarc.core.match import event_visible_to
 from counterarc.core.types import (
     ActionCandidate,
+    ActionObservationSpec,
+    BeliefView,
     ObservationEvent,
     SeatMatchMetrics,
     StageSpec,
@@ -495,7 +497,7 @@ class DecryptoEnvPlugin:
             )
         return ()
 
-    def belief_spaces(self, seat_id: str) -> dict[str, Any]:
+    def initial_belief_spaces(self, seat_id: str) -> dict[str, Any]:
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
@@ -504,6 +506,8 @@ class DecryptoEnvPlugin:
             "focal": self._focal_spaces[seat],
             "groups": self.group_space_specs(seat),
         }
+
+    belief_spaces = initial_belief_spaces
 
     # -- Stage construction --------------------------------------------
     def _next_stage_step(self) -> int:
@@ -641,8 +645,13 @@ class DecryptoEnvPlugin:
         )
 
     def legal_actions(
-        self, actor_id: str, stage: StageSpec
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
     ) -> tuple[ActionCandidate, ...]:
+        _ = belief_view
         actor = str(actor_id)
         phase = str(stage.metadata.get("phase", ""))
         if phase == _PHASE_HINT:
@@ -682,6 +691,23 @@ class DecryptoEnvPlugin:
                         "interceptor_global": max(0.05, min(0.95, 0.52 + 0.24 * (1.0 - prob))),
                     }
                 base_wrong_risk = 0.60 if is_match_point else 0.35
+                guess_ctx = {
+                    "phase": _PHASE_GUESS,
+                    "turn": int(self.env.turn),
+                    "code": code,
+                    "hints": list(self._current_hints),
+                    "miscommunications": int(self.env.miscommunications),
+                    "interceptions": int(self.env.interceptions),
+                    "match_point": is_match_point,
+                }
+                obs_spec = ActionObservationSpec(
+                    actor_id=actor,
+                    action=action_id,
+                    legal_actions=tuple(stage.action_ids),
+                    public_label_likelihoods=likelihoods,
+                    domain_context=guess_ctx,
+                    public=True,
+                )
                 candidates.append(
                     ActionCandidate(
                         action_id=action_id,
@@ -690,21 +716,8 @@ class DecryptoEnvPlugin:
                         public_observation={
                             "summary": f"{actor} submits code guess {code}.",
                             "public_label_likelihoods": likelihoods,
-                            "action_observations": [
-                                {
-                                    "actor_id": actor,
-                                    "action": action_id,
-                                    "legal_actions": list(stage.action_ids),
-                                    "public_label_likelihoods": likelihoods,
-                                    "context": {
-                                        "turn": int(self.env.turn),
-                                        "code": code,
-                                        "hints": list(self._current_hints),
-                                        "miscommunications": int(self.env.miscommunications),
-                                        "interceptions": int(self.env.interceptions),
-                                    },
-                                }
-                            ],
+                            "domain_context": guess_ctx,
+                            "action_observations": [obs_spec.to_payload()],
                         },
                         outcome_branches=(
                             {
@@ -716,18 +729,24 @@ class DecryptoEnvPlugin:
                                     "confidence": 0.65 + 0.35 * prob,
                                     "support": 1.0,
                                     "risk": 0.12 * (1.0 - prob),
+                                    "posterior_probability": prob,
+                                    "match_point": is_match_point,
                                 },
                                 "leaf_lower": {
                                     "value": 0.88,
                                     "confidence": 0.60 + 0.35 * prob,
                                     "support": 1.0,
                                     "risk": 0.18 * (1.0 - prob),
+                                    "posterior_probability": prob,
+                                    "match_point": is_match_point,
                                 },
                                 "leaf_upper": {
                                     "value": 1.0,
                                     "confidence": 0.72 + 0.28 * prob,
                                     "support": 1.0,
                                     "risk": 0.06 * (1.0 - prob),
+                                    "posterior_probability": prob,
+                                    "match_point": is_match_point,
                                 },
                                 "match_point": is_match_point,
                             },
@@ -740,18 +759,24 @@ class DecryptoEnvPlugin:
                                     "confidence": 0.5 + 0.5 * (1.0 - prob),
                                     "support": 1.0,
                                     "risk": base_wrong_risk,
+                                    "posterior_probability": prob,
+                                    "match_point": is_match_point,
                                 },
                                 "leaf_lower": {
                                     "value": 0.0,
                                     "confidence": 0.5 + 0.5 * (1.0 - prob),
                                     "support": 1.0,
                                     "risk": base_wrong_risk + 0.07,
+                                    "posterior_probability": prob,
+                                    "match_point": is_match_point,
                                 },
                                 "leaf_upper": {
                                     "value": 0.05,
                                     "confidence": 0.5 + 0.5 * (1.0 - prob),
                                     "support": 1.0,
                                     "risk": max(0.05, base_wrong_risk - 0.07),
+                                    "posterior_probability": prob,
+                                    "match_point": is_match_point,
                                 },
                                 "match_point": is_match_point,
                             },
@@ -761,6 +786,10 @@ class DecryptoEnvPlugin:
                             "turn": int(self.env.turn),
                             "code": code,
                             "posterior_probability": prob,
+                            "domain_features": {
+                                **guess_ctx,
+                                "posterior_probability": prob,
+                            },
                         },
                     )
                 )
@@ -847,6 +876,21 @@ class DecryptoEnvPlugin:
         }
         digest = hashlib.sha1(f"{step}:{actor}:{broadcast_text}".encode()).hexdigest()[:12]
         self._phase = _PHASE_GUESS
+        pub_hint_obs = ActionObservationSpec(
+            actor_id=actor,
+            action="speak",
+            legal_actions=("speak",),
+            public_label_likelihoods=enc_likelihoods,
+            domain_context={
+                "phase": _PHASE_HINT,
+                "turn": turn,
+                "hints": list(self._current_hints),
+                "miscommunications": int(self.env.miscommunications),
+                "interceptions": int(self.env.interceptions),
+            },
+            public=True,
+            force_likelihood_update=True,
+        )
         events = [
             ObservationEvent(
                 event_id=f"hints_t{turn}_s{step}_{digest}",
@@ -860,20 +904,7 @@ class DecryptoEnvPlugin:
                     "speech": broadcast_text,
                     "turn": turn,
                     "hints": list(self._current_hints),
-                    "action_observations": [
-                        {
-                            "actor_id": actor,
-                            "action": "speak",
-                            "legal_actions": ["speak"],
-                            "public_label_likelihoods": enc_likelihoods,
-                            "context": {
-                                "turn": turn,
-                                "hints": list(self._current_hints),
-                                "miscommunications": int(self.env.miscommunications),
-                                "interceptions": int(self.env.interceptions),
-                            },
-                        }
-                    ],
+                    "action_observations": [pub_hint_obs.to_payload()],
                 },
             )
         ]
@@ -898,8 +929,20 @@ class DecryptoEnvPlugin:
                 ),
                 "encoder_cryptic": max(0.05, min(0.95, 0.80 - 0.55 * max_team_prob)),
             }
-            self._encryptor_group_space.apply_entity_likelihoods(
-                "encoder", team_likelihoods
+            team_hint_obs = ActionObservationSpec(
+                actor_id=actor,
+                action="speak",
+                legal_actions=("speak",),
+                public_label_likelihoods=team_likelihoods,
+                domain_context={
+                    "phase": _PHASE_HINT,
+                    "turn": turn,
+                    "hints": list(self._current_hints),
+                    "scope": "group",
+                },
+                public=False,
+                group_members=("encoder", "decoder"),
+                force_likelihood_update=True,
             )
             events.append(
                 ObservationEvent(
@@ -917,21 +960,7 @@ class DecryptoEnvPlugin:
                         "turn": turn,
                         "team_top_probability": float(max_team_prob),
                         "public_top_probability": float(max_public_prob),
-                        "action_observations": [
-                            {
-                                "actor_id": actor,
-                                "action": "speak",
-                                "legal_actions": ["speak"],
-                                "public_label_likelihoods": team_likelihoods,
-                                "public": False,
-                                "group_members": ["encoder", "decoder"],
-                                "context": {
-                                    "turn": turn,
-                                    "hints": list(self._current_hints),
-                                    "scope": "group",
-                                },
-                            }
-                        ],
+                        "action_observations": [team_hint_obs.to_payload()],
                     },
                 )
             )
@@ -994,7 +1023,7 @@ class DecryptoEnvPlugin:
             self._record_counter("interceptor", "terminal_identification_hits")
             self._record_counter("encoder", "times_intercepted")
 
-        # Update plugin-owned belief spaces with public round feedback.
+        # Emit public round feedback observations (agents own belief updates).
         bob_likelihoods = {
             "decoder_literal": 0.72 if decoder_correct else 0.35,
             "decoder_associative": 0.62 if decoder_correct else 0.48,
@@ -1003,13 +1032,6 @@ class DecryptoEnvPlugin:
             "interceptor_history": 0.78 if interceptor_correct else 0.38,
             "interceptor_global": 0.68 if interceptor_correct else 0.45,
         }
-        for space in (
-            self.public_space,
-            self._encryptor_group_space,
-            *self._focal_spaces.values(),
-        ):
-            space.apply_entity_likelihoods("decoder", bob_likelihoods)
-            space.apply_entity_likelihoods("interceptor", eve_likelihoods)
 
         guess_bob_fmt = format_code(guess_bob)
         guess_eve_fmt = format_code(guess_eve)
@@ -1027,6 +1049,42 @@ class DecryptoEnvPlugin:
                 else " Interceptor wins!"
             )
 
+        bob_obs = ActionObservationSpec(
+            actor_id="decoder",
+            action=f"guess:{guess_bob_fmt}",
+            legal_actions=tuple(stage.action_ids),
+            public_label_likelihoods=bob_likelihoods,
+            approval=bool(decoder_correct),
+            domain_context={
+                "phase": _PHASE_GUESS,
+                "turn": turn_before,
+                "code": guess_bob_fmt,
+                "true_code": true_code_fmt,
+                "hints": list(hints_used),
+                "correct": bool(decoder_correct),
+                "miscommunications": int(info["miscommunications"]),
+                "interceptions": int(info["interceptions"]),
+            },
+            public=True,
+        )
+        eve_obs = ActionObservationSpec(
+            actor_id="interceptor",
+            action=f"guess:{guess_eve_fmt}",
+            legal_actions=tuple(stage.action_ids),
+            public_label_likelihoods=eve_likelihoods,
+            approval=bool(interceptor_correct),
+            domain_context={
+                "phase": _PHASE_GUESS,
+                "turn": turn_before,
+                "code": guess_eve_fmt,
+                "true_code": true_code_fmt,
+                "hints": list(hints_used),
+                "correct": bool(interceptor_correct),
+                "miscommunications": int(info["miscommunications"]),
+                "interceptions": int(info["interceptions"]),
+            },
+            public=True,
+        )
         events: list[ObservationEvent] = [
             ObservationEvent(
                 event_id=f"round_outcome_t{turn_before}_s{step}",
@@ -1049,30 +1107,8 @@ class DecryptoEnvPlugin:
                     "done": bool(done),
                     "rewards": dict(rewards),
                     "action_observations": [
-                        {
-                            "actor_id": "decoder",
-                            "action": f"guess:{guess_bob_fmt}",
-                            "legal_actions": list(stage.action_ids),
-                            "public_label_likelihoods": bob_likelihoods,
-                            "approval": bool(decoder_correct),
-                            "context": {
-                                "turn": turn_before,
-                                "true_code": true_code_fmt,
-                                "correct": bool(decoder_correct),
-                            },
-                        },
-                        {
-                            "actor_id": "interceptor",
-                            "action": f"guess:{guess_eve_fmt}",
-                            "legal_actions": list(stage.action_ids),
-                            "public_label_likelihoods": eve_likelihoods,
-                            "approval": bool(interceptor_correct),
-                            "context": {
-                                "turn": turn_before,
-                                "true_code": true_code_fmt,
-                                "correct": bool(interceptor_correct),
-                            },
-                        },
+                        bob_obs.to_payload(),
+                        eve_obs.to_payload(),
                     ],
                 },
             )

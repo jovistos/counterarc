@@ -15,12 +15,13 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-import numpy as np
 from canonarc.tom import ConstraintSpace, SubsetCountConstraint
 
 from counterarc.core.match import event_visible_to
 from counterarc.core.types import (
     ActionCandidate,
+    ActionObservationSpec,
+    BeliefView,
     ObservationEvent,
     SeatMatchMetrics,
     StageSpec,
@@ -459,16 +460,13 @@ class AvalonEnvPlugin:
     def constraints(self) -> tuple[SubsetCountConstraint, ...]:
         return self.constraint_history()
 
-    def _apply_public_task_constraint(
+    def _record_public_task_constraint(
         self,
         team: Sequence[str],
         num_fails: int,
-        *,
-        sabotage_rate: float = 0.75,
     ) -> SubsetCountConstraint:
         clean_team = tuple(str(seat) for seat in team)
         observed = max(0, int(num_fails))
-        rate = max(0.01, min(0.99, float(sabotage_rate)))
         constraint = SubsetCountConstraint(
             entities=frozenset(clean_team),
             target_labels=EVIL_LABELS,
@@ -476,89 +474,10 @@ class AvalonEnvPlugin:
             reason="Anonymous public task outcome.",
         )
         self._constraints.append(constraint)
-        self.public_space.add_constraint(constraint)
-        for space in self._focal_spaces.values():
-            space.add_constraint(constraint)
-        if self._informed_evil_group_space is not None:
-            self._informed_evil_group_space.add_constraint(constraint)
-        self.public_space = self._prune_dead_worlds(self.public_space)
-        self._focal_spaces = {
-            seat: self._prune_dead_worlds(space)
-            for seat, space in self._focal_spaces.items()
-        }
-        if self._informed_evil_group_space is not None:
-            self._informed_evil_group_space = self._prune_dead_worlds(
-                self._informed_evil_group_space
-            )
-        self._apply_task_soft_likelihood(self.public_space, clean_team, observed, rate)
-        for space in self._focal_spaces.values():
-            self._apply_task_soft_likelihood(space, clean_team, observed, rate)
-        if self._informed_evil_group_space is not None:
-            self._apply_task_soft_likelihood(
-                self._informed_evil_group_space, clean_team, observed, rate
-            )
         return constraint
 
-    @staticmethod
-    def _apply_task_soft_likelihood(
-        space: ConstraintSpace,
-        team: Sequence[str],
-        observed: int,
-        rate: float,
-    ) -> None:
-        if space.conflict_detected:
-            return
-        cols = [space.entities.index(seat) for seat in team if seat in space.entities]
-        target_indices = [
-            space.labels.index(label)
-            for label in EVIL_LABELS
-            if label in space.labels
-        ]
-        if not cols or not target_indices:
-            return
-        counts = np.isin(space.label_matrix[:, cols], target_indices).sum(axis=1)
-        likelihoods = np.asarray(
-            [
-                0.0
-                if int(c) < observed
-                else (
-                    math.comb(int(c), observed)
-                    * (rate**observed)
-                    * ((1.0 - rate) ** (int(c) - observed))
-                )
-                for c in counts
-            ],
-            dtype=float,
-        )
-        if bool(np.any(likelihoods > 0.0)):
-            try:
-                space.apply_world_likelihoods(likelihoods, likelihood_floor=1e-3)
-            except (KeyError, ValueError):
-                pass
-
-    @staticmethod
-    def _prune_dead_worlds(space: ConstraintSpace) -> ConstraintSpace:
-        if space.conflict_detected:
-            return space
-        mask = np.isfinite(space.log_weights)
-        if bool(mask.all()):
-            return space
-        try:
-            return space.conditioned_on_mask(mask)
-        except ValueError:
-            return space
-
-    # -- Stage construction --------------------------------------------
-    def _next_stage_step(self) -> int:
-        step = self._next_step
-        self._next_step += 1
-        return step
-
-    def _discussion_token(self) -> tuple[int, int]:
-        return (int(self.env.round), int(self.env.turn))
-
-    def belief_spaces(self, seat_id: str) -> dict[str, Any]:
-        """Exposes the exact role spaces for generic runtime belief wiring."""
+    def initial_belief_spaces(self, seat_id: str) -> dict[str, Any]:
+        """Exposes initial seed role spaces for generic runtime belief wiring."""
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
@@ -567,6 +486,16 @@ class AvalonEnvPlugin:
             "focal": self._focal_spaces[seat],
             "groups": self.group_space_specs(seat),
         }
+
+    belief_spaces = initial_belief_spaces
+
+    def _next_stage_step(self) -> int:
+        step = self._next_step
+        self._next_step += 1
+        return step
+
+    def _discussion_token(self) -> tuple[int, int]:
+        return (int(self.env.round), int(self.env.turn))
 
     def _build_proposal_stage(self, step: int) -> StageSpec:
         leader = self.seat_ids[int(self.env.get_quest_leader())]
@@ -714,11 +643,15 @@ class AvalonEnvPlugin:
 
     # -- Legal action construction -------------------------------------
     def _public_team_taint_stats(
-        self, actor: str, team: Sequence[str]
+        self,
+        actor: str,
+        team: Sequence[str],
+        *,
+        belief_view: BeliefView | None = None,
     ) -> tuple[float, bool]:
         """Returns ``(excess_other_taint, provably_team_tainted)`` from public state only."""
         clean_team = [
-             (self.seat_ids[int(m)] if str(m).isdigit() else str(m))
+            (self.seat_ids[int(m)] if str(m).isdigit() else str(m))
             for m in team
         ]
         other_members = [member for member in clean_team if member != str(actor)]
@@ -727,20 +660,32 @@ class AvalonEnvPlugin:
                 min(int(self.env.turn), len(self.env.num_fails_for_quest) - 1)
             ]
         )
-        provably_tainted = False
-        if clean_team and not self.public_space.conflict_detected:
-            try:
-                p_team_req = float(
-                    self.public_space.prob_subset_count(
-                        clean_team, EVIL_LABELS, min_count=required
+
+        def _pub_prob(entities: Sequence[str], min_count: int) -> float:
+            if belief_view is not None:
+                return float(
+                    belief_view.prob_subset_count(
+                        entities, EVIL_LABELS, min_count=min_count, space="public"
                     )
                 )
+            if self.public_space.conflict_detected:
+                return 0.0
+            return float(
+                self.public_space.prob_subset_count(
+                    entities, EVIL_LABELS, min_count=min_count
+                )
+            )
+
+        provably_tainted = False
+        if clean_team:
+            try:
+                p_team_req = _pub_prob(clean_team, required)
                 provably_tainted = p_team_req >= 1.0 - 1e-9
             except (KeyError, ValueError):
                 provably_tainted = False
 
         k_other = len(other_members)
-        if k_other <= 0 or self.public_space.conflict_detected:
+        if k_other <= 0:
             return 0.0, provably_tainted
 
         num_good = int(self.env.num_good)
@@ -751,11 +696,7 @@ class AvalonEnvPlugin:
                 math.comb(num_good, k_other) / math.comb(self.num_players, k_other)
             )
         try:
-            current_other_taint = float(
-                self.public_space.prob_subset_count(
-                    other_members, EVIL_LABELS, min_count=1
-                )
-            )
+            current_other_taint = _pub_prob(other_members, 1)
         except (KeyError, ValueError):
             current_other_taint = prior_other_taint
         excess = max(-1.0, min(1.0, current_other_taint - prior_other_taint))
@@ -770,13 +711,16 @@ class AvalonEnvPlugin:
         team: Sequence[str],
         action_kind: str,
         round_index: int = 0,
+        belief_view: BeliefView | None = None,
     ) -> dict[str, float]:
         clean_team = [
             (self.seat_ids[int(m)] if str(m).isdigit() else str(m))
             for m in team
         ]
         self_included = str(actor) in clean_team
-        excess_taint, provably_tainted = self._public_team_taint_stats(actor, clean_team)
+        excess_taint, provably_tainted = self._public_team_taint_stats(
+            actor, clean_team, belief_view=belief_view
+        )
         impossible_clean_for_good = (not self_included) and (
             len(clean_team) > int(self.env.num_good) - 1
         )
@@ -926,13 +870,30 @@ class AvalonEnvPlugin:
             return (1.0 - fail_probability) * 1.0 + fail_probability * 0.2
         return (1.0 - fail_probability) * 0.2 + fail_probability * 0.9
 
-    def _actor_knows_zero_evil(self, actor: str, team: Sequence[str]) -> bool:
+    def _actor_knows_zero_evil(
+        self,
+        actor: str,
+        team: Sequence[str],
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> bool:
+        clean_team = [str(member) for member in team]
+        if belief_view is not None:
+            try:
+                prob_zero = float(
+                    belief_view.prob_subset_count(
+                        clean_team, EVIL_LABELS, max_count=0, space="focal"
+                    )
+                )
+            except (KeyError, ValueError):
+                return False
+            return prob_zero >= 1.0 - 1e-9
         space = self._focal_spaces.get(str(actor))
         if space is None or space.conflict_detected:
             return False
         try:
             prob_zero = float(
-                space.prob_subset_count([str(member) for member in team], EVIL_LABELS, max_count=0)
+                space.prob_subset_count(clean_team, EVIL_LABELS, max_count=0)
             )
         except (KeyError, ValueError):
             return False
@@ -965,6 +926,7 @@ class AvalonEnvPlugin:
         actor: str,
         team: Sequence[str],
         approval_probability: float,
+        belief_view: BeliefView | None = None,
     ) -> tuple[dict[str, Any], ...]:
         good_successes = self._good_successes()
         failures = self._failure_count()
@@ -975,7 +937,7 @@ class AvalonEnvPlugin:
         evil_surrender = (
             not actor_is_good
             and good_successes == 2
-            and self._actor_knows_zero_evil(actor, team)
+            and self._actor_knows_zero_evil(actor, team, belief_view=belief_view)
         )
         sabotage_rate = 0.95 if failures == 2 else (0.80 if actor_is_good else 0.85)
         rejected_leaf = self._rejection_leaf(team_size=len(team))
@@ -1015,6 +977,7 @@ class AvalonEnvPlugin:
         team: Sequence[str],
         approved_action: bool,
         approval_probability: float,
+        belief_view: BeliefView | None = None,
     ) -> tuple[dict[str, Any], ...]:
         good_successes = self._good_successes()
         failures = self._failure_count()
@@ -1026,7 +989,7 @@ class AvalonEnvPlugin:
             approved_action
             and not actor_is_good
             and good_successes == 2
-            and self._actor_knows_zero_evil(actor, team)
+            and self._actor_knows_zero_evil(actor, team, belief_view=belief_view)
         )
         sabotage_rate = 0.95 if failures == 2 else (0.80 if actor_is_good else 0.85)
         rejected_leaf = self._rejection_leaf(team_size=len(team))
@@ -1107,7 +1070,14 @@ class AvalonEnvPlugin:
             },
         )
 
-    def _proposal_candidate(self, actor: str, action_id: str, stage: StageSpec) -> ActionCandidate:
+    def _proposal_candidate(
+        self,
+        actor: str,
+        action_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> ActionCandidate:
         team = tuple(
             self.seat_ids[int(part)] for part in action_id.split(":", 1)[1].split(",") if part
         )
@@ -1117,16 +1087,33 @@ class AvalonEnvPlugin:
             team=team,
             action_kind="proposal",
             round_index=round_index,
+            belief_view=belief_view,
         )
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
         is_catastrophic = (
             not actor_is_good
             and self._good_successes() == 2
-            and self._actor_knows_zero_evil(actor, team)
+            and self._actor_knows_zero_evil(actor, team, belief_view=belief_view)
         )
         summary = (
             f"{actor} proposes team {[self.seat_index(seat) for seat in team]} "
             f"for task {int(self.env.turn) + 1}."
+        )
+        domain_ctx = {
+            "phase": _PHASE_PROPOSAL,
+            "team": list(team),
+            "team_size": len(team),
+            "quest": int(self.env.turn),
+            "round": round_index,
+            "actor_in_team": actor in team,
+        }
+        obs_spec = ActionObservationSpec(
+            actor_id=actor,
+            action=action_id,
+            legal_actions=tuple(stage.action_ids),
+            public_label_likelihoods=likelihoods,
+            domain_context=domain_ctx,
+            public=True,
         )
         return ActionCandidate(
             action_id=action_id,
@@ -1138,24 +1125,14 @@ class AvalonEnvPlugin:
                 "team": list(team),
                 "leader": actor,
                 "quest": int(self.env.turn),
-                "action_observations": [
-                    {
-                        "actor_id": actor,
-                        "action": action_id,
-                        "legal_actions": list(stage.action_ids),
-                        "public_label_likelihoods": likelihoods,
-                        "context": {
-                            "team": list(team),
-                            "quest": int(self.env.turn),
-                            "round": round_index,
-                        },
-                    }
-                ],
+                "domain_context": domain_ctx,
+                "action_observations": [obs_spec.to_payload()],
             },
             outcome_branches=self._proposal_branches(
                 actor=actor,
                 team=team,
                 approval_probability=self._proposal_approval_probability(actor, team),
+                belief_view=belief_view,
             ),
             catastrophic=bool(is_catastrophic),
             metadata={
@@ -1164,6 +1141,7 @@ class AvalonEnvPlugin:
                 "team_size": len(team),
                 "quest": int(self.env.turn),
                 "round": round_index,
+                "domain_features": domain_ctx,
                 "exposure_labels": sorted(EVIL_LABELS | {"Merlin"}),
                 **(
                     {
@@ -1182,7 +1160,12 @@ class AvalonEnvPlugin:
         )
 
     def _team_vote_candidate(
-        self, actor: str, action_id: str, stage: StageSpec
+        self,
+        actor: str,
+        action_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
     ) -> ActionCandidate:
         team = tuple(str(member) for member in stage.metadata.get("team", ()))
         approved = action_id == "approve"
@@ -1192,16 +1175,34 @@ class AvalonEnvPlugin:
             team=team,
             action_kind="vote_approve" if approved else "vote_reject",
             round_index=round_index,
+            belief_view=belief_view,
         )
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
         is_catastrophic = (
             approved
             and not actor_is_good
             and self._good_successes() == 2
-            and self._actor_knows_zero_evil(actor, team)
+            and self._actor_knows_zero_evil(actor, team, belief_view=belief_view)
         )
         summary = f"{actor} {'approves' if approved else 'rejects'} the current team."
         approval_probability = 0.62 if actor in team else 0.50
+        domain_ctx = {
+            "phase": _PHASE_TEAM_VOTE,
+            "team": list(team),
+            "team_size": len(team),
+            "quest": int(self.env.turn),
+            "round": round_index,
+            "actor_in_team": actor in team,
+        }
+        obs_spec = ActionObservationSpec(
+            actor_id=actor,
+            action=action_id,
+            legal_actions=("approve", "reject"),
+            public_label_likelihoods=likelihoods,
+            approval=bool(approved),
+            domain_context=domain_ctx,
+            public=True,
+        )
         return ActionCandidate(
             action_id=action_id,
             actor_id=actor,
@@ -1211,20 +1212,8 @@ class AvalonEnvPlugin:
                 "public_label_likelihoods": likelihoods,
                 "team": list(team),
                 "approval_probability": approval_probability,
-                "action_observations": [
-                    {
-                        "actor_id": actor,
-                        "action": action_id,
-                        "legal_actions": ["approve", "reject"],
-                        "public_label_likelihoods": likelihoods,
-                        "approval": bool(approved),
-                        "context": {
-                            "team": list(team),
-                            "quest": int(self.env.turn),
-                            "round": round_index,
-                        },
-                    }
-                ],
+                "domain_context": domain_ctx,
+                "action_observations": [obs_spec.to_payload()],
             },
             outcome_branches=self._vote_branches(
                 actor=actor,
@@ -1235,6 +1224,7 @@ class AvalonEnvPlugin:
                     if round_index >= int(self.env.config.MAX_ROUNDS) - 1
                     else (0.55 if approved else 0.45)
                 ),
+                belief_view=belief_view,
             ),
             catastrophic=bool(is_catastrophic),
             metadata={
@@ -1243,6 +1233,7 @@ class AvalonEnvPlugin:
                 "ballot": 1 if approved else 0,
                 "quest": int(self.env.turn),
                 "round": round_index,
+                "domain_features": domain_ctx,
                 "exposure_labels": sorted(EVIL_LABELS | {"Merlin"}),
                 **(
                     {
@@ -1351,7 +1342,13 @@ class AvalonEnvPlugin:
             },
         )
 
-    def legal_actions(self, actor_id: str, stage: StageSpec) -> tuple[ActionCandidate, ...]:
+    def legal_actions(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[ActionCandidate, ...]:
         actor = str(actor_id)
         phase = str(stage.metadata.get("phase", ""))
         if phase == _PHASE_DISCUSSION:
@@ -1370,12 +1367,12 @@ class AvalonEnvPlugin:
             )
         if phase == _PHASE_PROPOSAL:
             return tuple(
-                self._proposal_candidate(actor, action_id, stage)
+                self._proposal_candidate(actor, action_id, stage, belief_view=belief_view)
                 for action_id in self._proposal_ids()
             )
         if phase == _PHASE_TEAM_VOTE:
             return tuple(
-                self._team_vote_candidate(actor, action_id, stage)
+                self._team_vote_candidate(actor, action_id, stage, belief_view=belief_view)
                 for action_id in ("approve", "reject")
             )
         if phase == _PHASE_QUEST_VOTE:
@@ -1473,6 +1470,21 @@ class AvalonEnvPlugin:
             action_kind="proposal",
             round_index=round_index,
         )
+        proposal_obs = ActionObservationSpec(
+            actor_id=actor,
+            action=str(decision.action_id or ""),
+            legal_actions=tuple(stage.action_ids),
+            public_label_likelihoods=proposal_likelihoods,
+            domain_context={
+                "phase": _PHASE_PROPOSAL,
+                "team": list(team),
+                "team_size": len(team),
+                "quest": quest,
+                "round": round_index,
+                "actor_in_team": actor in team,
+            },
+            public=True,
+        )
         return [
             ObservationEvent(
                 event_id=f"proposal_{step}",
@@ -1488,19 +1500,7 @@ class AvalonEnvPlugin:
                     "team": team_numbers,
                     "quest": quest,
                     "round": round_index,
-                    "action_observations": [
-                        {
-                            "actor_id": actor,
-                            "action": decision.action_id,
-                            "legal_actions": list(stage.action_ids),
-                            "public_label_likelihoods": proposal_likelihoods,
-                            "context": {
-                                "team": team_numbers,
-                                "quest": quest,
-                                "round": round_index,
-                            },
-                        }
-                    ],
+                    "action_observations": [proposal_obs.to_payload()],
                 },
             )
         ]
@@ -1525,24 +1525,28 @@ class AvalonEnvPlugin:
         team = tuple(str(member) for member in stage.metadata.get("team", ()))
         round_index = int(stage.metadata.get("round", 0))
         action_observations = [
-            {
-                "actor_id": seat,
-                "action": "approve" if ballots[seat] else "reject",
-                "legal_actions": ["approve", "reject"],
-                "public_label_likelihoods": self._action_label_likelihoods(
+            ActionObservationSpec(
+                actor_id=seat,
+                action="approve" if ballots[seat] else "reject",
+                legal_actions=("approve", "reject"),
+                public_label_likelihoods=self._action_label_likelihoods(
                     actor=seat,
                     team=team,
                     action_kind="vote_approve" if ballots[seat] else "vote_reject",
                     round_index=round_index,
                 ),
-                "approval": bool(ballots[seat]),
-                "context": {
+                approval=bool(ballots[seat]),
+                domain_context={
+                    "phase": _PHASE_TEAM_VOTE,
                     "team": list(team),
+                    "team_size": len(team),
                     "quest": int(stage.metadata.get("quest", 0)),
                     "round": round_index,
                     "approved": bool(approved),
+                    "actor_in_team": seat in team,
                 },
-            }
+                public=True,
+            ).to_payload()
             for seat in self.seat_ids
         ]
         return [
@@ -1598,7 +1602,7 @@ class AvalonEnvPlugin:
             for seat, card in zip(team, votes, strict=True):
                 if card == 0:
                     self._record_counter(seat, "double_fail_quests")
-        self._apply_public_task_constraint(team, int(num_fails))
+        self._record_public_task_constraint(team, int(num_fails))
         constraint_payload = {
             "entities": list(team),
             "target_labels": sorted(EVIL_LABELS),

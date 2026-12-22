@@ -7,13 +7,94 @@ stage, action, and observation containers.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from collections.abc import Collection, Sequence
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 StageKind = Literal["sequential", "simultaneous", "chance", "terminal"]
 ObservationScope = Literal["public", "group", "chain"]
 Side = Literal["good", "evil", "neutral"]
+
+
+@runtime_checkable
+class BeliefView(Protocol):
+    """Read-only seat-scoped projection of an agent's live belief tracker.
+
+    Passed by ``drive_match`` into ``plugin.legal_actions(..., belief_view=...)``
+    so plugins can appraise POV-strict action candidates directly from the
+    seat agent's calibrated (and potentially evolved) belief tracker rather
+    than maintaining shadow belief spaces.
+    """
+
+    focal_id: str
+
+    def marginals(self, space: str = "focal") -> dict[str, dict[str, float]]: ...
+
+    def group_marginals(
+        self, target_labels: Collection[str], *, space: str = "focal"
+    ) -> dict[str, float]: ...
+
+    def prob_subset_count(
+        self,
+        entities: Sequence[str],
+        target_labels: Collection[str],
+        *,
+        min_count: int = 0,
+        max_count: int | None = None,
+        space: str = "focal",
+    ) -> float: ...
+
+    def entropies(self) -> dict[str, float]: ...
+
+
+class ActionObservationSpec(BaseModel):
+    """Canonical action-observation payload shared by preview and commit events.
+
+    Using one typed schema in both ``ActionCandidate.public_observation`` and
+    ``ObservationEvent.payload['action_observations']`` guarantees that
+    ``legal_actions`` and ``domain_context`` match identically during lookahead
+    and committed belief updates.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    actor_id: str
+    action: str
+    legal_actions: tuple[str, ...] = ()
+    public_label_likelihoods: dict[str, float] | None = None
+    strategic_label_likelihoods: dict[str, float] | None = None
+    approval: bool | None = None
+    exposure_labels: tuple[str, ...] | None = None
+    domain_context: dict[str, Any] = Field(default_factory=dict)
+    public: bool = True
+    group_members: tuple[str, ...] = ()
+    force_likelihood_update: bool = False
+
+    def to_payload(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "actor_id": self.actor_id,
+            "action": self.action,
+            "legal_actions": list(self.legal_actions),
+            "domain_context": dict(self.domain_context),
+            "public": bool(self.public),
+            "force_likelihood_update": bool(self.force_likelihood_update),
+        }
+        if self.public_label_likelihoods is not None:
+            payload["public_label_likelihoods"] = {
+                str(k): float(v) for k, v in self.public_label_likelihoods.items()
+            }
+        if self.strategic_label_likelihoods is not None:
+            payload["strategic_label_likelihoods"] = {
+                str(k): float(v) for k, v in self.strategic_label_likelihoods.items()
+            }
+        if self.approval is not None:
+            payload["approval"] = bool(self.approval)
+        if self.exposure_labels is not None:
+            payload["exposure_labels"] = list(self.exposure_labels)
+        if self.group_members:
+            payload["group_members"] = list(self.group_members)
+        return payload
 
 
 class StageSpec(BaseModel):

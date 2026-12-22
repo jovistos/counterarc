@@ -45,6 +45,8 @@ from canonarc.tom import ConstraintSpace, SubsetCountConstraint
 from counterarc.core.match import event_visible_to
 from counterarc.core.types import (
     ActionCandidate,
+    ActionObservationSpec,
+    BeliefView,
     ObservationEvent,
     SeatMatchMetrics,
     StageSpec,
@@ -534,11 +536,13 @@ class LeducEnvPlugin:
     def focal_space(self, seat_id: str) -> ConstraintSpace:
         return self._focal_spaces[str(seat_id)]
 
-    def belief_spaces(self, seat_id: str) -> dict[str, Any]:
+    def initial_belief_spaces(self, seat_id: str) -> dict[str, Any]:
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
         return {"public": self.public_space, "focal": self._focal_spaces[seat]}
+
+    belief_spaces = initial_belief_spaces
 
     # -- Stage construction --------------------------------------------
     def _next_stage_step(self) -> int:
@@ -672,8 +676,20 @@ class LeducEnvPlugin:
         )
 
     # -- POV-strict legal action evaluation -----------------------------
-    def _opponent_card_probs_for(self, actor_id: str) -> dict[str, float]:
+    def _opponent_card_probs_for(
+        self,
+        actor_id: str,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> dict[str, float]:
         opponent = self._opponent_of(actor_id)
+        if belief_view is not None:
+            try:
+                raw = belief_view.marginals("focal").get(opponent, {})
+                if raw:
+                    return {str(k): float(v) for k, v in raw.items()}
+            except Exception:  # noqa: BLE001 - safe fallback to seed space
+                pass
         try:
             marginals = self._focal_spaces[str(actor_id)].marginals()
             raw = marginals.get(opponent, {})
@@ -684,7 +700,11 @@ class LeducEnvPlugin:
         return {code: 1.0 / len(LEDUC_DECK_CODES) for code in LEDUC_DECK_CODES}
 
     def legal_actions(
-        self, actor_id: str, stage: StageSpec
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
     ) -> tuple[ActionCandidate, ...]:
         actor = str(actor_id)
         phase = str(stage.metadata.get("phase", ""))
@@ -710,7 +730,7 @@ class LeducEnvPlugin:
             if self.env.public_card is not None
             else None
         )
-        opp_probs = self._opponent_card_probs_for(actor)
+        opp_probs = self._opponent_card_probs_for(actor, belief_view=belief_view)
         eq = pov_showdown_equity(my_card, pub_code, opp_probs)
 
         round_idx = int(self.env.round_counter)
@@ -933,6 +953,51 @@ class LeducEnvPlugin:
                     },
                 )
 
+            bet_ctx = {
+                "phase": _PHASE_BET,
+                "round": round_idx,
+                "pot": int(pot),
+                "to_call": int(to_call),
+                "raise_amount": int(raise_amt),
+                "raises_made": raises_made,
+                "public_card": pub_code,
+                "is_postflop": pub_code is not None,
+            }
+            obs_spec = ActionObservationSpec(
+                actor_id=actor,
+                action=action,
+                legal_actions=tuple(legal),
+                public_label_likelihoods=likelihoods,
+                domain_context=bet_ctx,
+                public=True,
+            )
+            leaf_extra = {
+                "round": round_idx,
+                "pot": int(pot),
+                "to_call": int(to_call),
+                "pot_odds": round(pot_odds, 4),
+                "pov_equity": round(eq, 4),
+                "equity_margin": round(equity_margin, 4),
+                "ev_vs_fold_bb": round(ev_delta_bb, 4),
+                "is_postflop": pub_code is not None,
+            }
+            enriched_branches = tuple(
+                {
+                    **branch,
+                    "leaf": {**dict(branch.get("leaf") or {}), **leaf_extra},
+                    **(
+                        {"leaf_lower": {**dict(branch["leaf_lower"]), **leaf_extra}}
+                        if isinstance(branch.get("leaf_lower"), Mapping)
+                        else {}
+                    ),
+                    **(
+                        {"leaf_upper": {**dict(branch["leaf_upper"]), **leaf_extra}}
+                        if isinstance(branch.get("leaf_upper"), Mapping)
+                        else {}
+                    ),
+                }
+                for branch in branches
+            )
             candidates.append(
                 ActionCandidate(
                     action_id=action,
@@ -942,24 +1007,10 @@ class LeducEnvPlugin:
                     public_observation={
                         "summary": f"{actor} chooses {action}.",
                         "public_label_likelihoods": likelihoods,
-                        "action_observations": [
-                            {
-                                "actor_id": actor,
-                                "action": action,
-                                "legal_actions": legal,
-                                "public_label_likelihoods": likelihoods,
-                                "context": {
-                                    "round": round_idx,
-                                    "pot": int(pot),
-                                    "to_call": int(to_call),
-                                    "raise_amount": int(raise_amt),
-                                    "raises_made": raises_made,
-                                    "public_card": pub_code,
-                                },
-                            }
-                        ],
+                        "domain_context": bet_ctx,
+                        "action_observations": [obs_spec.to_payload()],
                     },
-                    outcome_branches=branches,
+                    outcome_branches=enriched_branches,
                     metadata={
                         "phase": _PHASE_BET,
                         "round": round_idx,
@@ -972,6 +1023,7 @@ class LeducEnvPlugin:
                         "ev_chips": round(action_delta - my_chips, 4),
                         "signal_value": float(signal_val),
                         "catastrophic": is_free_fold,
+                        "domain_features": leaf_extra,
                     },
                 )
             )
@@ -1028,6 +1080,12 @@ class LeducEnvPlugin:
 
         round_before = int(self.env.round_counter)
         raises_before = int(self.env.round.have_raised) if self.env.round is not None else 0
+        raise_amt_before = (
+            int(self.env.round.raise_amount)
+            if self.env.round is not None
+            else int(self.env.raise_amount)
+        )
+        pot_before = sum(int(p.in_chips) for p in self.env.players)
         actor_idx = self._seat_index(actor)
         to_call_before = max(
             0,
@@ -1052,17 +1110,28 @@ class LeducEnvPlugin:
             to_call=to_call_before,
             raises_made=raises_before,
         )
-        tempered_likelihoods = {
-            code: (val if val <= 1e-3 else (0.15 * 0.50 + 0.85 * float(val)))
-            for code, val in likelihoods.items()
-        }
-        for space in (self.public_space, *self._focal_spaces.values()):
-            space.apply_entity_likelihoods(actor, tempered_likelihoods)
 
         # Advance vendored RLCard engine.
         self.env.step(action)
         pot_after = sum(p.in_chips for p in self.env.players)
 
+        bet_obs = ActionObservationSpec(
+            actor_id=actor,
+            action=action,
+            legal_actions=tuple(legal),
+            public_label_likelihoods=likelihoods,
+            domain_context={
+                "phase": _PHASE_BET,
+                "round": round_before,
+                "pot": int(pot_before),
+                "to_call": int(to_call_before),
+                "raise_amount": int(raise_amt_before),
+                "raises_made": raises_before,
+                "public_card": pub_before,
+                "is_postflop": pub_before is not None,
+            },
+            public=True,
+        )
         events: list[ObservationEvent] = [
             ObservationEvent(
                 event_id=f"bet_r{round_before}_s{step}",
@@ -1079,39 +1148,18 @@ class LeducEnvPlugin:
                     "action": action,
                     "pot": int(pot_after),
                     "chips": [int(p.in_chips) for p in self.env.players],
-                    "action_observations": [
-                        {
-                            "actor_id": actor,
-                            "action": action,
-                            "legal_actions": legal,
-                            "public_label_likelihoods": likelihoods,
-                            "context": {
-                                "round": round_before,
-                                "pot": int(pot_after),
-                                "public_card": pub_before,
-                            },
-                        }
-                    ],
+                    "action_observations": [bet_obs.to_payload()],
                 },
             )
         ]
 
-        # If round 0 transitioned to round 1, emit public_card_reveal & prune spaces.
+        # If round 0 transitioned to round 1, emit public_card_reveal & subset_constraint.
         pub_after = (
             self.env.public_card.get_index()
             if self.env.public_card is not None
             else None
         )
         if pub_before is None and pub_after is not None:
-            constraint = SubsetCountConstraint(
-                entities=frozenset(self.seat_ids),
-                target_labels=frozenset({pub_after}),
-                min_count=0,
-                max_count=0,
-                reason=f"public card {pub_after} revealed",
-            )
-            for space in (self.public_space, *self._focal_spaces.values()):
-                space.add_constraint(constraint)
             assert self.env.public_card is not None
             events.append(
                 ObservationEvent(
