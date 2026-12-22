@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/counterarc-logo.jpg" alt="CounterArc" width="520" />
+</p>
+
 # CounterArc
 
 CounterArc is a domain-general multi-agent reasoning harness built above the
