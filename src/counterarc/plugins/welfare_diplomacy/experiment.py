@@ -258,7 +258,11 @@ Objectives maximized (each in [0, 1]): Individual_Welfare (focal seat's normaliz
 Key strategic trade-offs:
 - Secure open neutral supply centers in Year 1 while negotiating bilateral private DMZs (scope='group') so both neighbors can safely disband 1 unit in Winter for early WP.
 - Track Markovian stance drift: cheap-talk peace messages do not guarantee cooperation; maintain deterrence against high-P(exploitative) neighbors and disband all remaining units on the FINAL YEAR's Winter Adjustment to harvest maximum terminal WP.
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
 - Plugin fields available to `leaf_evaluator.py` (`payload['domain_features']`), `frontier_policy.py` (`action['domain_features']`), and `likelihood_modulator.py` (`payload['domain_context']`): Movement (`phase_type='M'`) provides `season`, `is_final_year`, `years_remaining`, `unowned_sc_targets`, `neutral_sc_approaches`, `threatened_own_guarded`, `enemy_sc_targets`, `own_supports`, `cross_power_supports`, `max_threat`; Winter Adjustment (`phase_type='A'`) provides `is_final_year`, `years_remaining`, `immediate_wp`, `projected_units`, `build_count`, `disband_count`, `remaining_unowned_scs`, `max_threat`; Press (`phase='bilateral_press'` | `'public_summit'`) provides `phase`, `phase_type`, `year`, `is_final_year`, `recipient`.
+- `likelihood_modulator.py` also receives Core telemetry (`action`, `actor_id`, `observer_id`, `space_kind`, `is_self_actor` True solely in focal space, `choice_count`, actor/table counts and shares, last/repeat actor and table actions, `likelihood_spread`, `likelihood_tv_from_uniform`, `labels`, `label_likelihoods`, `actor_prior`, `actor_reliability`, `table_reliability`, `table_surprise`, `consensus_excess`, `choice_freedom`, `space_entropy`, `is_actor_pinned`) and returns only `evidence_sharpness` [0,4], `strategic_bias` [0.25,4], `noise_blend` [0,0.95], `mixture_decay` [0,0.5], `label_multipliers` mapping str -> [0.1,10]; unknown keys fail validation.
+- `leaf_evaluator.py` receives `value`, `confidence`, `support`, `support_weight = 2*support/(1+support)`, `risk`, `outcome`, `branch_probability`; terminal leaves are always 0.0.
+- `frontier_policy.py` actions carry `signal_lower/upper/width`, `continuation_lower/upper/width`, `credal_width`, `safety_value`, `total_value`, `terminal_transition`, `domain_features`, plus prior-capacity-normalized `focal_entropy`/`public_entropy`; allowed returns are `credal_conservatism` [0,1], `dominance_epsilon` [0,10], `pareto_axes` (must include `continuation`), `terminal_safety_penalty` [0,2], `protect_top_priority`, `priority_scores`, `soft_veto_ids`; unknown keys fail validation.
 - Never leak confidential cabinet tags or quote private bilateral dispatches from one channel into another bilateral channel or public summit."""
 
 
@@ -363,6 +367,22 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
                 ),
                 step=0,
                 severity=min(0.92, 0.50 + 0.10 * abs(mean_adv)),
+                evidence=(f"mean_advantage={mean_adv:+.2f}",),
+                metrics={"welfare_advantage": mean_adv},
+            )
+        )
+        cases.append(
+            ReflectiveCase(
+                case_id=f"{variant}_exploited_frontier",
+                target_slot="frontier_policy.py",
+                category="exploited_frontier_ranking",
+                summary=(
+                    f"Candidate trailed table mean by {abs(mean_adv):.2f} WP on {variant}: "
+                    "frontier risk-ranking under-weighted exploitation risk; adjust credal conservatism, "
+                    "Pareto axes, terminal safety penalty, and priority protection against premature full disarmament."
+                ),
+                step=0,
+                severity=min(0.90, 0.45 + 0.08 * abs(mean_adv)),
                 evidence=(f"mean_advantage={mean_adv:+.2f}",),
                 metrics={"welfare_advantage": mean_adv},
             )
