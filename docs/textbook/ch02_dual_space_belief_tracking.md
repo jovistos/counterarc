@@ -82,23 +82,29 @@ In a classical textbook Bayesian filter, you must commit to a single likelihood 
 
 In behavioral game theory, Colin Camerer, Teck-Hua Ho, and Juin-Kuan Chong (2004) showed that real strategic populations are **cognitively heterogeneous**, spanning random actors ($L_0$) and progressively deeper strategic thinkers ($L_1, L_2, \dots$). CounterArc turns this insight into an **online adaptive Bayesian filter**. Rather than guessing one fixed rationality level for the whole table, `HeterogeneousBeliefTracker` models *each individual actor* $j \in \mathcal{N}$ as a mixture of three distinct behavioral hypotheses:
 
-| Component | Level | Behavioral Hypothesis ("Who is Actor $j$ being right now?") | Component Likelihood $L_k(a \mid \omega_j)$ |
+| Component | Level | Behavioral Hypothesis ("Who is Actor $j$ being right now?") | Proper Unscaled Likelihood $L_k(a \mid \omega_j)$ |
 | :--- | :---: | :--- | :--- |
 | **Uniform Noise** | $L_0$ | Actor $j$ is confused, exploring, or picking uniformly among legal moves $A_{\text{legal}}$. | $L_0(a \mid \omega_j) = \dfrac{1}{|A_{\text{legal}}|}$ |
-| **Public-Consensus Imitation** | $L_1$ | Actor $j$ is following the move expected from the *public* record alone (blending in or uninformed). | $L_1(a \mid \omega_j) = \phi_{\text{pub}}(a, \text{ctx}) \cdot \max\bigl(\epsilon, \; p_{\text{pub}}(a \mid \omega_j)\bigr)$ |
-| **Private-Info Strategic** | $L_2$ | Actor $j$ is acting purposefully on private role knowledge and strategic incentives. | $L_2(a \mid \omega_j) = \phi_{\text{strat}}(a, \text{ctx}) \cdot \max\bigl(\epsilon, \; p_{\text{strat}}(a \mid \omega_j)\bigr)$ |
+| **Public-Consensus Imitation** | $L_1$ | Actor $j$ is following the move expected from the *public* record alone (blending in or uninformed). | $L_1(a \mid \omega_j) = \max\bigl(\epsilon, \; p_{\text{pub}}(a \mid \omega_j)\bigr)$ (or $0.5\,\bar{p}_{\text{strat}} + 0.5\,L_2$ when only one likelihood map is supplied) |
+| **Private-Info Strategic** | $L_2$ | Actor $j$ is acting purposefully on private role knowledge and strategic incentives. | $L_2(a \mid \omega_j) = \max\bigl(\epsilon, \; p_{\text{strat}}(a \mid \omega_j)\bigr)$ |
 
-Let us unpack the two protective mechanisms inside $L_1$ and $L_2$:
-1. **The Likelihood Floor ($\epsilon > 0$, default $10^{-3}$)**: Notice $\max(\epsilon, \dots)$. Unlike a hard rule constraint, *no soft behavioral model is ever allowed to assign probability zero to a legal move.* Even if a strategic model thinks a loyal player would approve a team $99.999\%$ of the time, clamping at $\epsilon = 10^{-3}$ guarantees that an unexpected outlier vote never irreversibly deletes the true world (`-inf` log-weight). Later hard evidence can always recover the truth.
-2. **Evolvable Feature Modulation ($\phi_{\text{pub}}, \phi_{\text{strat}} \ge 0$)**: Produced by the sandboxed genome slot `belief_features.py` (Chapter 5), these non-negative scalars let evolutionary search learn *which contexts* carry high strategic signal (for example, up-weighting novel moves or decisive late-game votes while damping repetitive early chatter) without ever tampering with Bayes' rule itself.
+Notice three immutable **Core belief-modulation invariants** built directly into `HeterogeneousBeliefTracker`:
+1. **Forced-Action Skipping**: Whenever an actor faces only a single legal move (`len(legal_actions) == 1`, unless `force_likelihood_update=True`), Core skips the likelihood update automatically—a forced move carries zero voluntary choice signal and must never distort posteriors or actor weights.
+2. **The Likelihood Floor ($\epsilon > 0$, default $10^{-3}$) & Distinct $L_1$ Consensus**: Unlike a hard rule constraint, *no soft behavioral model is ever allowed to assign probability zero to a legal move*, guaranteeing that a single outlier vote never irreversibly deletes the true world. And whenever a plugin supplies only a single likelihood dictionary (or identical `public` and `strategic` maps), Core synthesizes a genuinely distinct $L_1$ consensus component by damping $L_2$ halfway toward the space's prior marginal expectation $\bar{p}_{\text{strat}} = \sum_\omega P(\omega) L_2(a \mid \omega_j)$.
+3. **Core-Owned Normalization + Bounded Evolvable Tempering (`likelihood_modulator.py`)**: Rather than letting evolved code rescale raw $L_1/L_2$ components arbitrarily (which could break Bayesian evidence normalization across $L_0/L_1/L_2$), Core keeps $L_0, L_1, L_2$ strictly unscaled for actor-weight updates and delegates **step-level likelihood tempering** to the sandboxed genome slot `likelihood_modulator.py` (`modulate_observation(payload) -> dict`, Chapter 5). Core supplies rich rolling per-space telemetry from an internal `_ActionHistoryLedger` (`actor_action_count`, `actor_action_share`, `is_novel_for_actor`, `table_action_share`, `last_actor_action`, `last_table_action`, `choice_count`, `space_kind`, `is_self_actor`, plus intrinsic diagnosticity `likelihood_spread` and `likelihood_tv_from_uniform` and canonical `domain_context`), and clamps the slot's returned tempering controls to safe finite bounds:
+   - **`evidence_sharpness` ($\gamma \in [0.0, 4.0]$, default $1.0$)**: Power-tempering exponent on the blended step likelihood ($\gamma < 1$ damps coerced or consensus moves; $\gamma > 1$ sharpens costly strategic tells; $\gamma = 0$ mutes the step cleanly).
+   - **`strategic_bias` ($\tau \in [0.25, 4.0]$, default $1.0$)**: Multiplicative tilt on the $L_2$ strategic mixture weight before renormalizing $(w_{j,0}, w_{j,1}, \tau w_{j,2})$.
+   - **`noise_blend` ($\eta \in [0.0, 0.95]$, default $0.0$)**: Convex blend toward uniform $L_0$ noise for low-signal contexts.
 
-### 2.3.1 Marginalized World Update
+### 2.3.1 Tempered Marginalized World Update
 
-For each actor $j$, the tracker maintains an online behavioral profile $w_j = (w_{j,0}, w_{j,1}, w_{j,2}) \in \Delta^2$ summing to $1$ (initialized neutrally at $(\frac{1}{3}, \frac{1}{3}, \frac{1}{3})$). When actor $j$ plays action $a$, the overall likelihood of observing $a$ in world $\omega$ is simply the weighted average across the three behavioral explanations:
+For each actor $j$, the tracker maintains an online behavioral profile $w_j = (w_{j,0}, w_{j,1}, w_{j,2}) \in \Delta^2$ summing to $1$ (initialized neutrally at $(\frac{1}{3}, \frac{1}{3}, \frac{1}{3})$). Given tempering controls $(\gamma, \tau, \eta)$ from `likelihood_modulator.py`, Core forms the renormalized tilted weights $(\tilde{w}_{j,0}, \tilde{w}_{j,1}, \tilde{w}_{j,2}) = \frac{(w_{j,0}, \; w_{j,1}, \; \tau w_{j,2})}{w_{j,0} + w_{j,1} + \tau w_{j,2}}$, mixes the three proper components, blends with uniform noise $\eta$, floors at $\epsilon$, and raises to sharpness $\gamma$:
 
-$$L(a \mid \omega) = w_{j,0} L_0(a \mid \omega_j) + w_{j,1} L_1(a \mid \omega_j) + w_{j,2} L_2(a \mid \omega_j).$$
+$$L_{\text{raw}}(a \mid \omega) = \tilde{w}_{j,0} L_0(a \mid \omega_j) + \tilde{w}_{j,1} L_1(a \mid \omega_j) + \tilde{w}_{j,2} L_2(a \mid \omega_j),$$
 
-**Reading the Equation**: Look at what happens at the corners of the simplex $\Delta^2$. If actor $j$ has proven totally erratic ($w_j \approx (1, 0, 0)$), then $L(a \mid \omega) \approx \frac{1}{|A_{\text{legal}}|}$, which is *identical* for every world $\omega \in \Omega$—so multiplying by $L(a \mid \omega)$ and renormalizing leaves the world posterior completely unchanged! Actor $j$'s noise is automatically muted. Conversely, as $w_{j,2} \to 1$, the filter trusts the sharp strategic likelihood $L_2(a \mid \omega_j)$ at full strength.
+$$L(a \mid \omega) = \max\!\Bigl(\epsilon, \; (1 - \eta)\,L_{\text{raw}}(a \mid \omega) + \eta\,L_0(a \mid \omega_j)\Bigr)^{\gamma}.$$
+
+**Reading the Equation**: At Generation 0 ($\gamma = 1, \tau = 1, \eta = 0$), this reduces identically to the standard linear mixture $w_{j,0} L_0 + w_{j,1} L_1 + w_{j,2} L_2$. Look at what happens at the corners of the simplex $\Delta^2$: if actor $j$ has proven totally erratic ($w_j \approx (1, 0, 0)$), then $L(a \mid \omega)$ is *identical* for every world $\omega \in \Omega$—so multiplying by $L(a \mid \omega)$ and renormalizing leaves the world posterior completely unchanged! Actor $j$'s noise is automatically muted. Conversely, as $w_{j,2} \to 1$, the filter trusts the sharp strategic likelihood $L_2(a \mid \omega_j)$ at full strength, while `likelihood_modulator.py` can smoothly damp weak consensus moves ($\gamma < 1, \eta > 0$) or sharpen decisive tells ($\gamma > 1, \tau > 1$) without ever violating probability positivity or Bayesian model-averaging invariants.
 
 Each space updates its world log-weights by exact Bayes conditioning:
 
@@ -240,14 +246,14 @@ Therefore, an own-coalition space $P_G$ represents a distinct belief state **if 
 
 Naively bolting extra `ConstraintSpace` arrays onto an LLM agent introduces four subtle failure modes. CounterArc guards against all four by construction:
 
-1. **Per-Space Isolated Behavioral Weights ($w_j^{(G)}$) to Preserve Common Knowledge**:
-   Recall from Section 2.3.2 that actor $j$'s online mixture weights $w_j \in \Delta^2$ are updated via marginal evidence $E_k(a)$ against `focal_space`. Because two teammates $i, i' \in G$ hold *different* private `chain` pins in their respective focal spaces ($P_{\text{foc}}^{(i)} \neq P_{\text{foc}}^{(i')}$), their focal-conditioned mixture weights $w_j^{(\text{foc}, i)}$ and $w_j^{(\text{foc}, i')}$ diverge slightly over turns! If $P_G$ reused $w_j^{(\text{foc}, i)}$, teammates would compute slightly different group posteriors—breaking common-knowledge symmetry. Every `_ManagedGroupSpace` therefore maintains its **own isolated `ActorBeliefState` table $w_j^{(G)}$ and `seen_actions` history** (keyed by `space_id` rather than `focal_id`), guaranteeing **bit-for-bit identical** $P_G$ tables across all members of $G$ even under arbitrary evolved `belief_features.py` rules.
+1. **Per-Space Isolated Behavioral Weights ($w_j^{(G)}$) and Action Ledgers to Preserve Common Knowledge**:
+   Recall from Section 2.3.2 that actor $j$'s online mixture weights $w_j \in \Delta^2$ are updated via marginal evidence $E_k(a)$ against `focal_space`. Because two teammates $i, i' \in G$ hold *different* private `chain` pins in their respective focal spaces ($P_{\text{foc}}^{(i)} \neq P_{\text{foc}}^{(i')}$), their focal-conditioned mixture weights $w_j^{(\text{foc}, i)}$ and $w_j^{(\text{foc}, i')}$ diverge slightly over turns! If $P_G$ reused $w_j^{(\text{foc}, i)}$, teammates would compute slightly different group posteriors—breaking common-knowledge symmetry. Every `_ManagedGroupSpace` therefore maintains its **own isolated `ActorBeliefState` table $w_j^{(G)}$ and `_ActionHistoryLedger`** (keyed by `space_id` rather than `focal_id`), guaranteeing **bit-for-bit identical** $P_G$ tables across all members of $G$ even under arbitrary evolved `likelihood_modulator.py` rules.
 2. **Exact-Knowledge Gating Under Partial Cloaks**:
    A `projected` adversary space $P_{G'}$ is registered *only* when Seat $i$'s Night-0 knowledge determines $G'$'s pins with mathematical certainty (e.g., blocked automatically when unseen `Mordred` or isolated `Oberon` cards exist in the deck, Chapter 8.2).
 3. **Symbolic-Only Consumption (Zero LLM Prompt Bloat)**:
    Dumping three or four raw posterior matrices into an LLM prompt increases token overhead and invites smaller 12B models to confuse public and private columns (Chapter 10.5). `CounterArcAgent` keeps the LLM prompt strictly dual-table (`public` and `focal`), consuming `group_spaces` inside the symbolic math layers (`SpeculativeSignalingPlanner`, `CrediblePersuasionFramer`, and `scope="group"` clue-margin summaries).
 4. **Scale-Preserving Convex Exposure Blending**:
-   As we will see in Chapter 3.2, adversary-observer exposure is combined via a convex blend $(1 - \beta)\Delta_{\text{pub}} + \beta \max_{G'} \Delta_{G'}$ ($\beta \in [0, 1]$) rather than additive stacking, keeping `dominance_shield.py` thresholds calibrated without over-conservative signal paralysis.
+   As we will see in Chapter 3.2, adversary-observer exposure is combined via a convex blend $(1 - \beta)\Delta_{\text{pub}} + \beta \max_{G'} \Delta_{G'}$ ($\beta \in [0, 1]$) rather than additive stacking, keeping Core's credal-interval Pareto shield and `frontier_policy.py` calibrated without over-conservative signal paralysis.
 
 ---
 
@@ -281,9 +287,9 @@ Knowing the odds, however, is still passive. An agent can hold razor-sharp belie
 
 ## Implementation Pointers
 
-- Dual- and multi-space heterogeneous tracker (`GroupSpaceSpec`, `group_space_mode`), $L_0/L_1/L_2$ mixture updates, Bayes factors, $\text{TV}$ shift, and timeline write-back: [`src/counterarc/runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)
-- Evolvable feature extraction slot (`belief_features.py`): [`src/counterarc/runtime/genome.py`](../../src/counterarc/runtime/genome.py)
-- Heterogeneous belief-filter and subgroup belief-space unit tests: [`tests/test_heterogeneous_belief_filter.py`](../../tests/test_heterogeneous_belief_filter.py), [`tests/test_group_belief_spaces.py`](../../tests/test_group_belief_spaces.py)
+- Dual- and multi-space heterogeneous tracker (`GroupSpaceSpec`, `group_space_mode`, `TrackerBeliefView`), $L_0/L_1/L_2$ mixture updates, tempered modulation, Bayes factors, $\text{TV}$ shift, and timeline write-back: [`src/counterarc/runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)
+- Evolvable likelihood modulation slot (`likelihood_modulator.py`): [`src/counterarc/runtime/genome.py`](../../src/counterarc/runtime/genome.py)
+- Heterogeneous belief-filter, belief-modulation invariant, and subgroup belief-space unit tests: [`tests/test_heterogeneous_belief_filter.py`](../../tests/test_heterogeneous_belief_filter.py), [`tests/test_belief_modulation_invariants.py`](../../tests/test_belief_modulation_invariants.py), [`tests/test_group_belief_spaces.py`](../../tests/test_group_belief_spaces.py)
 
 ---
 

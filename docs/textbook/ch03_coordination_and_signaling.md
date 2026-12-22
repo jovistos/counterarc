@@ -6,7 +6,7 @@
 > 2. Explain how `CommonKnowledgeCoordinator` derives collision-free, rotating asymmetric roles from shared `scope="group"` membership and a SHA-256 public-history hash.
 > 3. Derive and interpret the two-step speculative signaling equation decomposing unconditional public exposure and approval-weighted continuation value.
 > 4. Explain how transactional timeline speculation (`timeline.speculate()`) and intervening-evidence commitment auditing prevent self-inflicted credibility collapse.
-> 5. Justify why Pareto dominance shielding prunes only strictly dominated or catastrophic moves instead of forcing a single greedy `argmax`.
+> 5. Justify why Core's 3-objective **credal-interval Pareto dominance shield**—parameterized by `frontier_policy.py`—prunes only strictly dominated or catastrophic moves while preserving genuine trade-offs under epistemic uncertainty.
 
 *By the end of Chapter 2, each seat possesses a sharp dual-perspective compass: `focal_space` estimates what is privately true, `public_space` tracks what a neutral spectator currently believes, and $\alpha_v$ tracks how agreeable each voter at the table has been. Now the spotlight turns to Seat $i$ and the environment asks for a **move**. Bridging beliefs to action immediately confronts us with two classic game-theoretic dilemmas—one when allies act **simultaneously** in silence, and another when an actor moves **sequentially** in full view of the table.*
 
@@ -93,7 +93,7 @@ $$E_{\text{pub}}(a) = \Delta_{\text{eff}}(a) + \lambda_{\text{breach}} \cdot |\t
 
 with defaults $\lambda_{\text{breach}} = 0.25$ and $\lambda_{\text{exp}} = 1.0$ (or using an explicit plugin `signal_value` minus the breach penalty in cooperative signaling stages). Notice how cleanly $\Delta_{\text{eff}}(a)$ and $B_{\text{ally}}(a)$ generalize when opt-in subgroup spaces (`--group-spaces`, Section 2.6) are active:
 - **Dual-Space Default (`--group-spaces off`)**: $\Delta_{\text{eff}}(a) = \Delta_{\text{pub}}(a)$ (`tracker.self_exposure_shift`) and $B_{\text{ally}}(a) = 0$.
-- **Convex Adversary-Observer Blending (`--group-spaces all`)**: When one or more `role="adversary_observer"` spaces $\mathcal{G}_{\text{adv}}$ are registered (such as an informed seer modeling the opposing coalition's conditioned posterior), the planner evaluates worst-case adversary exposure $\Delta_{\text{adv}}(a) = \max_{G' \in \mathcal{G}_{\text{adv}}} \Delta_{G'}(a)$ and forms the **scale-preserving convex combination** $\Delta_{\text{eff}}(a) = (1 - \beta)\Delta_{\text{pub}}(a) + \beta \Delta_{\text{adv}}(a)$ ($\beta \in [0, 1]$, default $0.5$). Using a convex combination rather than an unnormalized sum preserves the numerical scale of $U_{\text{sig}}(a)$ and keeps `dominance_shield.py`'s three-objective contract untouched! Meanwhile, when `role="ally_audience"` spaces are active and a candidate requests `ally_signal_bonus_scale` $\gamma > 0$, $B_{\text{ally}}(a) = \gamma \max(0, \; \Delta_{\text{ally}}(a) - \Delta_{\text{pub}}(a))$ rewards actions that communicate more to informed teammates than to the public table.
+- **Convex Adversary-Observer Blending (`--group-spaces all`)**: When one or more `role="adversary_observer"` spaces $\mathcal{G}_{\text{adv}}$ are registered (such as an informed seer modeling the opposing coalition's conditioned posterior), the planner evaluates worst-case adversary exposure $\Delta_{\text{adv}}(a) = \max_{G' \in \mathcal{G}_{\text{adv}}} \Delta_{G'}(a)$ and forms the **scale-preserving convex combination** $\Delta_{\text{eff}}(a) = (1 - \beta)\Delta_{\text{pub}}(a) + \beta \Delta_{\text{adv}}(a)$ ($\beta \in [0, 1]$, default $0.5$). Using a convex combination rather than an unnormalized sum preserves the numerical scale of $U_{\text{sig}}(a)$ and keeps Core's credal-interval Pareto shield and `frontier_policy.py` well-calibrated! Meanwhile, when `role="ally_audience"` spaces are active and a candidate requests `ally_signal_bonus_scale` $\gamma > 0$, $B_{\text{ally}}(a) = \gamma \max(0, \; \Delta_{\text{ally}}(a) - \Delta_{\text{pub}}(a))$ rewards actions that communicate more to informed teammates than to the public table. And when a candidate specifies a `signal_belief_target` query (such as a terminal identification shot), Core additionally computes credal lower and upper bounds $[U_{\text{sig,lo}}(a), U_{\text{sig,hi}}(a)]$ around $U_{\text{sig}}(a)$ so uncertain target probabilities are never over-confidently pruned.
 
 ---
 
@@ -123,7 +123,7 @@ Putting steps 1 and 2 together yields the exact failure probability $p_{\text{fa
 
 $$p_{\text{fail}} = \sum_{c = r}^{|E|} P_{\text{foc}}\!\bigl(|\{j \in E : \omega_j \in T\}| = c\bigr) \cdot \left(1 - \sum_{f=0}^{r-1} \binom{c}{f} q^f (1-q)^{c-f}\right).$$
 
-From $p_{\text{fail}}$, the planner populates the leaf's expected utility $(1 - p_{\text{fail}}) v_{\text{clean}} + p_{\text{fail}} v_{\text{tainted}}$, certainty-scaled confidence $0.5 + 0.5 |1 - 2 p_{\text{fail}}|$, and risk—and hands the leaf dictionary to the sandboxed evolvable slot `rollout_scorer.py` (Chapter 5, Generation-0 default: $S_{\text{leaf}}(b) = \text{value} \cdot \text{confidence} \cdot \text{support} - \text{risk}$). Summing across non-terminal contingencies gives the continuation value:
+From $p_{\text{fail}}$, the planner populates the leaf's expected utility $(1 - p_{\text{fail}}) v_{\text{clean}} + p_{\text{fail}} v_{\text{tainted}}$, certainty-scaled confidence $0.85 + 0.15 |1 - 2 p_{\text{fail}}|$, and risk—alongside **credal worst-case and best-case leaves** computed across the minimum and maximum supported target counts $c$ in `focal_space`! Core pre-normalizes all numeric inputs (`value`, `confidence` $\in [0, 1]$, `support` $\in [0, 10]$, `risk` $\in [0, 2]$, `branch_probability` $\in [0, 1]$), short-circuits every terminal branch to `0.0` *before* calling any evolved code, and hands each non-terminal leaf to the sandboxed evolvable slot **`leaf_evaluator.py`** (`score_nonterminal_leaf(payload) -> float`, Chapter 5; Generation-0 default: $S_{\text{leaf}}(b) = \text{value} \cdot \text{confidence} \cdot \text{support} - \text{risk}$, clamped to $[-10, 10]$). Summing across non-terminal contingencies yields the expected continuation value $V_{\text{cont}}(a)$, its shrunk credal interval $[V_{\text{cont,lo}}(a), V_{\text{cont,hi}}(a)]$, and Core-aggregated `expected_risk` and `expected_confidence`:
 
 $$V_{\text{cont}}(a) = \sum_{\substack{b \in \mathcal{B}(a) \\ b \text{ non-terminal}}} w(b) \cdot S_{\text{leaf}}(b).$$
 
@@ -132,27 +132,27 @@ flowchart TD
     Cand["Legal Action Candidate a"] --> Sim["timeline.speculate()\nVerify public trace\n(discarded cleanly)"]
     Cand --> Shift["tracker.public_shift(a)\nTotal-Variation Shift"]
     Cand --> Breach["Commitment-Breach Audit\n(Flip without intervening evidence?)"]
-    Shift --> Sig["Unconditional Signal\nU_sig(a)"]
+    Shift --> Sig["Unconditional Signal\nU_sig(a) + Credal Bounds"]
     Breach --> Sig
 
     Cand --> Branches["Outcome Branches B(a)\nWeighted by online alpha_v"]
-    Branches --> Scorer["Exact belief_eval + Sandboxed\nrollout_scorer.py (0 if terminal)"]
-    Scorer --> Cont["Continuation Value\nV_cont(a)"]
+    Branches --> Scorer["Core Terminal Guard (0 if terminal)\n+ Exact belief_eval Bounds\n+ Sandboxed leaf_evaluator.py"]
+    Scorer --> Cont["Continuation Value V_cont(a)\n+ Credal Bounds + Expected Risk"]
 
-    Sig --> Shield["Sandboxed dominance_shield.py\nPareto Multi-Objective Filter"]
+    Sig --> Shield["Core Hard Catastrophic Filter\n+ 3D Credal-Interval Pareto Shield\n(parameterized by frontier_policy.py)"]
     Cont --> Shield
-    Shield --> Undom["Undominated Frontier\n(Passed to Reasoning LLM)"]
+    Shield --> Undom["Ranked Undominated Frontier\n(Passed to Reasoning LLM)"]
 ```
 
 ---
 
-## 3.3 Pareto Dominance Shielding: Pruning Blunders Without Blinding the LLM
+## 3.3 Core Credal-Interval Pareto Dominance Shield & `frontier_policy.py`
 
-At this point, every legal move $a$ has an unconditional signal score $U_{\text{sig}}(a)$ and a future continuation score $V_{\text{cont}}(a)$. Why don't we simply pick $\arg\max_a V_{\text{total}}(a)$ in Python and skip calling the language model altogether?
+At this point, every legal move $a$ has an unconditional signal score $U_{\text{sig}}(a)$, a future continuation score $V_{\text{cont}}(a)$ with credal bounds $[V_{\text{cont,lo}}(a), V_{\text{cont,hi}}(a)]$, and an aggregated rollout risk `expected_risk`. Why don't we simply pick $\arg\max_a V_{\text{total}}(a)$ in Python and skip calling the language model altogether?
 
 Think carefully about what a single scalar `argmax` throws away! Suppose you are Merlin on Round 2, comparing three team proposals:
 
-> **Worked Example: Why Scalar `argmax` Fails and Pareto Filtering Succeeds**
+> **Worked Example: Why Scalar `argmax` Fails and Credal Pareto Filtering Succeeds**
 > | Candidate Move | Unconditional Signal $U_{\text{sig}}$ (Stealth) | Continuation $V_{\text{cont}}$ (Mission Value) | Scalar Sum $V_{\text{total}}$ | Strategic Meaning |
 > | :--- | :---: | :---: | :---: | :--- |
 > | **`propose_0_1`** | $-0.42$ *(High exposure!)* | $+0.85$ *(100% clean team)* | $+0.43$ | Privately optimal team, *but* excludes popular Seat 2 with zero public excuse—risks blowing Merlin's cover! |
@@ -163,16 +163,23 @@ Look at `propose_0_1` versus `propose_0_3`:
 - Neither is a blunder! They sit on opposite ends of a genuine **stealth-versus-mission-safety trade-off** that depends on subtle conversational context (is the score tied $2\text{--}2$ where Good *must* pass this mission at all costs, or is Good ahead $2\text{--}0$ where hiding Merlin from the Assassin matters far more?). A fixed linear sum $U_{\text{sig}} + V_{\text{cont}}$ arbitrarily collapses that rich trade-off to one choice.
 - Meanwhile, `propose_2_4` is **worse on every single axis** than `propose_0_3` ($-0.35 < -0.08$ on signal *and* $-0.70 < +0.55$ on continuation). Under no rational weighting of stealth and value should `propose_2_4` ever be played!
 
-CounterArc gets the best of both worlds via **Pareto Dominance Shielding**. Each candidate $a$ is mapped to an objective vector:
+CounterArc gets the best of both worlds via an **immutable Core 3-objective credal-interval Pareto dominance engine** parameterized by the sandboxed genome slot **`frontier_policy.py`** (`appraise_frontier(payload) -> dict`):
 
-$$\mathbf{v}(a) = \bigl(U_{\text{sig}}(a), \; V_{\text{cont}}(a), \; r_{\text{term}}(a)\bigr),$$
+1. **Unconditional Catastrophic Pruning (Hard Core Invariant)**: *Before* `frontier_policy.py` is even called, Core strips every `catastrophic` move—whether flagged statically by the plugin or dynamically via **belief-conditioned catastrophic detection** (`catastrophic_if_zero_target`), which automatically flags $a$ whenever `focal_space` proves with mathematical certainty ($P_{\text{foc}}(\text{target count} = 0) \ge 1 - 10^{-9}$) that the move cannot succeed (for example, assassinating a player proven $0\%$ likely to be Merlin). Only if *every* legal action is catastrophic does Core retain the full list.
+2. **Policy Parameterization (`frontier_policy.py`)**: Core passes the surviving non-catastrophic candidates (with their exact signal, exposure, ally bonus, commitment breaches, continuation value and credal bounds, expected risk/confidence, terminal flag, and `focal_entropy`/`public_entropy`) to `appraise_frontier(payload)`, which returns four bounded controls:
+   - **`credal_conservatism` ($\kappa \in [0, 1]$, default $1.0$)**: Controls how wide each action's credal uncertainty interval is on `unconditional_signal` and `continuation_value`:
+     $$[\ell_\kappa, u_\kappa] = \bigl[p - \kappa(p - \ell), \; p + \kappa(u - p)\bigr].$$
+     At $\kappa = 1.0$, Core uses the full credal interval $[\ell, u]$ (never pruning a move whose optimistic bound overlaps a rival's pessimistic bound); at $\kappa = 0.0$, intervals collapse to point estimates $[p, p]$.
+   - **`dominance_epsilon` ($\varepsilon \ge 0.0$, default $0.0$)**: Tolerance margin required before declaring strict interval dominance.
+   - **`priority_scores` (`dict[str, float]`)**: Ranks surviving frontier actions for the LLM selector and deterministic fallback.
+   - **`soft_veto_ids` (`list[str]`)**: Optional tactical vetoes applied *only* if at least one non-vetoed frontier action remains.
+3. **Exact 3-Objective Credal-Interval Pareto Dominance (Hard Core Invariant)**: Core evaluates every eligible move across the three intervals $\bigl([\ell_{\text{sig}}, u_{\text{sig}}], \; [\ell_{\text{cont}}, u_{\text{cont}}], \; [s_{\text{safe}}, s_{\text{safe}}]\bigr)$, where the higher-is-better safety dimension is:
+   $$s_{\text{safe}}(a) = -\text{expected\_risk}(a) - \mathbb{I}[\text{terminal}(a)].$$
+   Move $a$ is eliminated **if and only if** some other non-catastrophic move $a'$ satisfies:
+   $$\forall m \in \{1, 2, 3\}, \;\; \ell_m(a') \ge u_m(a) - \varepsilon \quad \text{and} \quad \exists m, \;\; \ell_m(a') > u_m(a) + \varepsilon.$$
+   Core unconditionally guarantees a non-empty frontier.
 
-where $r_{\text{term}}(a) = -1$ if $a$ is terminal and $0$ otherwise. The sandboxed slot `dominance_shield.py` eliminates move $a$ **if and only if**:
-1. **Catastrophic Blunder**: $a$ is marked `catastrophic`—either statically by the plugin or dynamically via **belief-conditioned catastrophic detection** (`catastrophic_if_zero_target`), which automatically flags $a$ whenever `focal_space` proves with mathematical certainty ($P_{\text{foc}}(\text{target count} = 0) \ge 1 - 10^{-9}$) that the move cannot succeed (for example, proposing a late-game must-win team guaranteed to include a known saboteur, or assassinating a player proven $0\%$ likely to be Merlin); **or**
-2. **Strict Pareto Dominance**: Some other non-catastrophic legal move $a'$ is at least as good on every objective and strictly better on at least one:
-   $$\forall m, \; v_m(a') \ge v_m(a) \quad \text{and} \quad \exists m, \; v_m(a') > v_m(a).$$
-
-In our table above, `propose_2_4` is cleanly pruned, while **both** `propose_0_1` and `propose_0_3` survive onto the Pareto frontier! The runtime presents all surviving undominated options—annotated with their exact `(total, exposure, continuation)` breakdowns, dual-space posteriors, coordination role, and `strategic_playbook.md`—to the language model to exercise contextual judgment. (And as a hard safety floor, if an evolved shield ever returned an empty list, the runtime automatically falls back to all non-catastrophic legal actions.)
+In our table above, `propose_2_4` is cleanly pruned, while **both** `propose_0_1` and `propose_0_3` survive onto the Pareto frontier! The runtime presents all surviving undominated options—ranked by `priority_scores` and annotated with their exact `(total, exposure, continuation)` breakdowns, dual-space posteriors, coordination role, and `strategic_playbook.md`—to the language model to exercise contextual judgment.
 
 ![Multi-Objective Action Appraisal and Pareto Dominance Shielding](figures/ch03_pareto_shield.svg)
 
@@ -185,7 +192,7 @@ In our table above, `propose_2_4` is cleanly pruned, while **both** `propose_0_1
 Chapter 3 turned passive beliefs into coordinated, forward-looking decisions:
 - **Common-knowledge coordination** hashes the public episode stream alongside `scope="group"` coalition membership to assign rotating, collision-free sabotage quotas on simultaneous tasks without out-of-band communication.
 - **Two-step speculative signaling** decomposes every move into its **unconditional public footprint** (total-variation shift on $P_{\text{pub}}$ plus unjustified commitment breaches, checked inside `timeline.speculate()`) and its **approval-weighted continuation value** (using online $\alpha_v$ propensities and exact `focal_space` combinatorics, clamped to $0$ on terminal moves).
-- **Pareto dominance shielding** prunes provably inferior and catastrophic moves while handing the genuine trade-off frontier to the reasoning LLM.
+- **Core credal-interval Pareto dominance shielding** (parameterized by `frontier_policy.py`) prunes catastrophic and interval-dominated blunders while handing the ranked trade-off frontier to the reasoning LLM.
 
 Choosing the right *action* is half of playing at a table; the other half is **speaking**—convincing skeptical teammates to back your plan without letting a single drop of private truth slip through your words. How CounterArc achieves persuasive yet provably leak-free natural-language speech is the story of **Chapter 4**.
 
@@ -212,9 +219,9 @@ Choosing the right *action* is half of playing at a table; the other half is **s
 ## Implementation Pointers
 
 - Common-knowledge coordination, SHA-256 public-history hashing, and sabotage quota allocation: [`src/counterarc/runtime/coordinator.py`](../../src/counterarc/runtime/coordinator.py)
-- Speculative two-step signaling planner, `timeline.speculate()`, commitment auditing, and dominance shield invocation: [`src/counterarc/runtime/speculative_planner.py`](../../src/counterarc/runtime/speculative_planner.py)
+- Speculative two-step signaling planner, `timeline.speculate()`, commitment auditing, credal-interval Pareto shield, and `leaf_evaluator.py` / `frontier_policy.py` invocation: [`src/counterarc/runtime/speculative_planner.py`](../../src/counterarc/runtime/speculative_planner.py)
 - Runtime orchestration in `CounterArcAgent`: [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py)
-- Coordination and signaling test suite: [`tests/test_runtime_signaling_and_coordination.py`](../../tests/test_runtime_signaling_and_coordination.py)
+- Coordination, signaling, and credal-frontier invariant test suites: [`tests/test_runtime_signaling_and_coordination.py`](../../tests/test_runtime_signaling_and_coordination.py), [`tests/test_frontier_planner_invariants.py`](../../tests/test_frontier_planner_invariants.py)
 
 ---
 

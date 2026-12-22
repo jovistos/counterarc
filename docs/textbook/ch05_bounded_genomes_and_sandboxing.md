@@ -28,6 +28,7 @@ CounterArc threads the needle via the **Evolutionary Boundary Principle**: lock 
 | :--- | :---: | :--- |
 | **Environment rules & legality** (`MultiAgentEnvPlugin`) | **Immutable Core** | Guarantees every match obeys authentic domain mechanics. |
 | **Scope filtering & per-seat `World`s** (`drive_match`) | **Immutable Core** | Guarantees no evolved heuristic can ever access hidden cross-seat state. |
+| **Belief & Decision Invariants** (normalized $L_0/L_1/L_2$ updates, forced-action skipping, terminal zero-continuation, hard catastrophic pruning, 3D credal-interval Pareto dominance) | **Immutable Core** | Guarantees evolved Python slots can *modulate* tempering, leaf evaluation, and frontier parameters without breaking probability normalization or safety pruning. |
 | **Four verification rules & deterministic sanitizer** | **Immutable Core** | Guarantees zero-leak broadcasts no matter how aggressively prompts evolve. |
 | **Sandbox AST validator & wall-clock timeouts** | **Immutable Core** | Guarantees evolved code stays pure, stateless, side-effect-free, and fast. |
 | **Five Cognitive Slots (`HarnessGenome`)** | **Evolvable Surface** | Exposes the exact mathematical and rhetorical levers where strategic adaptation lives. |
@@ -40,14 +41,14 @@ Think of `HarnessGenome` as the complete, self-contained "DNA" of a `CounterArcA
 
 | Genome Slot | Modality | Entry-Point Contract | Where It Plugs Into the Runtime |
 | :--- | :---: | :--- | :--- |
-| **`belief_features.py`** | Pure Python | `extract_belief_features(payload) -> dict` | **Chapter 2 (`HeterogeneousBeliefTracker`)**: Inspects `(action, actor_id, legal_actions, context)` and returns non-negative multipliers `public_weight` ($\phi_{\text{pub}}$) and `strategic_weight` ($\phi_{\text{strat}}$) scaling the $L_1$ and $L_2$ Bayesian mixture components. |
-| **`rollout_scorer.py`** | Pure Python | `score_leaf_state(payload) -> float` | **Chapter 3 (`SpeculativeSignalingPlanner`)**: Maps a non-terminal outcome branch's resolved leaf dictionary (`value`, `confidence`, `support`, `risk`, plugin features) to a scalar continuation utility $S_{\text{leaf}}(b)$ (returning `0.0` if `terminal`). |
-| **`dominance_shield.py`** | Pure Python | `filter_dominated_actions(payload) -> list[str]` | **Chapter 3 (`SpeculativeSignalingPlanner`)**: Inspects all scored legal actions `(unconditional_signal, continuation_value, lower/upper bounds, terminal_risk, catastrophic)` and returns the kept undominated `action_id` list. |
-| **`strategic_playbook.md`** | Markdown | Prompt policy under `PLAYBOOK:` | **Chapters 3 & 4 (`CounterArcAgent`)**: Injected into *both* action-selection and speech prompts to guide how calibrated posteriors, coordination roles, and trade-offs on the Pareto frontier translate into tactical decisions. |
+| **`likelihood_modulator.py`** | Pure Python | `modulate_observation(payload) -> dict` | **Chapter 2 (`HeterogeneousBeliefTracker`)**: Inspects Core-computed action telemetry (rolling counts, shares, novelty, transitions, `choice_count`, `space_kind`, `is_self_actor`, `likelihood_spread`, `likelihood_tv_from_uniform`, `domain_context`) and returns bounded tempering controls (`evidence_sharpness` $\in [0, 4]$, `strategic_bias` $\in [0.25, 4]$, `noise_blend` $\in [0, 0.95]$). Core skips forced 1-choice moves and owns normalized $L_0/L_1/L_2$ updates. |
+| **`leaf_evaluator.py`** | Pure Python | `score_nonterminal_leaf(payload) -> float` | **Chapter 3 (`SpeculativeSignalingPlanner`)**: Maps a guaranteed non-terminal, Core-normalized outcome branch (`value`, `confidence`, `support`, `risk`, `outcome`, `branch_probability`, `action_id`, `focal_id`, `domain_features`) to a finite continuation utility clamped to $[-10, 10]$. Core short-circuits all terminal transitions to `0.0` before calling this slot. |
+| **`frontier_policy.py`** | Pure Python | `appraise_frontier(payload) -> dict` | **Chapter 3 (`SpeculativeSignalingPlanner`)**: Inspects Core-filtered non-catastrophic candidates (with signal, exposure, ally bonus, commitment breaches, continuation value & credal bounds, expected risk/confidence, terminal flag, and `focal_entropy`/`public_entropy`) and parameterizes Core's exact 3D credal-interval Pareto operator via `credal_conservatism` $\in [0, 1]$, `dominance_epsilon` $\ge 0$, `priority_scores`, and non-emptying `soft_veto_ids`. |
+| **`strategic_playbook.md`** | Markdown | Prompt policy under `PLAYBOOK:` | **Chapters 3 & 4 (`CounterArcAgent`)**: Injected into *both* action-selection and speech prompts to guide how calibrated posteriors, coordination roles, and trade-offs on the ranked undominated frontier translate into tactical decisions. |
 | **`persuasion_framer.md`** | Markdown | Prompt policy under `PERSUASION FRAMING:` | **Chapter 4 (`CounterArcAgent`)**: Guides public rhetoric alongside `CrediblePersuasionFramer`'s brief so drafts persuade from public evidence without tripping any of the four verification pillars. |
 
 Look at the complementary division of labor between the `.py` slots and the `.md` slots:
-- When an agent loses because its **posterior calibration was sluggish** or its **lookahead misweighed risk**, evolving a Markdown prompt cannot fix the math—evolving `belief_features.py` or `rollout_scorer.py` fixes the math directly!
+- When an agent loses because its **posterior calibration was sluggish** or its **lookahead misweighed risk or credal uncertainty**, evolving a Markdown prompt cannot fix the math—evolving `likelihood_modulator.py`, `leaf_evaluator.py`, or `frontier_policy.py` fixes the math directly!
 - Conversely, when an agent loses because its **speeches tripped presuppositional leak warnings** or failed to rally undecided teammates, tweaking a float multiplier cannot fix its prose—evolving `persuasion_framer.md` or `strategic_playbook.md` upgrades its rhetoric!
 
 ### 5.2.1 Content-Addressed Immutability and Evolutionary Lineage
@@ -65,10 +66,10 @@ Furthermore, every genome computes a canonical **SHA-256 content hash** over its
 Should evolution begin from empty Python functions (`return 0.0`) and blank prompts? In theory you could, *but* wasting expensive multi-agent LLM match evaluations just to rediscover basic Pareto dominance or basic public-fact grounding is poor scientific economy.
 
 CounterArc instead seeds Generation 0 (`GEN0_GENOME`) with **clean, transparent, domain-agnostic priors**—containing zero game vocabulary while embodying the baseline mathematics of Chapters 2–4:
-- **`belief_features.py`**: Marks unseen actions with `novelty = 1.0` ($0.0$ once seen) and returns neutral unit multipliers `public_weight = 1.0`, `strategic_weight = 1.0`.
-- **`rollout_scorer.py`**: Returns `0.0` on terminal leaves and `base * confidence * support - risk` on non-terminal leaves.
-- **`dominance_shield.py`**: Excludes `catastrophic` moves and implements exact multi-objective interval Pareto dominance (`other_lower >= candidate_upper` across all objectives, strictly greater on at least one).
-- **`strategic_playbook.md` & `persuasion_framer.md`**: Five to six crisp bullet points summarizing dual-space separation, public-history group coordination, terminal zero-continuation discipline, and public-evidence-first speech.
+- **`likelihood_modulator.py`**: Returns neutral tempering defaults `{"evidence_sharpness": 1.0, "strategic_bias": 1.0, "noise_blend": 0.0}`.
+- **`leaf_evaluator.py`**: Returns `value * confidence * support - risk` on Core-filtered non-terminal leaves.
+- **`frontier_policy.py`**: Sets `credal_conservatism = 1.0`, `dominance_epsilon = 0.0`, `priority_scores = {a["action_id"]: a["unconditional_signal"] + a["continuation_value"]}`, and `soft_veto_ids = []`, letting Core's exact 3D credal-interval Pareto operator run at full conservatism.
+- **`strategic_playbook.md` & `persuasion_framer.md`**: Five crisp bullet points summarizing dual-space separation, public-history group coordination, terminal zero-continuation discipline, and public-evidence-first speech.
 
 From this clean starting point, every Generation-1+ gain represents a genuine strategic or algorithmic improvement beyond a well-calibrated baseline.
 
@@ -76,7 +77,7 @@ From this clean starting point, every Generation-1+ gain represents a genuine st
 
 ## 5.3 Sandboxed Execution of Untrusted Evolved Code
 
-Now we confront the central systems security challenge of Chapter 5. During reflective evolution (Chapter 7), an LLM proposer reads post-mortem failure cases and writes brand-new Python source code for `belief_features.py`, `rollout_scorer.py`, or `dominance_shield.py`.
+Now we confront the central systems security challenge of Chapter 5. During reflective evolution (Chapter 7), an LLM proposer reads post-mortem failure cases and writes brand-new Python source code for `likelihood_modulator.py`, `leaf_evaluator.py`, or `frontier_policy.py`.
 
 **Rule #1 of code evolution**: *LLM-generated Python source text is untrusted input—no different from user-submitted code on a public judge server.* Even without adversarial intent, a creative language model trying to optimize a feature extractor might import `os` to cache files in `/tmp`, define a stateful global dictionary that leaks across seats, traverse Python's dunder object hierarchy, or write a combinatorial `itertools.permutations` loop that takes 45 minutes per turn.
 
@@ -101,7 +102,7 @@ Before a single byte of evolved source is compiled into bytecode, `ast.parse` bu
 1. **Pure Mathematical Import Allow-List**: Only stateless data and math libraries may be imported: `collections`, `functools`, `itertools`, `json`, `math`, `numpy`, `re`, `statistics`, and `typing`. Relative imports and system modules (`os`, `sys`, `subprocess`, `pathlib`, `socket`, `inspect`, `ctypes`, etc.) are rejected on sight.
 2. **Stateless Pure-Function Grammar**: `class` definitions, `async`/`await`, decorators, and `global`/`nonlocal` statements are statically forbidden. Why ban `class` and `global`? Because a genome slot must behave as a **stateless mathematical function** $f(\text{payload})$: if an evolved function could stash data in a module-level global variable across calls, Seat 0's call and Seat 2's call inside the same Python process could covertly pass secret messages to each other!
 3. **Blocking Reflection & Object-Graph Escapes**: Dangerous builtins (`open`, `eval`, `exec`, `compile`, `__import__`, `getattr`, `setattr`, `delattr`, `globals`, `locals`, `vars`, `memoryview`, `input`, `breakpoint`, `exit`, `quit`), **every dunder identifier (`__*`)**, and **every private attribute access (`. _*` or `.store`)** are statically banned.
-4. **Entry-Point Contract Check**: The exact required function (e.g., `def extract_belief_features(payload):`) must exist at top level, with zero private `_helper` definitions.
+4. **Entry-Point Contract Check**: The exact required function (`modulate_observation`, `score_nonterminal_leaf`, or `appraise_frontier`) must exist at top level, with zero dunder function definitions.
 
 > [!CAUTION]
 > **Why Ban `getattr`, `class`, and Dunders (`__*`) When `os` and `open` Are Already Banned?**
@@ -117,7 +118,7 @@ Once the AST passes Layer 1, the code is compiled and executed inside a fresh di
 
 ### Layer 3: Dual-Mode Wall-Clock Bounding (`SandboxedSlotRunner`)
 
-Static AST analysis and restricted namespaces make code *memory-safe and side-effect-free*, **but by Rice's Theorem and the Halting Problem, no static check can guarantee that a Turing-complete loop finishes quickly!** An evolved `dominance_shield.py` that accidentally runs an exponential subset search—or `while x > 0:` without decrementing `x`—passes Layers 1 and 2 effortlessly, yet would freeze an evolutionary run forever.
+Static AST analysis and restricted namespaces make code *memory-safe and side-effect-free*, **but by Rice's Theorem and the Halting Problem, no static check can guarantee that a Turing-complete loop finishes quickly!** An evolved `frontier_policy.py` that accidentally runs an exponential subset search—or `while x > 0:` without decrementing `x`—passes Layers 1 and 2 effortlessly, yet would freeze an evolutionary run forever.
 
 Layer 3 enforces a hard per-call **wall-clock timeout** (e.g., $1.0\,\text{s}$ default, $0.5\,\text{s}$ for inner-loop rollout scoring) across *both* single-threaded and multi-threaded execution environments:
 
@@ -129,7 +130,7 @@ Layer 3 enforces a hard per-call **wall-clock timeout** (e.g., $1.0\,\text{s}$ d
 ## 5.4 Summary
 
 Chapter 5 bridged single-turn architecture to safe open-ended evolution:
-- The **Evolutionary Boundary Principle** keeps rules, epistemic isolation, zero-leak verification, and sandboxing immutable while opening **five high-leverage cognitive slots** (`belief_features.py`, `rollout_scorer.py`, `dominance_shield.py`, `strategic_playbook.md`, `persuasion_framer.md`) to evolution.
+- The **Evolutionary Boundary Principle** keeps rules, epistemic isolation, belief/decision invariants, zero-leak verification, and sandboxing immutable while opening **five high-leverage cognitive slots** (`likelihood_modulator.py`, `leaf_evaluator.py`, `frontier_policy.py`, `strategic_playbook.md`, `persuasion_framer.md`) to evolution.
 - **Content-addressed SHA-256 immutability** and **principled Generation-0 priors** make every mutant reproducible, deduplicable, and meaningfully grounded.
 - **Three-layer sandboxing** (static AST structural validation, stripped `__builtins__`, and main-thread POSIX timers / worker-thread child processes) lets CounterArc execute LLM-synthesized Python functions safely at high speed.
 
@@ -146,12 +147,12 @@ Now that we can safely instantiate and run any mutant `HarnessGenome`, a huge sc
 
 ## Exercises
 
-1. **Conceptual (Cross-Seat Covert Channel via Global State)**: Suppose `SandboxValidator` forgot to ban `global` variables and mutable module-level dictionaries inside `belief_features.py`, and two seats controlled by the candidate genome shared the same compiled function namespace in memory. Sketch a 6-line Python snippet showing how an evolved genome could cheat epistemic isolation across seats—and verify which specific rules in `CounterArc` (both per-seat runner isolation and Layer 1 AST validation) make this impossible.
-2. **Systems & Security (AST vs. Runtime Escapes)**: Explain why each of the following three untrusted `rollout_scorer.py` snippets fails, and identify **which exact sandbox layer (Layer 1, Layer 2, or Layer 3)** stops it:
-   - *(a)* `def score_leaf_state(payload): return sum(i for i in range(10**12))`
-   - *(b)* `def score_leaf_state(payload): return getattr(payload, "__class__") and 1.0`
-   - *(c)* `import subprocess; def score_leaf_state(payload): return 0.0`
-3. **Design (Hybrid Genome Expressivity)**: Imagine a researcher proposes deleting the three `.py` slots from `HarnessGenome` and keeping only `strategic_playbook.md` and `persuasion_framer.md`. Give a concrete example from Chapter 2's $L_0/L_1/L_2$ belief tracker where *no possible edit* to the two Markdown files can change the numerical posterior $P_{\text{foc}}(\omega)$ handed to the LLM, whereas a 3-line edit to `belief_features.py` fixes it cleanly.
+1. **Conceptual (Cross-Seat Covert Channel via Global State)**: Suppose `SandboxValidator` forgot to ban `global` variables and mutable module-level dictionaries inside `likelihood_modulator.py`, and two seats controlled by the candidate genome shared the same compiled function namespace in memory. Sketch a 6-line Python snippet showing how an evolved genome could cheat epistemic isolation across seats—and verify which specific rules in `CounterArc` (both per-seat runner isolation and Layer 1 AST validation) make this impossible.
+2. **Systems & Security (AST vs. Runtime Escapes)**: Explain why each of the following three untrusted `leaf_evaluator.py` snippets fails, and identify **which exact sandbox layer (Layer 1, Layer 2, or Layer 3)** stops it:
+   - *(a)* `def score_nonterminal_leaf(payload): return sum(i for i in range(10**12))`
+   - *(b)* `def score_nonterminal_leaf(payload): return getattr(payload, "__class__") and 1.0`
+   - *(c)* `import subprocess; def score_nonterminal_leaf(payload): return 0.0`
+3. **Design (Hybrid Genome Expressivity)**: Imagine a researcher proposes deleting the three `.py` slots from `HarnessGenome` and keeping only `strategic_playbook.md` and `persuasion_framer.md`. Give a concrete example from Chapter 2's $L_0/L_1/L_2$ belief tracker where *no possible edit* to the two Markdown files can change the numerical posterior $P_{\text{foc}}(\omega)$ handed to the LLM, whereas a 3-line edit to `likelihood_modulator.py` fixes it cleanly.
 
 ---
 

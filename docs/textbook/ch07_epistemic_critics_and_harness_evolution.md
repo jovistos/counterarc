@@ -22,7 +22,7 @@ On the other hand, naive "LLM prompt reflection"—dumping a 400-line raw match 
 
 CounterArc replaces both extremes with **Reflective Harness Evolution**:
 1. **Forensic Replay (`EpistemicCritic`)**: Replay each candidate seat's structured `canonarc.World` timeline to detect exact *epistemic turning points*, calibration spikes, and verification warnings.
-2. **Surgical Credit Assignment (Deterministic Slot Routing)**: Route each diagnosed failure strictly to the *one* genome slot (`belief_features.py`, `rollout_scorer.py`, `dominance_shield.py`, `strategic_playbook.md`, or `persuasion_framer.md`) whose code or guidance governs that mechanism.
+2. **Surgical Credit Assignment (Deterministic Slot Routing)**: Route each diagnosed failure strictly to the *one* genome slot (`likelihood_modulator.py`, `leaf_evaluator.py`, `frontier_policy.py`, `strategic_playbook.md`, or `persuasion_framer.md`) whose code or guidance governs that mechanism.
 3. **Long-Term Scientific Memory (`TraceArchive` + `MetaHarnessProposer`)**: Ground every proposed mutation in an immutable archive of Pareto elites, unified genome diffs, and previously rejected diffs, orchestrated by interchangeable multi-objective Pareto backends.
 
 ```mermaid
@@ -71,33 +71,33 @@ Gap trajectories tell half the forensic story; quantitative runtime telemetry te
 
 Once `EpistemicCritic` collects a dozen diagnostic findings from a batch of matches, where do they go?
 
-If all findings were dumped into one giant prompt asking an LLM to rewrite all five genome slots at once, evolution would thrash—mutating `belief_features.py` when the real culprit was a leaky phrase in `persuasion_framer.md`! CounterArc prevents cross-slot thrashing via **deterministic slot routing** (`critic/_routing.py`), which acts like a hospital triage desk: every diagnostic category is routed strictly to the **single genome slot** architecturally responsible for it:
+If all findings were dumped into one giant prompt asking an LLM to rewrite all five genome slots at once, evolution would thrash—mutating `likelihood_modulator.py` when the real culprit was a leaky phrase in `persuasion_framer.md`! CounterArc prevents cross-slot thrashing via **deterministic slot routing** (`critic/_routing.py`), which acts like a hospital triage desk: every diagnostic category is routed strictly to the **single genome slot** architecturally responsible for it:
 
 | Diagnosed Signal or Failure Mode | Target Genome Slot | Architectural Justification |
 | :--- | :--- | :--- |
 | `epistemic_safety` verification issues, `gap_closed`, `deception_started`, `commitment_breach`, sanitization/contradiction counters, `merlin_cover_pierced` | **`persuasion_framer.md`** | Controls how public utterances are framed, hedged, grounded in public evidence, and kept free of presuppositional leaks. |
 | `gap_opened`, `deception_pierced`, `fact`/`commitment` ledger issues, `self_excluding_proposals` | **`strategic_playbook.md`** | Controls high-level tactical judgment: how to capitalize on pierced opponent covers and avoid self-sabotaging proposals. |
-| Posterior Brier error $> 0.25$, `stale_diverged`, terminal identification miss ($< 0.50$) | **`belief_features.py`** | Controls the $\phi_{\text{pub}}$ and $\phi_{\text{strat}}$ likelihood weights feeding the $L_0/L_1/L_2$ Bayesian filter (Chapter 2). |
-| `double_fail_quests`, tactical/dominance blunder counters | **`dominance_shield.py`** | Controls multi-objective Pareto pruning and catastrophic blunder filtering (Chapter 3). |
-| `rollout` continuation misvaluation counters | **`rollout_scorer.py`** | Controls how leaf features (`value`, `confidence`, `support`, `risk`) combine into branch continuation scores (Chapter 3). |
+| Posterior Brier error $> 0.25$, `stale_diverged`, terminal identification miss ($< 0.50$) | **`likelihood_modulator.py`** | Controls step-level `evidence_sharpness`, `strategic_bias`, and `noise_blend` tempering in the $L_0/L_1/L_2$ Bayesian filter (Chapter 2). |
+| `double_fail_quests`, tactical/dominance blunder counters | **`frontier_policy.py`** | Controls `credal_conservatism`, `dominance_epsilon`, `priority_scores`, and `soft_veto_ids` for Core's 3D credal-interval Pareto shield (Chapter 3). |
+| `rollout` continuation misvaluation counters | **`leaf_evaluator.py`** | Controls how Core-normalized non-terminal leaf features (`value`, `confidence`, `support`, `risk`, `domain_features`) combine into branch continuation scores (Chapter 3). |
 
 Within each target slot, `ReflectiveCase` records are sorted by descending severity and capped (`max_cases`), handing the proposer a razor-sharp engineering brief rather than a noisy transcript dump.
 
 ![Dual Epistemic Gap-Trajectory Replay and Deterministic Credit Assignment](figures/ch07_gap_trajectories.svg)
 
-*Reading Figure 7.1*: Replaying a candidate seat's private `canonarc.World` along both `omniscient` vs. `public` (solid purple) and `focal` vs. `public` (dashed blue) isolates distinct failure signatures—for instance, `stale_diverged` at Step 10 appears specifically on the `focal` curve (routing to `belief_features.py`), whereas `gap_closed` at Step 16 flags sudden public cover collapse (routing to `persuasion_framer.md`), leaving healthy slots untouched.
+*Reading Figure 7.1*: Replaying a candidate seat's private `canonarc.World` along both `omniscient` vs. `public` (solid purple) and `focal` vs. `public` (dashed blue) isolates distinct failure signatures—for instance, `stale_diverged` at Step 10 appears specifically on the `focal` curve (routing to `likelihood_modulator.py`), whereas `gap_closed` at Step 16 flags sudden public cover collapse (routing to `persuasion_framer.md`), leaving healthy slots untouched.
 
 > **End-to-End Walkthrough: Tracing One Failure From Match Loss to Genome Diff**
 > Let us watch this credit-assignment pipeline solve our opening mystery—the candidate that passed three missions as Good in *Avalon*, only to get assassinated at Step 18!
 > 1. **Match Detection**: `AvalonBenchmark` sees Good won 3 quests (`quest_successes == 3`), yet lost the match (`terminal_assassination_loss`). Simultaneously, `EpistemicCritic` replays Merlin's private `canonarc.World` and spots a `gap_closed` turning point (`severity = 0.85`) on Round 2 where Merlin led the charge against a hidden minion before any public failure had implicated that minion, plus two `verification_sanitizations` where Merlin's draft tried to reference private certainty.
-> 2. **Deterministic Triage**: Notice what the router *does not* touch! Because Brier calibration was sharp ($0.11 < 0.25$) and zero quests failed improperly, `belief_features.py`, `rollout_scorer.py`, and `dominance_shield.py` receive **zero** blame and remain untouched. Both `merlin_cover_pierced` and the `epistemic_safety` cases route straight to **`persuasion_framer.md`**.
+> 2. **Deterministic Triage**: Notice what the router *does not* touch! Because Brier calibration was sharp ($0.11 < 0.25$) and zero quests failed improperly, `likelihood_modulator.py`, `leaf_evaluator.py`, and `frontier_policy.py` receive **zero** blame and remain untouched. Both `merlin_cover_pierced` and the `epistemic_safety` cases route straight to **`persuasion_framer.md`**.
 > 3. **Targeted Mutation**: `MetaHarnessProposer` inspects the `persuasion_framer.md` brief alongside the Round 2 `public_events` digest and adds an explicit asymmetric-cover rule: *when holding high private certainty not yet mirrored by public failures, ask open comparative questions or let uninformed seats initiate focal accusations rather than leading the first charge.* On Generation 2, Good still passes three missions—and the Assassin misses!
 
 ---
 
 ## 7.4 The Meta-Harness Filesystem Archive and Archive-Grounded Proposer
 
-Even with surgical slot routing, evolutionary search faces a second classic trap: **generational amnesia**. In standard memoryless mutation loops, Generation 4 has no idea *why* Generation 2 outperformed Generation 1 on stealth, nor does it remember that three generations ago it already tried dividing `risk` by zero in `rollout_scorer.py` and failed validation!
+Even with surgical slot routing, evolutionary search faces a second classic trap: **generational amnesia**. In standard memoryless mutation loops, Generation 4 has no idea *why* Generation 2 outperformed Generation 1 on stealth, nor does it remember that three generations ago it already tried dividing `risk` by zero in `leaf_evaluator.py` and failed validation!
 
 CounterArc cures evolutionary amnesia with **`TraceArchive`**—an append-only, immutable scientific laboratory notebook written directly to disk for every run:
 
