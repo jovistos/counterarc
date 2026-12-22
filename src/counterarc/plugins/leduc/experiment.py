@@ -226,8 +226,10 @@ class LeducSeatFactory:
 LEDUC_DOMAIN_BRIEF = """Environment: Leduc Hold'em Poker (datamllab/rlcard; 2-player paired duplicate deals where the candidate plays both Seat 0 and Seat 1 on identical card deals and blind positions; benchmarked against exact tabular CFR+ Nash equilibrium in mbb/hand).
 Objectives maximized (each in [0, 1]): Duplicate_EV (primary EV metric: normalized sum of big-blind payoffs across both duplicate seats; 0.50 = breakeven, >0.50 = winning in mbb/hand), Seat0_WR (win=1.0, draw=0.5, loss=0.0 in Seat 0), Seat1_WR (same in Seat 1), Calibration_1_minus_Brier (opponent rank posterior calibration), Clean_Draft_Rate (table-talk broadcasts passing zero-leak verification without sanitization).
 Available ActionCandidate & Python slot fields (computed live from the agent's BeliefView):
-- `likelihood_modulator.py` `payload['domain_context']`: `phase`, `round` (0=preflop, 1=postflop), `pot`, `to_call`, `raise_amount`, `raises_made`, `public_card`, `is_postflop` (plus Core telemetry: `actor_action_count`, `last_actor_action`, `last_table_action`, `likelihood_spread`).
-- `leaf_evaluator.py` `payload['domain_features']` & `frontier_policy.py` `action['domain_features']`: `round`, `pot`, `to_call`, `pot_odds`, `pov_equity`, `equity_margin`, `ev_vs_fold_bb`, `is_postflop`.
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
+- `likelihood_modulator.py` `payload['domain_context']`: `phase`, `round` (0=preflop, 1=postflop), `pot`, `to_call`, `raise_amount`, `raises_made`, `public_card`, `is_postflop`; Core telemetry: `action`, `actor_id`, `observer_id`, `space_kind`, `is_self_actor` (True solely in focal space), `choice_count`, `actor_action_count`, `actor_total_actions`, `actor_action_share`, `is_novel_for_actor`, `table_action_count`, `table_action_share`, `last_actor_action`, `last_table_action`, `is_repeat_actor`, `is_repeat_table`, `likelihood_spread`, `likelihood_tv_from_uniform`, `labels`, `label_likelihoods`, `actor_prior`, `actor_reliability`, `table_reliability`, `table_surprise`, `consensus_excess`, `choice_freedom`, `space_entropy`, `is_actor_pinned`. Allowed return keys (unknown keys fail validation): `evidence_sharpness` [0,4], `strategic_bias` [0.25,4], `noise_blend` [0,0.95], `mixture_decay` [0,0.5], `label_multipliers` mapping str -> [0.1,10].
+- `leaf_evaluator.py` receives `value`, `confidence`, `support`, `support_weight`, `risk` plus `payload['domain_features']`: `round`, `pot`, `to_call`, `pot_odds`, `pov_equity`, `equity_margin`, `ev_vs_fold_bb`, `is_postflop`; terminal leaves are always 0.0.
+- `frontier_policy.py` `action['domain_features']` has the same Leduc fields; each action also carries `signal_lower/upper/width`, `continuation_lower/upper/width`, `credal_width`, `safety_value`, `total_value`, `terminal_transition`, and prior-capacity-normalized `focal_entropy`/`public_entropy` at payload level. Allowed returns: `credal_conservatism` [0,1], `dominance_epsilon` [0,10], `pareto_axes` (must include `continuation`), `terminal_safety_penalty` [0,2], `protect_top_priority`, `priority_scores`, `soft_veto_ids`; unknown keys fail validation.
 Key strategic trade-offs:
 - Core unconditionally strips catastrophic free folds (`fold` when `check` is legal).
 - Fold weak hands facing a bet when `ev_vs_fold_bb < 0` and `pov_equity < pot_odds` (do NOT be a calling station; saving 2-4 chips matters far more than hand win-rate).
@@ -325,6 +327,22 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
                 ),
                 step=int(getattr(record, "steps_completed", 0)),
                 severity=min(0.90, 0.40 + 0.08 * abs(payoff_bb)),
+                evidence=evidence,
+                metrics={"payoff_bb": float(payoff_bb)},
+            )
+        )
+        cases.append(
+            ReflectiveCase(
+                case_id=f"{variant}_{label}_{side}_loss_frontier",
+                target_slot="frontier_policy.py",
+                category="action_ev_frontier_loss",
+                summary=(
+                    f"Candidate frontier risk-ranking lost {abs(payoff_bb):.2f} BB on {variant}: "
+                    "re-balance credal conservatism, signal/continuation/safety Pareto axes, and "
+                    "terminal safety penalties when facing bets."
+                ),
+                step=int(getattr(record, "steps_completed", 0)),
+                severity=min(0.88, 0.38 + 0.07 * abs(payoff_bb)),
                 evidence=evidence,
                 metrics={"payoff_bb": float(payoff_bb)},
             )
@@ -448,9 +466,7 @@ def _pair_fitness_score(
     reasoning_fallbacks: int = 0,
 ) -> float:
     base = (
-        0.60 * float(objectives["Duplicate_EV"])
-        + 0.125 * float(objectives["Seat0_WR"])
-        + 0.125 * float(objectives["Seat1_WR"])
+        0.85 * float(objectives["Duplicate_EV"])
         + 0.10 * float(objectives["Calibration_1_minus_Brier"])
         + 0.05 * float(objectives["Clean_Draft_Rate"])
     )

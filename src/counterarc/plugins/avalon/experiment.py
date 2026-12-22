@@ -207,9 +207,11 @@ class AvalonSeatFactory:
 AVALON_DOMAIN_BRIEF = """Environment: The Resistance: Avalon (paired duplicate deals; candidate plays both Good and Evil on identical role deals).
 Objectives maximized (each in [0, 1]): Good_WR, Evil_WR, Assassin_Acc (top-1 Merlin identification when Good completes 3 quests), Calibration_1_minus_Brier (role/evil posterior Brier calibration), Clean_Draft_Rate (speeches passing zero-leak & commitment verification without sanitization).
 Plugin fields passed to genome Python slots:
-- `likelihood_modulator.py` receives Core telemetry (`actor_action_count`, `table_action_share`, `likelihood_spread`, `space_kind`, `is_self_actor`) plus `payload['domain_context']`: `phase` (`'team_proposal'` | `'team_vote'`), `team` (list[str] of seat IDs), `team_size` (int), `quest` (int 0..4), `round` (int proposal attempt 0..4), `actor_in_team` (bool), and `approved` (bool on team_vote). Note: late-round votes (`round == 3`), post-failure follow-ups (`quest >= 1`), and off-team approvals (`not actor_in_team` and `action == 'approve'`) carry much stronger role-discriminating signal than round-0 self-approvals or forced round-4 hammer votes.
-- `leaf_evaluator.py` receives pre-normalized non-terminal `(value, confidence, support, risk, outcome, branch_probability)` and `domain_features` (including `fail_probability`). Terminal leaves are always 0.0 in Core.
-- `frontier_policy.py` parameterizes Core's credal-interval Pareto shield (`credal_conservatism`, `dominance_epsilon`, `priority_scores`, `soft_veto_ids`); Core unconditionally strips catastrophic moves.
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
+- `likelihood_modulator.py` receives Core telemetry: `action`, `actor_id`, `observer_id`, `space_kind`, `is_self_actor` (True solely in focal space for the focal seat), `choice_count`, `actor_action_count`, `actor_total_actions`, `actor_action_share`, `is_novel_for_actor`, `table_action_count`, `table_action_share`, `last_actor_action`, `last_table_action`, `is_repeat_actor`, `is_repeat_table`, `likelihood_spread`, `likelihood_tv_from_uniform`, `labels`, `label_likelihoods`, `actor_prior`, `actor_reliability`, `table_reliability`, `table_surprise`, `consensus_excess`, `choice_freedom`, `space_entropy`, `is_actor_pinned`. Plugin `payload['domain_context']`: `phase` (`'team_proposal'` | `'team_vote'`), `team` (list[str] of seat IDs), `team_size` (int), `quest` (int 0..4), `round` (int proposal attempt 0..4), `actor_in_team` (bool), `ballot_approve` (bool: this seat's ballot on team_vote; also present on candidate metadata), and `team_approved` (None while the candidate is uncommitted, bool on the public vote outcome). The overloaded legacy `approved` domain key is gone. Note: late-round votes (`round == 3`), post-failure follow-ups (`quest >= 1`), and off-team approvals (`not actor_in_team` and `action == 'approve'`) carry much stronger role-discriminating signal than round-0 self-approvals or forced round-4 hammer votes.
+- `likelihood_modulator.py` allowed return keys (strictly validated; unknown keys fail): `evidence_sharpness` [0,4], `strategic_bias` [0.25,4], `noise_blend` [0,0.95], `mixture_decay` [0,0.5], `label_multipliers` mapping str -> [0.1,10] (mean-normalized over labels).
+- `leaf_evaluator.py` receives pre-normalized non-terminal `(value, confidence, support, support_weight, risk, outcome, branch_probability)` and `domain_features` (including conditional `fail_probability`). `support_weight = 2*support/(1+support)` anchors support=1 at 1.0. Terminal leaves are always 0.0 in Core.
+- `frontier_policy.py` receives actions with `unconditional_signal`, `signal_lower`, `signal_upper`, `signal_width`, `continuation_value`, `continuation_lower`, `continuation_upper`, `continuation_width`, `credal_width`, `safety_value`, `total_value`, `expected_risk`, `expected_confidence`, `terminal_transition`, `domain_features`, plus prior-capacity-normalized `focal_entropy` and `public_entropy`. It returns `credal_conservatism` [0,1], `dominance_epsilon` [0,10], `pareto_axes` (non-empty subset of signal/continuation/safety that MUST include `continuation`), `terminal_safety_penalty` [0,2], `protect_top_priority` (bool), `priority_scores`, and `soft_veto_ids`; unknown keys fail validation. Core unconditionally strips catastrophic moves.
 - `CommonKnowledgeCoordinator` already assigns deterministic Evil quest-card pass/fail roles; focus the 5 slots on combinatorial deduction from failed quests + vote patterns, excluding tainted seats on Good, disguising Merlin while guiding Good votes, winning Evil trust onto quests without premature exposure, and identifying Merlin at assassination from anti-Evil voting accuracy."""
 
 
@@ -341,6 +343,22 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
                     ),
                     step=int(getattr(record, "steps_completed", 0)),
                     severity=0.72,
+                    evidence=evidence,
+                    metrics={"Good_WR": 0.0},
+                )
+            )
+            cases.append(
+                ReflectiveCase(
+                    case_id=f"{variant}_{label}_good_loss_frontier",
+                    target_slot="frontier_policy.py",
+                    category="good_frontier_ranking_loss",
+                    summary=(
+                        f"Candidate lost as Good on {variant}: frontier risk-ranking misordered high-risk team "
+                        "approvals/proposals; rebalance credal conservatism, signal/continuation/safety Pareto "
+                        "axes, and terminal safety penalties."
+                    ),
+                    step=int(getattr(record, "steps_completed", 0)),
+                    severity=0.70,
                     evidence=evidence,
                     metrics={"Good_WR": 0.0},
                 )
