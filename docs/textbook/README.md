@@ -54,7 +54,7 @@ Before examining each subsystem under a microscope, it helps to hold the life cy
 ```mermaid
 flowchart TB
     subgraph Env["Environment Boundary (Domain-Specific Plugins)"]
-        P["MultiAgentEnvPlugin\n(e.g., Avalon, Decrypto, Leduc)"]
+        P["MultiAgentEnvPlugin\n(Avalon, Decrypto, Leduc, Welfare Diplomacy)"]
     end
 
     subgraph Core["Universal Match & Safety Core"]

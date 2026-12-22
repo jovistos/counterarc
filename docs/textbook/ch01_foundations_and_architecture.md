@@ -71,19 +71,23 @@ flowchart LR
     subgraph Adapters["Isolated Adapters"]
         Avalon["plugins/avalon\n(Social Deduction)"]
         Decrypto["plugins/decrypto\n(Encryption & Codebreaking)"]
+        Leduc["plugins/leduc\n(Imperfect-Info Poker)"]
+        WD["plugins/welfare_diplomacy\n(Negotiation & Movement)"]
         GEPA["optimizers/gepa_backend\n(Single-File GEPA Bridge)"]
     end
 
     Core --- Ports
     EnvPort --- Avalon
     EnvPort --- Decrypto
+    EnvPort --- Leduc
+    EnvPort --- WD
     OptPort --- GEPA
 ```
 
 > [!IMPORTANT]
 > **Static Architectural Invariants (Enforced by Automated Tests)**
 > Architectural diagrams rot quickly unless backed by executable invariants. CounterArc enforces four hard boundary laws in continuous integration (`tests/test_architecture_isolation.py`):
-> 1. **Zero Domain Vocabulary in Core**: An AST and regex scanner verifies that no file outside an environment plugin directory (`plugins/avalon/`, `plugins/decrypto/`) contains domain role or phase terms.
+> 1. **Zero Domain Vocabulary in Core**: An AST and regex scanner verifies that no file outside an environment plugin directory (`plugins/avalon/`, `plugins/decrypto/`, `plugins/leduc/`, `plugins/welfare_diplomacy/`) contains domain role or phase terms.
 > 2. **Zero Runtime-to-Plugin Imports**: No module under `runtime/` may ever import from `plugins.*`. Dependency arrows point strictly inward toward `core` protocols.
 > 3. **Single-File Optimizer Isolation**: External `gepa` is imported in *exactly one* adapter module (`optimizers/gepa_backend.py`); every other module depends only on the zero-dependency `EvolutionBackend` protocol, insulating the codebase from upstream optimizer churn.
 > 4. **Public Engine API Discipline**: CounterArc interacts with `canonarc` strictly through its documented public interface—statically banning access to private internals such as `._runtime` or `timeline.store`.
