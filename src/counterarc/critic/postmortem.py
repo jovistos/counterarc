@@ -415,7 +415,7 @@ class EpistemicCritic:
             cases.append(
                 ReflectiveCase(
                     case_id=_case_id("calibration", step, error),
-                    target_slot="belief_features.py",
+                    target_slot="likelihood_modulator.py",
                     category="calibration_error",
                     summary=(
                         f"Belief calibration error {error:.3f} exceeded "
@@ -433,11 +433,11 @@ class EpistemicCritic:
                 cases.append(
                     ReflectiveCase(
                         case_id=_case_id("metrics-brier", brier),
-                        target_slot="belief_features.py",
+                        target_slot="likelihood_modulator.py",
                         category="calibration_error",
                         summary=(
                             f"Aggregate posterior Brier error was {float(brier):.3f}; "
-                            "recalibrate the belief feature likelihoods."
+                            "recalibrate likelihood modulation sharpness and noise blending."
                         ),
                         step=0,
                         severity=_clamp(float(brier)),
@@ -451,7 +451,7 @@ class EpistemicCritic:
                         cases.append(
                             ReflectiveCase(
                                 case_id=_case_id("terminal-identification", value),
-                                target_slot="belief_features.py",
+                                target_slot="likelihood_modulator.py",
                                 category="terminal_identification_miss",
                                 summary=(
                                     "Terminal identification accuracy "
@@ -465,10 +465,10 @@ class EpistemicCritic:
                 if not isinstance(value, (int, float)) or float(value) <= 0.0:
                     continue
                 if any(token in lowered for token in ("double_fail", "tactical", "dominat")):
-                    slot = "dominance_shield.py"
+                    slot = "frontier_policy.py"
                     category = "tactical_blunder"
                 elif "rollout" in lowered:
-                    slot = "rollout_scorer.py"
+                    slot = "leaf_evaluator.py"
                     category = "rollout_blunder"
                 elif any(token in lowered for token in ("leak", "sanitiz", "contradiction")):
                     slot = "persuasion_framer.md"

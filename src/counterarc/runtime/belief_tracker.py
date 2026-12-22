@@ -111,13 +111,36 @@ class GroupSpaceSpec:
 
 
 @dataclass
+class _ActionHistoryLedger:
+    """Rolling per-space action counts and transition history."""
+
+    actor_counts: dict[str, dict[str, int]] = field(default_factory=dict)
+    actor_totals: dict[str, int] = field(default_factory=dict)
+    table_counts: dict[str, int] = field(default_factory=dict)
+    table_total: int = 0
+    last_actor_action: dict[str, str] = field(default_factory=dict)
+    last_table_action: str | None = None
+
+    def record(self, actor_id: str, action: str) -> None:
+        actor = str(actor_id)
+        act = str(action)
+        counts = self.actor_counts.setdefault(actor, {})
+        counts[act] = counts.get(act, 0) + 1
+        self.actor_totals[actor] = self.actor_totals.get(actor, 0) + 1
+        self.table_counts[act] = self.table_counts.get(act, 0) + 1
+        self.table_total += 1
+        self.last_actor_action[actor] = act
+        self.last_table_action = act
+
+
+@dataclass
 class _ManagedGroupSpace:
     """Mutable runtime container keeping a group space's actor states isolated."""
 
     spec: GroupSpaceSpec
     space: ConstraintSpace
     states: dict[str, ActorBeliefState]
-    seen_actions: dict[str, list[str]] = field(default_factory=dict)
+    ledger: _ActionHistoryLedger = field(default_factory=_ActionHistoryLedger)
 
 
 class TrackerBeliefView:
@@ -338,7 +361,8 @@ class HeterogeneousBeliefTracker:
             value / sum(self._mixture_prior) for value in self._mixture_prior
         )
         self._normalized_prior = normalized_prior
-        self._seen_actions: dict[str, list[str]] = {}
+        self._public_ledger = _ActionHistoryLedger()
+        self._focal_ledger = _ActionHistoryLedger()
         candidate_actors = (
             tuple(str(actor) for actor in actor_ids)
             if actor_ids is not None
@@ -346,6 +370,9 @@ class HeterogeneousBeliefTracker:
         )
         self._candidate_actors = candidate_actors
         self._states: dict[str, ActorBeliefState] = {
+            actor: self._initial_state(normalized_prior) for actor in candidate_actors
+        }
+        self._public_states: dict[str, ActorBeliefState] = {
             actor: self._initial_state(normalized_prior) for actor in candidate_actors
         }
         self.group_space_mode: GroupSpaceMode = normalize_group_space_mode(group_space_mode)
@@ -454,50 +481,123 @@ class HeterogeneousBeliefTracker:
     def approval_propensity(self, actor_id: str) -> float:
         return self._ensure_actor(actor_id).alpha
 
-    # -- Feature extraction and mixture components ----------------------
-    def _feature_payload(
-        self,
-        observation: ActionObservation,
-        *,
-        focal_id: str | None = None,
-        seen_actions: Mapping[str, Sequence[str]] | None = None,
-    ) -> dict[str, Any]:
-        context = dict(observation.context)
-        action_store = self._seen_actions if seen_actions is None else seen_actions
-        seen = action_store.get(observation.actor_id)
-        if "seen_actions" not in context:
-            context["seen_actions"] = list(seen or ())
-        return {
-            "action": observation.action,
-            "actor_id": observation.actor_id,
-            "focal_id": self.focal_id if focal_id is None else str(focal_id),
-            "legal_actions": list(observation.legal_actions),
-            "context": context,
-        }
+    # -- Core telemetry & Bayesian mixture components -------------------
+    @staticmethod
+    def _should_skip_update(observation: ActionObservation) -> bool:
+        """Forced singleton moves carry zero voluntary choice signal."""
+        return len(observation.legal_actions) == 1 and not observation.force_likelihood_update
 
-    def _extract_features(
-        self,
-        observation: ActionObservation,
-        *,
-        focal_id: str | None = None,
-        seen_actions: Mapping[str, Sequence[str]] | None = None,
-    ) -> dict[str, Any]:
-        self._features_calls += 1
-        raw = self.slot_runner.call(
-            "belief_features.py",
-            "extract_belief_features",
-            self._feature_payload(
-                observation, focal_id=focal_id, seen_actions=seen_actions
-            ),
-        )
-        return dict(raw) if isinstance(raw, Mapping) else {}
+    @staticmethod
+    def _intrinsic_diagnosticity(
+        observation: ActionObservation, space: ConstraintSpace
+    ) -> tuple[float, float]:
+        """Returns ``(likelihood_spread, tv_from_uniform)`` over active labels."""
+        mapping = observation.strategic_label_likelihoods or observation.public_label_likelihoods
+        if not mapping:
+            return 0.0, 0.0
+        vals = [
+            max(0.0, float(mapping[label]))
+            for label in space.labels
+            if label in mapping
+        ]
+        if len(vals) < 2:
+            return 0.0, 0.0
+        spread = float(max(vals) - min(vals))
+        total = float(sum(vals))
+        if total <= 0.0 or not math.isfinite(total):
+            return max(0.0, spread), 0.0
+        n = len(vals)
+        uniform_p = 1.0 / float(n)
+        tv = 0.5 * sum(abs((v / total) - uniform_p) for v in vals)
+        return max(0.0, spread), min(1.0, max(0.0, float(tv)))
 
-    def _component_likelihoods(
+    def _modulation_payload(
         self,
         observation: ActionObservation,
         space: ConstraintSpace,
-        features: Mapping[str, Any],
+        *,
+        space_kind: Literal["public", "focal", "group"],
+        observer_id: str,
+        ledger: _ActionHistoryLedger,
+    ) -> dict[str, Any]:
+        actor = str(observation.actor_id)
+        act = str(observation.action)
+        actor_count = int(ledger.actor_counts.get(actor, {}).get(act, 0))
+        actor_total = int(ledger.actor_totals.get(actor, 0))
+        table_count = int(ledger.table_counts.get(act, 0))
+        table_total = int(ledger.table_total)
+        spread, tv_uniform = self._intrinsic_diagnosticity(observation, space)
+        return {
+            "action": act,
+            "actor_id": actor,
+            "observer_id": str(observer_id),
+            "space_kind": space_kind,
+            "is_self_actor": bool(actor == str(observer_id)),
+            "choice_count": len(observation.legal_actions),
+            "actor_action_count": actor_count,
+            "actor_total_actions": actor_total,
+            "actor_action_share": (
+                float(actor_count) / float(actor_total) if actor_total > 0 else 0.0
+            ),
+            "is_novel_for_actor": actor_count == 0,
+            "table_action_count": table_count,
+            "table_action_share": (
+                float(table_count) / float(table_total) if table_total > 0 else 0.0
+            ),
+            "last_actor_action": ledger.last_actor_action.get(actor),
+            "last_table_action": ledger.last_table_action,
+            "likelihood_spread": float(spread),
+            "likelihood_tv_from_uniform": float(tv_uniform),
+            "domain_context": dict(observation.domain_context),
+        }
+
+    def _modulate(
+        self,
+        observation: ActionObservation,
+        space: ConstraintSpace,
+        *,
+        space_kind: Literal["public", "focal", "group"],
+        observer_id: str,
+        ledger: _ActionHistoryLedger,
+    ) -> tuple[float, float, float]:
+        """Calls ``likelihood_modulator.py`` and clamps to Core-safe finite bounds."""
+        self._features_calls += 1
+        raw = self.slot_runner.call(
+            "likelihood_modulator.py",
+            "modulate_observation",
+            self._modulation_payload(
+                observation,
+                space,
+                space_kind=space_kind,
+                observer_id=observer_id,
+                ledger=ledger,
+            ),
+        )
+        mapping = dict(raw) if isinstance(raw, Mapping) else {}
+
+        def _bounded(key: str, default: float, lo: float, hi: float) -> float:
+            val = mapping.get(key, default)
+            if isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return default
+            if not math.isfinite(f):
+                return default
+            return max(lo, min(hi, f))
+
+        sharpness = _bounded("evidence_sharpness", 1.0, 0.0, 4.0)
+        strategic_bias = _bounded("strategic_bias", 1.0, 0.25, 4.0)
+        noise_blend = _bounded("noise_blend", 0.0, 0.0, 0.95)
+        return sharpness, strategic_bias, noise_blend
+
+    def _raw_components(
+        self,
+        observation: ActionObservation,
+        space: ConstraintSpace,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Returns proper unscaled ``(L0_uniform, L1_consensus, L2_strategic)`` arrays."""
         actor_id = observation.actor_id
         if actor_id not in space.entities:
             raise ValueError(f"actor {actor_id!r} is not in the constraint space")
@@ -507,66 +607,76 @@ class HeterogeneousBeliefTracker:
             for label_index in space.label_matrix[:, actor_column]
         ]
         legal_count = len(observation.legal_actions)
-        uniform_probability = 1.0 / float(legal_count) if legal_count > 0 else 1.0
+        uniform_probability = 1.0 / float(legal_count) if legal_count > 0 else 0.5
         uniform = np.full(len(actor_labels), uniform_probability, dtype=float)
 
         public_mapping = observation.public_label_likelihoods
         strategic_mapping = observation.strategic_label_likelihoods
         floor = self.likelihood_floor
 
-        if public_mapping is not None:
-            public = np.asarray(
-                [max(floor, float(public_mapping.get(label, floor))) for label in actor_labels],
-                dtype=float,
-            )
-        else:
-            public = uniform.copy()
-
         if strategic_mapping is not None:
             strategic = np.asarray(
                 [max(floor, float(strategic_mapping.get(label, floor))) for label in actor_labels],
                 dtype=float,
             )
+        elif public_mapping is not None:
+            strategic = np.asarray(
+                [max(floor, float(public_mapping.get(label, floor))) for label in actor_labels],
+                dtype=float,
+            )
         else:
-            strategic = public.copy()
+            strategic = uniform.copy()
 
-        public_weight = max(0.0, float(features.get("public_weight", 1.0)))
-        strategic_weight = max(0.0, float(features.get("strategic_weight", 1.0)))
-        return uniform, public * public_weight, strategic * strategic_weight
+        if public_mapping is not None and strategic_mapping is not None and public_mapping != strategic_mapping:
+            public = np.asarray(
+                [max(floor, float(public_mapping.get(label, floor))) for label in actor_labels],
+                dtype=float,
+            )
+        elif public_mapping is not None or strategic_mapping is not None:
+            # Synthesize a genuinely distinct L1 public-consensus component by
+            # damping L2 toward the space's prior marginal expectation of this action.
+            probs = _world_probabilities(space)
+            mean_lik = float(np.sum(probs * strategic)) if float(probs.sum()) > 0.0 else float(np.mean(strategic))
+            public = 0.5 * mean_lik + 0.5 * strategic
+        else:
+            public = uniform.copy()
 
-    def _mixture(
+        return uniform, public, strategic
+
+    def _tempered_mixture(
         self,
         observation: ActionObservation,
         space: ConstraintSpace,
-        features: Mapping[str, Any],
         state: ActorBeliefState,
+        modulation: tuple[float, float, float],
     ) -> np.ndarray:
-        uniform, public, strategic = self._component_likelihoods(
-            observation, space, features
-        )
-        weights = state.mixture_weights
-        return weights[0] * uniform + weights[1] * public + weights[2] * strategic
-
-    def _update_actor_state(
-        self,
-        observation: ActionObservation,
-        features: Mapping[str, Any],
-    ) -> ActorBeliefState:
-        return self._update_actor_state_from_space(observation, features, self.focal_space)
+        uniform, public, strategic = self._raw_components(observation, space)
+        sharpness, strategic_bias, noise_blend = modulation
+        w0, w1, w2 = state.mixture_weights
+        w2_tilted = w2 * strategic_bias
+        w_total = w0 + w1 + w2_tilted
+        if w_total > 0.0 and math.isfinite(w_total):
+            n0, n1, n2 = w0 / w_total, w1 / w_total, w2_tilted / w_total
+        else:
+            n0, n1, n2 = state.mixture_weights
+        raw_mix = n0 * uniform + n1 * public + n2 * strategic
+        blended = (1.0 - noise_blend) * raw_mix + noise_blend * uniform
+        safe = np.maximum(blended, self.likelihood_floor)
+        if abs(sharpness - 1.0) <= 1e-12:
+            return safe
+        return np.power(safe, sharpness)
 
     def _update_actor_state_from_space(
         self,
         observation: ActionObservation,
-        features: Mapping[str, Any],
         space: ConstraintSpace,
         *,
         states: dict[str, ActorBeliefState] | None = None,
     ) -> ActorBeliefState:
+        """Updates online actor mixture weights using strictly normalized Bayesian evidences."""
         target_states = self._states if states is None else states
         state = self._ensure_actor_in(target_states, observation.actor_id)
-        uniform, public, strategic = self._component_likelihoods(
-            observation, space, features
-        )
+        uniform, public, strategic = self._raw_components(observation, space)
         probabilities = _world_probabilities(space)
         evidences = np.asarray(
             [
@@ -605,10 +715,18 @@ class HeterogeneousBeliefTracker:
         """Returns the public space after a hypothetical public observation."""
         if not observation.public:
             raise ValueError("preview_public requires a public observation")
-        state = self._ensure_actor(observation.actor_id)
-        features = self._extract_features(observation)
         candidate = self.public_space.copy()
-        likelihoods = self._mixture(observation, candidate, features, state)
+        if self._should_skip_update(observation):
+            return candidate
+        state = self._ensure_actor_in(dict(self._public_states), observation.actor_id)
+        modulation = self._modulate(
+            observation,
+            candidate,
+            space_kind="public",
+            observer_id="public",
+            ledger=self._public_ledger,
+        )
+        likelihoods = self._tempered_mixture(observation, candidate, state, modulation)
         candidate.apply_world_likelihoods(likelihoods, likelihood_floor=self.likelihood_floor)
         return candidate
 
@@ -660,14 +778,18 @@ class HeterogeneousBeliefTracker:
         managed = self._group_spaces.get(key)
         if managed is None:
             raise KeyError(f"unknown group space {space_id!r}")
-        state = self._ensure_actor_in(dict(managed.states), observation.actor_id)
-        features = self._extract_features(
-            observation,
-            focal_id=managed.spec.space_id,
-            seen_actions=managed.seen_actions,
-        )
         candidate = managed.space.copy()
-        likelihoods = self._mixture(observation, candidate, features, state)
+        if self._should_skip_update(observation):
+            return candidate
+        state = self._ensure_actor_in(dict(managed.states), observation.actor_id)
+        modulation = self._modulate(
+            observation,
+            candidate,
+            space_kind="group",
+            observer_id=managed.spec.space_id,
+            ledger=managed.ledger,
+        )
+        likelihoods = self._tempered_mixture(observation, candidate, state, modulation)
         candidate.apply_world_likelihoods(likelihoods, likelihood_floor=self.likelihood_floor)
         return candidate
 
@@ -721,22 +843,41 @@ class HeterogeneousBeliefTracker:
 
     def observe(self, observation: ActionObservation) -> ActorBeliefState:
         """Updates public, matching group, and focal spaces according to visibility."""
-        state = self._ensure_actor(observation.actor_id)
-        features = self._extract_features(observation)
+        if self._should_skip_update(observation):
+            return self._ensure_actor(observation.actor_id)
+        focal_state = self._ensure_actor(observation.actor_id)
+        focal_mod = self._modulate(
+            observation,
+            self.focal_space,
+            space_kind="focal",
+            observer_id=self.focal_id,
+            ledger=self._focal_ledger,
+        )
         prior_focal = self.focal_space.copy()
-        focal_likelihoods = self._mixture(
-            observation, self.focal_space, features, state
+        focal_likelihoods = self._tempered_mixture(
+            observation, self.focal_space, focal_state, focal_mod
         )
-        new_state = self._update_actor_state_from_space(
-            observation, features, prior_focal
-        )
+        new_state = self._update_actor_state_from_space(observation, prior_focal)
         if observation.public:
-            public_likelihoods = self._mixture(
-                observation, self.public_space, features, state
+            pub_state = self._ensure_actor_in(self._public_states, observation.actor_id)
+            pub_mod = self._modulate(
+                observation,
+                self.public_space,
+                space_kind="public",
+                observer_id="public",
+                ledger=self._public_ledger,
+            )
+            prior_pub = self.public_space.copy()
+            public_likelihoods = self._tempered_mixture(
+                observation, self.public_space, pub_state, pub_mod
+            )
+            self._update_actor_state_from_space(
+                observation, prior_pub, states=self._public_states
             )
             self.public_space.apply_world_likelihoods(
                 public_likelihoods, likelihood_floor=self.likelihood_floor
             )
+            self._public_ledger.record(observation.actor_id, observation.action)
         obs_scope = (
             "public"
             if observation.public
@@ -750,37 +891,30 @@ class HeterogeneousBeliefTracker:
             ):
                 continue
             grp_state = self._ensure_actor_in(managed.states, observation.actor_id)
-            grp_features = self._extract_features(
+            grp_mod = self._modulate(
                 observation,
-                focal_id=managed.spec.space_id,
-                seen_actions=managed.seen_actions,
+                managed.space,
+                space_kind="group",
+                observer_id=managed.spec.space_id,
+                ledger=managed.ledger,
             )
             prior_grp = managed.space.copy()
-            grp_likelihoods = self._mixture(
-                observation, managed.space, grp_features, grp_state
+            grp_likelihoods = self._tempered_mixture(
+                observation, managed.space, grp_state, grp_mod
             )
             self._update_actor_state_from_space(
                 observation,
-                grp_features,
                 prior_grp,
                 states=managed.states,
             )
             managed.space.apply_world_likelihoods(
                 grp_likelihoods, likelihood_floor=self.likelihood_floor
             )
-            grp_seen = managed.seen_actions.setdefault(observation.actor_id, [])
-            if observation.action not in grp_seen:
-                grp_seen.append(observation.action)
-                if len(grp_seen) > 64:
-                    del grp_seen[: len(grp_seen) - 64]
+            managed.ledger.record(observation.actor_id, observation.action)
         self.focal_space.apply_world_likelihoods(
             focal_likelihoods, likelihood_floor=self.likelihood_floor
         )
-        seen = self._seen_actions.setdefault(observation.actor_id, [])
-        if observation.action not in seen:
-            seen.append(observation.action)
-            if len(seen) > 64:
-                del seen[: len(seen) - 64]
+        self._focal_ledger.record(observation.actor_id, observation.action)
         return new_state
 
     def observe_public(self, observation: ActionObservation) -> ActorBeliefState:
@@ -1028,18 +1162,35 @@ class HeterogeneousBeliefTracker:
     ) -> float:
         """Likelihood ratio for two sets of actor labels on one observation."""
         target_space = self.get_space(space)
-        if space == "focal" or space == "public":
+        if space == "focal":
             state = self._ensure_actor(observation.actor_id)
-            features = self._extract_features(observation)
+            mod = self._modulate(
+                observation,
+                target_space,
+                space_kind="focal",
+                observer_id=self.focal_id,
+                ledger=self._focal_ledger,
+            )
+        elif space == "public":
+            state = self._ensure_actor_in(dict(self._public_states), observation.actor_id)
+            mod = self._modulate(
+                observation,
+                target_space,
+                space_kind="public",
+                observer_id="public",
+                ledger=self._public_ledger,
+            )
         else:
             managed = self._group_spaces[str(space)]
             state = self._ensure_actor_in(dict(managed.states), observation.actor_id)
-            features = self._extract_features(
+            mod = self._modulate(
                 observation,
-                focal_id=managed.spec.space_id,
-                seen_actions=managed.seen_actions,
+                target_space,
+                space_kind="group",
+                observer_id=managed.spec.space_id,
+                ledger=managed.ledger,
             )
-        likelihoods = self._mixture(observation, target_space, features, state)
+        likelihoods = self._tempered_mixture(observation, target_space, state, mod)
         probabilities = _world_probabilities(target_space)
         column = target_space.entities.index(observation.actor_id)
         labels_column = target_space.label_matrix[:, column]

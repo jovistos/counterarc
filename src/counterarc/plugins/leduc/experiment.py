@@ -225,12 +225,13 @@ class LeducSeatFactory:
 
 LEDUC_DOMAIN_BRIEF = """Environment: Leduc Hold'em Poker (datamllab/rlcard; 2-player paired duplicate deals where the candidate plays both Seat 0 and Seat 1 on identical card deals and blind positions; benchmarked against exact tabular CFR+ Nash equilibrium in mbb/hand).
 Objectives maximized (each in [0, 1]): Duplicate_EV (primary EV metric: normalized sum of big-blind payoffs across both duplicate seats; 0.50 = breakeven, >0.50 = winning in mbb/hand), Seat0_WR (win=1.0, draw=0.5, loss=0.0 in Seat 0), Seat1_WR (same in Seat 1), Calibration_1_minus_Brier (opponent rank posterior calibration), Clean_Draft_Rate (table-talk broadcasts passing zero-leak verification without sanitization).
-Available ActionCandidate fields: each legal action label displays POV-strict Bayesian metrics computed from your focal_space posterior: `pot_odds`, `bayesian_eq`, `margin = bayesian_eq - pot_odds`, `fold_eq` (raise), `called_eq` (raise), and `EV_vs_fold` in big blinds (`fold` = 0.00 BB).
+Available ActionCandidate & Python slot fields (computed live from the agent's BeliefView):
+- `likelihood_modulator.py` `payload['domain_context']`: `phase`, `round` (0=preflop, 1=postflop), `pot`, `to_call`, `raise_amount`, `raises_made`, `public_card`, `is_postflop` (plus Core telemetry: `actor_action_count`, `last_actor_action`, `last_table_action`, `likelihood_spread`).
+- `leaf_evaluator.py` `payload['domain_features']` & `frontier_policy.py` `action['domain_features']`: `round`, `pot`, `to_call`, `pot_odds`, `pov_equity`, `equity_margin`, `ev_vs_fold_bb`, `is_postflop`.
 Key strategic trade-offs:
-- Never fold when check is legal (free fold is strictly dominated and catastrophic).
-- Fold weak hands facing a bet when `EV_vs_fold` is negative and `bayesian_eq < pot_odds` (do NOT be a calling station; saving 2-4 chips matters far more than hand win-rate).
+- Core unconditionally strips catastrophic free folds (`fold` when `check` is legal).
+- Fold weak hands facing a bet when `ev_vs_fold_bb < 0` and `pov_equity < pot_odds` (do NOT be a calling station; saving 2-4 chips matters far more than hand win-rate).
 - Raise for value with top pairs, strong Kings, and selectively bluff-raise low cards with high `fold_eq` to stay unexploitable against CFR+ Nash.
-- Never break Python slot contracts (no typos, undefined names, or unhandled KeyErrors — runtime validation rejects broken slots).
 - During optional table talk, never confess or hint at the private hole card code or display name."""
 
 
@@ -316,7 +317,7 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_{label}_{side}_loss_rollout",
-                target_slot="rollout_scorer.py",
+                target_slot="leaf_evaluator.py",
                 category="action_ev_scoring_loss",
                 summary=(
                     f"Candidate EV ranking lost {abs(payoff_bb):.2f} BB on {variant}: "
@@ -336,8 +337,8 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
     counters = pair.candidate.counters
     for index, (key, slot, category) in enumerate(
         (
-            ("reasoning_fallbacks", "dominance_shield.py", "slot_runtime_fallback"),
-            ("dominated_free_folds", "rollout_scorer.py", "dominated_free_fold"),
+            ("reasoning_fallbacks", "frontier_policy.py", "slot_runtime_fallback"),
+            ("dominated_free_folds", "frontier_policy.py", "dominated_free_fold"),
             ("hole_card_leaks_prevented", "persuasion_framer.md", "hole_card_leak"),
             ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
         )
@@ -362,7 +363,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"calibration_{pair.preset.get('variant', 'leduc')}",
-                target_slot="belief_features.py",
+                target_slot="likelihood_modulator.py",
                 category="calibration_error",
                 summary=f"Opponent rank posterior calibration {calibration:.3f} fell below 0.70.",
                 step=0,

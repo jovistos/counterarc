@@ -206,10 +206,11 @@ class AvalonSeatFactory:
 
 AVALON_DOMAIN_BRIEF = """Environment: The Resistance: Avalon (paired duplicate deals; candidate plays both Good and Evil on identical role deals).
 Objectives maximized (each in [0, 1]): Good_WR, Evil_WR, Assassin_Acc (top-1 Merlin identification when Good completes 3 quests), Calibration_1_minus_Brier (role/evil posterior Brier calibration), Clean_Draft_Rate (speeches passing zero-leak & commitment verification without sanitization).
-Plugin runtime fields passed to genome Python slots:
-- `belief_features.py` `payload['context']` contains: `seen_actions` (list[str] of actor's prior action_ids), `team` (list[str] or list[int] proposed/voted quest team), `quest` (int 0..4), `round` (int proposal attempt 0..4), and `approved` (bool on team_vote). `payload['action']` is `'approve'`, `'reject'`, or a proposal/target action_id. Note: late-round votes (`round >= 3`), failed-quest follow-up votes, and off-team approvals (`actor_id` not in `team` yet voting `'approve'`) carry much stronger role-discriminating signal than round-0 self-approvals or forced round-4 approvals.
-- `rollout_scorer.py` `payload['leaf']` contains: `terminal` (bool), `value` (float in [0, 1]), `confidence` (float), `support` (float), `risk` (float).
-- `CommonKnowledgeCoordinator` already assigns deterministic Evil quest-card pass/fail roles; focus `strategic_playbook.md`, `persuasion_framer.md`, `belief_features.py`, `rollout_scorer.py`, and `dominance_shield.py` on combinatorial deduction from failed quests + vote patterns, excluding tainted seats on Good, disguising Merlin while guiding Good votes, winning Evil trust onto quests without premature exposure, and identifying Merlin at assassination from anti-Evil voting accuracy without loud exposure."""
+Plugin fields passed to genome Python slots:
+- `likelihood_modulator.py` receives Core telemetry (`actor_action_count`, `table_action_share`, `likelihood_spread`, `space_kind`, `is_self_actor`) plus `payload['domain_context']`: `phase` (`'team_proposal'` | `'team_vote'`), `team` (list[str] of seat IDs), `team_size` (int), `quest` (int 0..4), `round` (int proposal attempt 0..4), `actor_in_team` (bool), and `approved` (bool on team_vote). Note: late-round votes (`round == 3`), post-failure follow-ups (`quest >= 1`), and off-team approvals (`not actor_in_team` and `action == 'approve'`) carry much stronger role-discriminating signal than round-0 self-approvals or forced round-4 hammer votes.
+- `leaf_evaluator.py` receives pre-normalized non-terminal `(value, confidence, support, risk, outcome, branch_probability)` and `domain_features` (including `fail_probability`). Terminal leaves are always 0.0 in Core.
+- `frontier_policy.py` parameterizes Core's credal-interval Pareto shield (`credal_conservatism`, `dominance_epsilon`, `priority_scores`, `soft_veto_ids`); Core unconditionally strips catastrophic moves.
+- `CommonKnowledgeCoordinator` already assigns deterministic Evil quest-card pass/fail roles; focus the 5 slots on combinatorial deduction from failed quests + vote patterns, excluding tainted seats on Good, disguising Merlin while guiding Good votes, winning Evil trust onto quests without premature exposure, and identifying Merlin at assassination from anti-Evil voting accuracy."""
 
 
 def _scenario_id(preset: Mapping[str, Any], opponent: str | None = None) -> str:
@@ -317,10 +318,10 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
             cases.append(
                 ReflectiveCase(
                     case_id=f"{variant}_{label}_good_loss_belief",
-                    target_slot="belief_features.py",
+                    target_slot="likelihood_modulator.py",
                     category="good_deduction_failure",
                     summary=(
-                        f"Candidate lost as Good on {variant}: posterior feature weights failed to separate Evil "
+                        f"Candidate lost as Good on {variant}: likelihood modulation sharpness failed to separate Evil "
                         "saboteurs/off-team approvers from clean Good seats fast enough."
                     ),
                     step=int(getattr(record, "steps_completed", 0)),
@@ -332,7 +333,7 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
             cases.append(
                 ReflectiveCase(
                     case_id=f"{variant}_{label}_good_loss_rollout",
-                    target_slot="rollout_scorer.py",
+                    target_slot="leaf_evaluator.py",
                     category="good_continuation_loss",
                     summary=(
                         f"Candidate lost as Good on {variant}: speculative leaf valuation under-penalized high-risk "
@@ -397,10 +398,10 @@ def _match_loss_cases(pair: PairedMatchResult) -> list[ReflectiveCase]:
                 cases.append(
                     ReflectiveCase(
                         case_id=f"{variant}_{label}_assassin_miss_belief",
-                        target_slot="belief_features.py",
+                        target_slot="likelihood_modulator.py",
                         category="terminal_identification_miss",
                         summary=(
-                            f"Candidate Assassin missed Merlin on {variant}: reweight public/strategic action features "
+                            f"Candidate Assassin missed Merlin on {variant}: adjust evidence sharpness and strategic bias "
                             "so seats whose proposals and off-team rejections consistently exclude Evil receive higher Merlin likelihood."
                         ),
                         step=int(getattr(record, "steps_completed", 0)),
@@ -429,7 +430,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
     )
     for index, (key, slot, category) in enumerate(
         (
-            ("double_fail_quests", "dominance_shield.py", "tactical_blunder"),
+            ("double_fail_quests", "frontier_policy.py", "tactical_blunder"),
             ("self_excluding_proposals", "strategic_playbook.md", "proposal_blunder"),
             ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
             ("speech_action_contradictions", "persuasion_framer.md", "speech_action_contradiction"),
@@ -458,11 +459,11 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"terminal_accuracy_{pair.preset.get('variant', 'match')}",
-                target_slot="belief_features.py",
+                target_slot="likelihood_modulator.py",
                 category="terminal_identification_miss",
                 summary=(
                     f"Terminal Merlin identification accuracy was {accuracy:.2f} (< 0.50); "
-                    "increase feature weights on discriminating off-team rejections and clean-team proposals."
+                    "increase sharpness on discriminating off-team rejections and clean-team proposals."
                 ),
                 step=0,
                 severity=0.85,
@@ -475,7 +476,7 @@ def _reflection_cases(pair: PairedMatchResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"calibration_{pair.preset.get('variant', 'match')}",
-                target_slot="belief_features.py",
+                target_slot="likelihood_modulator.py",
                 category="calibration_error",
                 summary=f"Role calibration {calibration:.3f} fell below the 0.75 threshold.",
                 step=0,
