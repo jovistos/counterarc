@@ -55,7 +55,7 @@ CounterArc prevents domain entanglement by enforcing a strict **Hexagonal Archit
 ```mermaid
 flowchart LR
     subgraph Core["Domain-General Core (Zero Game Vocabulary)"]
-        Types["Universal Value Types\n(StageSpec, ActionCandidate,\nObservationEvent, TurnDecision,\nSeatMatchMetrics)"]
+        Types["Universal Value Types\n(StageSpec, ActionCandidate,\nActionObservationSpec, BeliefView,\nObservationEvent, TurnDecision,\nSeatMatchMetrics)"]
         Driver["Match Driver\n(Scope Filtering & Step Loop)"]
         Runtime["CounterArcAgent\n(Belief, Coord, Planner, Speech)"]
         League["PSRO League & Runner"]
@@ -117,7 +117,7 @@ Knowing *whose turn it is* still leaves open *what each legal move means*. In tr
 
 CounterArc solves this by enriching every legal choice into a self-describing **`ActionCandidate`**. Alongside its `action_id` and human-readable description, each candidate carries **declarative epistemic and lookahead payloads** supplied by the plugin:
 
-- **`public_observation`**: A preview of what the public table would witness if the actor chose this move—including per-type behavioral likelihoods (`public_label_likelihoods` and `strategic_label_likelihoods`). This allows the agent's belief tracker (Chapter 2) to ask, *"If I make this move, how surprised will a neutral spectator be?"* without knowing a single rule of the underlying game.
+- **`public_observation` & Canonical `ActionObservationSpec`**: A preview of what the public table would witness if the actor chose this move—serialized from the same frozen `ActionObservationSpec` schema (`actor_id`, `action`, `legal_actions`, `public_label_likelihoods`, `strategic_label_likelihoods`, `approval`, `exposure_labels`, `domain_context`, `public`, `group_members`, `force_likelihood_update`) that `ObservationEvent.payload["action_observations"]` carries after commit. Sharing one typed schema between lookahead preview and committed belief updates guarantees that `legal_actions` and `domain_context` match identically across planning and learning—eliminating preview-commit drift without importing any game rule into the runtime.
 - **`outcome_branches`**: A tuple of possible next-step contingencies—for instance, *"if a majority approves this proposal, we transition to state $B_1$; if they reject it, we transition to state $B_2$"*—annotated with voter approval dependencies and leaf-state features. This powers two-step speculative planning (Chapter 3) across arbitrary games.
 - **`terminal` and `catastrophic` flags**: Domain-agnostic safety markers indicating whether choosing this move immediately ends the episode (so no future continuation value exists) or represents a provably self-destructive blunder.
 
@@ -169,7 +169,8 @@ Let us trace what this looks like in practice across a tiny 3-seat setup.
 >
 > Even if `seat_1`'s reasoning code inspected every single byte of its own `canonarc.World`, $e_2$ and $e_4$ simply are not there to be leaked or reward-hacked.
 
-3. **Seat-Scoped Diagnostics and Structured Public Traces**: As the match unfolds, the driver logs public utterances by speaker (`speech_by_seat`), non-speech public events (`public_events`), and the chronological public `transcript` into an immutable `MatchRecord`. When the episode terminates, the plugin emits an independent `SeatMatchMetrics` bundle for each seat—recording wins, losses, posterior Brier sums, and tactical blunder counts per seat. As we will see in Chapters 6 and 7, this per-seat accounting prevents a classic multi-agent evaluation error: blaming a candidate agent for blunders committed by its opponent across the table.
+3. **Read-Only Seat `BeliefView` Injection (`legal_actions(..., belief_view=...)`)**: Before step-0 observations arrive, `drive_match` seeds each agent's initial belief spaces from the plugin. Then, on every decision turn, `drive_match` extracts a read-only, strictly seat-scoped **`BeliefView`** (`focal_id`, `marginals(space)`, `group_marginals(target_labels, space)`, `prob_subset_count(...)`, `entropies()`) from the acting agent's live `HeterogeneousBeliefTracker` and passes it into `plugin.legal_actions(actor, stage, belief_view=belief_view)`. Why? Because plugins frequently need POV-strict probability appraisals when constructing `ActionCandidate` lookahead branches (such as estimating whether a proposed team contains a saboteur); passing the seat's live `BeliefView` lets the plugin query the agent's own calibrated—and potentially evolved—belief tracker directly instead of maintaining stale shadow belief spaces inside the plugin!
+4. **Seat-Scoped Diagnostics and Structured Public Traces**: As the match unfolds, the driver logs public utterances by speaker (`speech_by_seat`), non-speech public events (`public_events`), and the chronological public `transcript` into an immutable `MatchRecord`. When the episode terminates, the plugin emits an independent `SeatMatchMetrics` bundle for each seat—recording wins, losses, posterior Brier sums, and tactical blunder counts per seat. As we will see in Chapters 6 and 7, this per-seat accounting prevents a classic multi-agent evaluation error: blaming a candidate agent for blunders committed by its opponent across the table.
 
 ```mermaid
 sequenceDiagram
@@ -178,6 +179,8 @@ sequenceDiagram
     participant A as Seat 0 (Private World)
     participant B as Seat 1 (Private World)
 
+    Drv->>A: seed initial belief spaces
+    Drv->>B: seed initial belief spaces
     Env->>Drv: initial_observations() [all setup events]
     Drv->>A: observe(filtered: visible(e, seat_0))
     Drv->>B: observe(filtered: visible(e, seat_1))
@@ -186,7 +189,7 @@ sequenceDiagram
         Drv->>Env: current_stage()
         Env-->>Drv: StageSpec(kind, actors)
         loop For each actor in stage
-            Drv->>Env: legal_actions(actor, stage)
+            Drv->>Env: legal_actions(actor, stage, belief_view=A.belief_view())
             Drv->>A: decide(stage, legal_actions, context)
             A-->>Drv: TurnDecision(action_id, public_text)
         end
@@ -233,7 +236,7 @@ Yet physical isolation alone only guarantees that each agent *stores* the right 
 
 ## Implementation Pointers
 
-- Universal value types (`StageSpec`, `ActionCandidate`, `ObservationEvent`, `TurnDecision`, `SeatMatchMetrics`): [`src/counterarc/core/types.py`](../../src/counterarc/core/types.py)
+- Universal value types (`StageSpec`, `ActionCandidate`, `ActionObservationSpec`, `BeliefView`, `ObservationEvent`, `TurnDecision`, `SeatMatchMetrics`): [`src/counterarc/core/types.py`](../../src/counterarc/core/types.py)
 - Environment and participant structural protocols: [`src/counterarc/core/env_protocol.py`](../../src/counterarc/core/env_protocol.py)
 - Scope-filtered match driver (`drive_match`): [`src/counterarc/core/match.py`](../../src/counterarc/core/match.py)
 - Static architectural boundary tests: [`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py)
