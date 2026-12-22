@@ -69,6 +69,8 @@ class MetaHarnessProposer:
         self.max_tokens = max_tokens
         self._archive_reads = 0
         self._rejected: set[str] = set(archive.rejected_signatures()) if archive is not None else set()
+        self.last_validation_errors: dict[str, tuple[str, ...]] = {}
+        self._recent_validation_errors: dict[str, tuple[str, ...]] = {}
 
     # -- Read-only archive tools ---------------------------------------
     def _read_budget(self) -> bool:
@@ -186,7 +188,8 @@ class MetaHarnessProposer:
             "You are improving an immutable harness genome. Return full replacement",
             "text for each requested component. Do not invent new component names.",
             "Make substantive, causally motivated improvements rather than cosmetic refactors.",
-            "Python slots must remain pure functions (no imports, no I/O) with the required function name:",
+            "Python slots must remain pure, stateless functions (no I/O, system imports, classes, decorators, "
+            "getattr/setattr, dunder __ names, or private attribute access like obj._x) with the required function name:",
             ", ".join(
                 f"{slot} -> {DEFAULT_EXPECTED_FUNCTIONS[slot]}"
                 for slot in target_slots
@@ -240,6 +243,17 @@ class MetaHarnessProposer:
                     sections.append("  evidence: " + _truncate(evidence, 520))
         sections.append("")
         sections.append(self._archive_context(genome))
+        if self._recent_validation_errors:
+            relevant_errs = {
+                slot: errs
+                for slot, errs in self._recent_validation_errors.items()
+                if slot in target_slots and errs
+            }
+            if relevant_errs:
+                sections.append("")
+                sections.append("PREVIOUS SANDBOX VALIDATION ERRORS (fix these in your replacement):")
+                for slot, errs in relevant_errs.items():
+                    sections.append(f"- {slot}: {'; '.join(errs)}")
         sections.append("")
         sections.append(
             "Return only one JSON object mapping each requested component name to its "
@@ -316,11 +330,17 @@ class MetaHarnessProposer:
                 )
         return result
 
-    def _validate(self, slot: str, text: str) -> bool:
+    def _validate_slot(self, slot: str, text: str) -> tuple[bool, tuple[str, ...]]:
         if not slot.endswith(".py"):
-            return bool(text.strip())
+            if text.strip():
+                return True, ()
+            return False, ("markdown slot must be non-empty",)
         validation = self.sandbox.validate_runtime(slot, text)
-        return bool(validation.ok)
+        return bool(validation.ok), tuple(validation.errors)
+
+    def _validate(self, slot: str, text: str) -> bool:
+        ok, _ = self._validate_slot(slot, text)
+        return ok
 
     def _clean_proposals(
         self,
@@ -328,6 +348,7 @@ class MetaHarnessProposer:
         raw: Mapping[str, Any] | None,
         target_slots: Sequence[str],
     ) -> dict[str, str]:
+        self.last_validation_errors = {}
         if not raw:
             return {}
         proposals: dict[str, str] = {}
@@ -340,8 +361,13 @@ class MetaHarnessProposer:
             candidate = value.strip("\n")
             if not candidate or candidate == str(genome.slots.get(slot, "")):
                 continue
-            if self._validate(slot, candidate):
+            ok, errors = self._validate_slot(slot, candidate)
+            if ok:
                 proposals[slot] = candidate
+                self._recent_validation_errors.pop(slot, None)
+            elif errors:
+                self.last_validation_errors[slot] = errors
+                self._recent_validation_errors[slot] = errors
         return proposals
 
     # -- Public API -----------------------------------------------------
@@ -392,7 +418,18 @@ class MetaHarnessProposer:
         if metadata:
             prompt += "\nCONTEXT: " + _truncate(json.dumps(dict(metadata), sort_keys=True), 1200)
         for _attempt in range(self.max_attempts):
-            raw = self._call_model(prompt)
+            attempt_prompt = prompt
+            if self.last_validation_errors:
+                err_lines = [
+                    f"- {slot}: {'; '.join(errs)}"
+                    for slot, errs in self.last_validation_errors.items()
+                ]
+                attempt_prompt = (
+                    prompt
+                    + "\n\nPREVIOUS ATTEMPT FAILED VALIDATION (fix and return all requested slots):\n"
+                    + "\n".join(err_lines)
+                )
+            raw = self._call_model(attempt_prompt)
             proposals = self._clean_proposals(active_genome, raw, active_slots)
             if not proposals:
                 continue

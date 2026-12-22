@@ -12,7 +12,7 @@ import random
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from counterarc.core.sandbox import DEFAULT_EXPECTED_FUNCTIONS, SandboxValidator
+from counterarc.core.sandbox import SandboxValidator
 from counterarc.optimizers.protocol import (
     ArchiveProposer,
     BatchEvalResult,
@@ -114,10 +114,7 @@ class LocalParetoBackend:
             if not text or text == str(genome.slots.get(slot, "")):
                 continue
             if slot.endswith(".py"):
-                required = DEFAULT_EXPECTED_FUNCTIONS.get(slot)
-                validation = self.sandbox.validate(
-                    text, required_functions=(required,) if required else ()
-                )
+                validation = self.sandbox.validate_runtime(slot, text)
                 if not validation.ok:
                     continue
             clean[slot] = text
@@ -299,6 +296,23 @@ class LocalParetoBackend:
                 parent_ids=child.parent_ids,
                 val_evaluation=child_val,
             )
+            proposer_errors = getattr(self.proposer, "last_validation_errors", None)
+            if isinstance(proposer_errors, Mapping) and proposer_errors:
+                child_record = CandidateRecord(
+                    candidate_id=child_record.candidate_id,
+                    genome=child_record.genome,
+                    objective_scores=child_record.objective_scores,
+                    score=child_record.score,
+                    generation=child_record.generation,
+                    parent_ids=child_record.parent_ids,
+                    archive_ref=child_record.archive_ref,
+                    metadata={
+                        **dict(child_record.metadata),
+                        "proposer_validation_errors": {
+                            str(k): list(v) for k, v in proposer_errors.items()
+                        },
+                    },
+                )
             child_ref = self._archive_candidate(child_record, child_eval)
             if child_ref is not None:
                 child_record = CandidateRecord(
