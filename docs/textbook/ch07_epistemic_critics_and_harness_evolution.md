@@ -118,7 +118,7 @@ Before proposing a new version of a targeted slot, `MetaHarnessProposer` exercis
 2. **`diff_genomes(current, elite)`**: Generates standard unified diffs (`--- / +++`) between the parent genome and top Pareto elites so the proposer sees *exact code and text deltas* associated with higher objective scores.
 3. **`read_failure_turning_points()`**: Reviews recurring turning-point patterns across recent candidates.
 
-Armed with archive diffs, slot contracts (`GENOME_SLOT_CONTRACTS`), and the slot's routed `ReflectiveCase`s, the proposer synthesizes complete replacement slot text, runs **`SandboxValidator`** immediately on any `.py` slot, checks `rejected_diffs.jsonl` to skip known-bad signatures, and falls back gracefully to deterministic rule-based reflection when testing offline with `--provider stub`.
+Armed with archive diffs, slot contracts (`GENOME_SLOT_CONTRACTS`), and the slot's routed `ReflectiveCase`s, the proposer synthesizes complete replacement slot text, runs **`SandboxValidator.validate_runtime()`** immediately on any `.py` slot (combining static AST checks with property-based runtime smoke tests), and checks `rejected_diffs.jsonl` to skip known-bad signatures. Crucially, whenever a Python slot fails validation, `MetaHarnessProposer` **captures the exact sandbox error strings** (`last_validation_errors` / `_recent_validation_errors`) and feeds them directly back into the next retry attempt (`PREVIOUS ATTEMPT FAILED VALIDATION`)—so the LLM repairs syntax, banned-name, or contract-range bugs on the spot instead of blindly retrying! When testing offline with `--provider stub`, it falls back gracefully to deterministic rule-based reflection.
 
 ---
 
@@ -127,7 +127,7 @@ Armed with archive diffs, slot contracts (`GENOME_SLOT_CONTRACTS`), and the slot
 Remember our Hexagonal Isolation discipline from Chapter 1: *core reasoning and archiving must never become locked to a single external optimization library.* CounterArc defines a minimal, zero-dependency **`EvolutionBackend`** port (`optimizers/protocol.py`) and ships two full implementations—plus a bridge to weight-level RL:
 
 ### 1. `LocalParetoBackend` (Zero-Dependency Multi-Objective Engine)
-Built strictly on Python's standard library, `LocalParetoBackend` maintains the exact **five-objective Pareto frontier** across all evaluated candidates: Candidate $A$ dominates Candidate $B$ iff $f_m(A) \ge f_m(B)$ for all five objectives $m$ and $f_m(A) > f_m(B)$ for at least one.
+Built strictly on Python's standard library, `LocalParetoBackend` validates proposed Python slots via `SandboxValidator.validate_runtime()`, logs any `proposer_validation_errors` into candidate archive metadata for post-hoc inspection, and maintains the exact **five-objective Pareto frontier** across all evaluated candidates: Candidate $A$ dominates Candidate $B$ iff $f_m(A) \ge f_m(B)$ for all five objectives $m$ and $f_m(A) > f_m(B)$ for at least one.
 
 > [!TIP]
 > **Why Rotate Across the Pareto Frontier Instead of Always Mutating the Highest-Mean Candidate?**

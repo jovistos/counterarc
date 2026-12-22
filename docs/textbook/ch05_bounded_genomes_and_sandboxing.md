@@ -5,7 +5,7 @@
 > 1. Articulate the **Evolutionary Boundary Principle**—why open-ended agent evolution requires an immutable safety core separated from a bounded cognitive genome.
 > 2. Map each of the five slots in `HarnessGenome` back to the exact runtime subsystem it parameterizes in Chapters 2–4.
 > 3. Explain content-addressed SHA-256 immutability, lineage tracking, and Generation-0 inductive priors.
-> 4. Trace the three-layer execution sandbox (static AST validation, restricted execution namespaces, and dual-mode wall-clock timeouts) and explain why each layer blocks a distinct class of failure or escape.
+> 4. Trace the execution sandbox (static AST validation, property-based runtime contract checks via `validate_runtime`, restricted execution namespaces, and dual-mode wall-clock timeouts) and explain why each layer blocks a distinct class of failure or escape.
 
 *Welcome to **Part II** of the textbook. Across Chapters 1–4, we designed a principled single-agent reasoning harness—complete with dual belief spaces, silent group coordination, two-step signaling lookahead, and verified zero-leak speech. Yet even a well-engineered cognitive architecture starts life with generic heuristics: how strongly should a novel late-game vote modulate $L_2$ strategic likelihoods? How aggressively should risk be penalized against confidence when scoring future branches? What concrete rhetorical habits keep an informed speaker persuasive without triggering the sanitizer?*
 
@@ -30,7 +30,7 @@ CounterArc threads the needle via the **Evolutionary Boundary Principle**: lock 
 | **Scope filtering & per-seat `World`s** (`drive_match`) | **Immutable Core** | Guarantees no evolved heuristic can ever access hidden cross-seat state. |
 | **Belief & Decision Invariants** (normalized $L_0/L_1/L_2$ updates, forced-action skipping, terminal zero-continuation, hard catastrophic pruning, 3D credal-interval Pareto dominance) | **Immutable Core** | Guarantees evolved Python slots can *modulate* tempering, leaf evaluation, and frontier parameters without breaking probability normalization or safety pruning. |
 | **Four verification rules, harness confidentiality & deterministic sanitizer** | **Immutable Core** | Guarantees zero-leak broadcasts no matter how aggressively prompts evolve. |
-| **Sandbox AST validator & wall-clock timeouts** | **Immutable Core** | Guarantees evolved code stays pure, stateless, side-effect-free, and fast. |
+| **Sandbox AST + runtime property validator & wall-clock timeouts** | **Immutable Core** | Guarantees evolved code stays pure, stateless, contract-compliant, side-effect-free, and fast. |
 | **Five Cognitive Slots (`HarnessGenome`)** | **Evolvable Surface** | Exposes the exact mathematical and rhetorical levers where strategic adaptation lives. |
 
 ---
@@ -103,6 +103,7 @@ Before a single byte of evolved source is compiled into bytecode, `ast.parse` bu
 2. **Stateless Pure-Function Grammar**: `class` definitions, `async`/`await`, decorators, and `global`/`nonlocal` statements are statically forbidden. Why ban `class` and `global`? Because a genome slot must behave as a **stateless mathematical function** $f(\text{payload})$: if an evolved function could stash data in a module-level global variable across calls, Seat 0's call and Seat 2's call inside the same Python process could covertly pass secret messages to each other!
 3. **Blocking Reflection & Object-Graph Escapes**: Dangerous builtins (`open`, `eval`, `exec`, `compile`, `__import__`, `getattr`, `setattr`, `delattr`, `globals`, `locals`, `vars`, `memoryview`, `input`, `breakpoint`, `exit`, `quit`), **every dunder identifier (`__*`)**, and **every private attribute access (`. _*` or `.store`)** are statically banned.
 4. **Entry-Point Contract Check**: The exact required function (`modulate_observation`, `score_nonterminal_leaf`, or `appraise_frontier`) must exist at top level, with zero dunder function definitions.
+5. **Property-Based Runtime Contract Validation (`validate_runtime`)**: Passing static AST checks guarantees safety, *not* contract compliance—an evolved function could still raise `KeyError` on a guaranteed payload field, return a `bool` instead of a `float`, return `NaN`/`inf`, or violate bounds like `credal_conservatism` $\in [0, 1]$ or `noise_blend` $\in [0, 1]$. Before any evolved slot enters the archive or runs in a tournament, `SandboxValidator.validate_runtime(slot_name, code)` executes the validated slot inside a fresh `SandboxedSlotRunner` across a suite of representative payloads (e.g., novel vs. repeated moves across `public`/`focal`/`group` spaces for `likelihood_modulator.py`, diverse non-terminal leaves for `leaf_evaluator.py`, and multi-action frontiers for `frontier_policy.py`), rejecting contract violations early and returning actionable diagnostic error strings to the proposer (Chapter 7.4).
 
 > [!CAUTION]
 > **Why Ban `getattr`, `class`, and Dunders (`__*`) When `os` and `open` Are Already Banned?**
@@ -132,7 +133,7 @@ Layer 3 enforces a hard per-call **wall-clock timeout** (e.g., $1.0\,\text{s}$ d
 Chapter 5 bridged single-turn architecture to safe open-ended evolution:
 - The **Evolutionary Boundary Principle** keeps rules, epistemic isolation, belief/decision invariants, zero-leak verification, and sandboxing immutable while opening **five high-leverage cognitive slots** (`likelihood_modulator.py`, `leaf_evaluator.py`, `frontier_policy.py`, `strategic_playbook.md`, `persuasion_framer.md`) to evolution.
 - **Content-addressed SHA-256 immutability** and **principled Generation-0 priors** make every mutant reproducible, deduplicable, and meaningfully grounded.
-- **Three-layer sandboxing** (static AST structural validation, stripped `__builtins__`, and main-thread POSIX timers / worker-thread child processes) lets CounterArc execute LLM-synthesized Python functions safely at high speed.
+- **Multi-layer sandboxing** (static AST structural validation, `validate_runtime` property-based contract checks, stripped `__builtins__`, and main-thread POSIX timers / worker-thread child processes) lets CounterArc execute LLM-synthesized Python functions safely at high speed.
 
 Now that we can safely instantiate and run any mutant `HarnessGenome`, a huge scientific question looms: **how do we test whether Mutant A is genuinely smarter than Mutant B in a noisy, asymmetric multi-agent game—without getting tricked by lucky card deals, overfitting to a weak sparring partner, or drifting into gibberish secret codewords?** That is the domain of empirical game theory, and the subject of **Chapter 6**.
 
