@@ -511,7 +511,7 @@ class CounterArcAgent:
                 else obs_group
             )
             try:
-                domain_ctx = dict(raw.get("domain_context") or raw.get("context") or {})
+                domain_ctx = dict(raw.get("domain_context") or {})
                 observation = ActionObservation(
                     actor_id=str(actor_id),
                     action=str(action),
