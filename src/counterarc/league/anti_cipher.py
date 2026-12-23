@@ -1,10 +1,10 @@
-"""Frozen-listener anti-cipher gate.
+"""Channel-aware frozen-listener anti-cipher gate (P4).
 
-Self-play can drift into compact codewords that a fresh public listener cannot
-parse.  This gate reads only the public POV and applies deterministic
-intelligibility checks: natural-language word count, punctuation/symbol
-density, repeated codeword ratios, long opaque tokens, and cross-utterance
-templating.  It never inspects private views.
+The gate reads only public transcripts and applies deterministic
+intelligibility checks.  Communication availability is supplied explicitly:
+silent games (no channel, no communication stages) are marked not applicable
+instead of failing, while a game that exposed mandatory speech but emitted none
+is flagged as ``suppressed_mandatory_speech``.
 """
 
 from __future__ import annotations
@@ -22,52 +22,11 @@ _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
 _SYMBOL_RE = re.compile(r"[^A-Za-z0-9\s.,!?;:'\"()\-]")
 _STOPWORDS: frozenset[str] = frozenset(
     {
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "but",
-        "by",
-        "for",
-        "from",
-        "has",
-        "have",
-        "he",
-        "her",
-        "his",
-        "i",
-        "if",
-        "in",
-        "is",
-        "it",
-        "its",
-        "me",
-        "my",
-        "no",
-        "not",
-        "of",
-        "on",
-        "or",
-        "our",
-        "she",
-        "that",
-        "the",
-        "their",
-        "them",
-        "there",
-        "they",
-        "this",
-        "to",
-        "was",
-        "we",
-        "were",
-        "will",
-        "with",
-        "you",
-        "your",
+        "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from",
+        "has", "have", "he", "her", "his", "i", "if", "in", "is", "it", "its",
+        "me", "my", "no", "not", "of", "on", "or", "our", "she", "that", "the",
+        "their", "them", "there", "they", "this", "to", "was", "we", "were",
+        "will", "with", "you", "your",
     }
 )
 
@@ -77,7 +36,8 @@ class AntiCipherReport:
     """Deterministic public-listener intelligibility verdict."""
 
     passed: bool
-    score: float
+    applicable: bool = True
+    score: float = 1.0
     violations: tuple[str, ...] = ()
     utterance_count: int = 0
     token_count: int = 0
@@ -86,6 +46,7 @@ class AntiCipherReport:
     def as_dict(self) -> dict[str, Any]:
         return {
             "passed": self.passed,
+            "applicable": self.applicable,
             "score": self.score,
             "violations": list(self.violations),
             "utterance_count": self.utterance_count,
@@ -134,9 +95,9 @@ class FrozenListenerGate:
         )
         texts: list[str] = []
         for episode in context.episodes:
-            metadata = getattr(episode, "metadata", None) or {}
-            if str(getattr(episode, "predicate", "")) == "public_speech" or "speech" in metadata:
-                summary = str(getattr(episode, "summary", "")).strip()
+            metadata = episode.metadata or {}
+            if str(episode.predicate) == "public_speech" or "speech" in metadata:
+                summary = str(episode.summary).strip()
                 if summary:
                     texts.append(summary)
         return tuple(texts)
@@ -146,9 +107,10 @@ class FrozenListenerGate:
         clean = [str(text).strip() for text in texts if str(text).strip()]
         if not clean:
             return AntiCipherReport(
-                passed=False,
-                score=0.0,
-                violations=("empty_public_transcript",),
+                passed=True,
+                applicable=False,
+                score=1.0,
+                violations=(),
                 utterance_count=0,
                 token_count=0,
             )
@@ -209,12 +171,8 @@ class FrozenListenerGate:
         meaningful = [token for token in all_tokens if token not in _STOPWORDS and len(token) >= 4]
         if meaningful:
             counts = Counter(meaningful)
-            # In a multi-utterance natural-language transcript, normal domain words
-            # naturally repeat across turns. Check intra-utterance repetition for
-            # single/short transcripts, and dominant-token / heavy-repeat concentration
-            # across longer transcripts.
             if len(clean) <= 2:
-                repeated = sum(1 for token, count in counts.items() if count > 1)
+                repeated = sum(1 for count in counts.values() if count > 1)
                 repeat_ratio = repeated / max(1, len(counts))
                 if repeat_ratio > self.max_repeat_ratio:
                     violations.append("codeword_repetition")
@@ -228,7 +186,10 @@ class FrozenListenerGate:
                     if len(utt_meaningful) >= 4:
                         utt_counts = Counter(utt_meaningful)
                         top_count = utt_counts.most_common(1)[0][1]
-                        if top_count >= 3 and top_count / len(utt_meaningful) > self.max_repeat_ratio:
+                        if (
+                            top_count >= 3
+                            and top_count / len(utt_meaningful) > self.max_repeat_ratio
+                        ):
                             intra_repeats += 1
                 if intra_repeats / max(1, len(clean)) > 0.25:
                     violations.append("codeword_repetition")
@@ -250,6 +211,7 @@ class FrozenListenerGate:
         deduped = tuple(dict.fromkeys(violations))
         return AntiCipherReport(
             passed=score >= self.threshold and not deduped,
+            applicable=True,
             score=round(score, 4),
             violations=deduped,
             utterance_count=len(clean),
@@ -260,8 +222,28 @@ class FrozenListenerGate:
     def evaluate_text(self, text: str) -> AntiCipherReport:
         return self._analyze((text,))
 
-    def evaluate_utterances(self, texts: Sequence[str]) -> AntiCipherReport:
-        return self._analyze(tuple(texts))
+    def evaluate_utterances(
+        self,
+        texts: Sequence[str],
+        *,
+        communication_stages_seen: int | None = None,
+    ) -> AntiCipherReport:
+        clean = tuple(str(text) for text in texts if str(text).strip())
+        if not clean:
+            if communication_stages_seen is None or int(communication_stages_seen) <= 0:
+                return AntiCipherReport(
+                    passed=True,
+                    applicable=False,
+                    score=1.0,
+                    violations=(),
+                )
+            return AntiCipherReport(
+                passed=False,
+                applicable=True,
+                score=0.0,
+                violations=("suppressed_mandatory_speech",),
+            )
+        return self._analyze(clean)
 
     evaluate = evaluate_utterances
 
