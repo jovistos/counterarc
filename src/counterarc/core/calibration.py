@@ -62,6 +62,7 @@ class CalibrationEvaluator:
         self.bins = max(1, int(bins))
         self._brier_sum: dict[str, float] = {}
         self._brier_count: dict[str, int] = {}
+        self._brier_weight: dict[str, float] = {}
         self._log_loss_sum: dict[str, float] = {}
         self._samples: dict[str, list[tuple[float, float]]] = {}
         self._points: dict[str, list[CalibrationPoint]] = {}
@@ -77,7 +78,7 @@ class CalibrationEvaluator:
         marginals = belief_view.marginals("focal")
         brier_total = 0.0
         log_loss_total = 0.0
-        count = 0
+        weight_total = 0.0
         for target in targets:
             if target.exclude_observer_if_self and target.entity_id == seat:
                 continue
@@ -97,10 +98,11 @@ class CalibrationEvaluator:
             )
             p_true = max(1e-6, min(1.0, p_true))
             if len(target.true_labels) == 1 and len(clean_probs) >= 2:
-                brier = sum(
+                # Standard multi-class half-Brier in [0, 1] regardless of K.
+                brier = 0.5 * sum(
                     (probability - (1.0 if label in target.true_labels else 0.0)) ** 2
                     for label, probability in clean_probs.items()
-                ) / float(len(clean_probs))
+                )
                 samples = [
                     (probability, 1.0 if label in target.true_labels else 0.0)
                     for label, probability in clean_probs.items()
@@ -109,21 +111,22 @@ class CalibrationEvaluator:
                 brier = (p_true - 1.0) ** 2
                 samples = [(p_true, 1.0)]
             log_loss = -math.log(max(1e-6, p_true))
-            weight = target.weight
+            weight = float(target.weight)
             brier_total += weight * brier
             log_loss_total += weight * log_loss
-            count += 1
+            weight_total += weight
             self._samples.setdefault(seat, []).extend(samples)
-        if count == 0:
+        if weight_total <= 0.0:
             return ()
         self._brier_sum[seat] = self._brier_sum.get(seat, 0.0) + brier_total
-        self._brier_count[seat] = self._brier_count.get(seat, 0) + count
+        self._brier_weight[seat] = self._brier_weight.get(seat, 0.0) + weight_total
+        self._brier_count[seat] = self._brier_count.get(seat, 0) + 1
         self._log_loss_sum[seat] = self._log_loss_sum.get(seat, 0.0) + log_loss_total
         point = CalibrationPoint(
             step=int(step),
             seat_id=seat,
-            brier_error=brier_total / float(count),
-            log_loss=log_loss_total / float(count),
+            brier_error=brier_total / weight_total,
+            log_loss=log_loss_total / weight_total,
         )
         self._points.setdefault(seat, []).append(point)
         return (point,)
@@ -134,10 +137,21 @@ class CalibrationEvaluator:
     def summary(self, seat_id: str) -> CalibrationSummary:
         seat = str(seat_id)
         samples = self._samples.get(seat, [])
+        weight = float(self._brier_weight.get(seat, 0.0))
+        count = int(self._brier_count.get(seat, 0))
+        raw_brier = float(self._brier_sum.get(seat, 0.0))
+        raw_ll = float(self._log_loss_sum.get(seat, 0.0))
+        # Preserve exact weighted mean when callers compute brier_sum / brier_count.
+        if weight > 0.0 and count > 0:
+            brier_sum = (raw_brier / weight) * float(count)
+            ll_sum = (raw_ll / weight) * float(count)
+        else:
+            brier_sum = raw_brier
+            ll_sum = raw_ll
         return CalibrationSummary(
-            brier_sum=float(self._brier_sum.get(seat, 0.0)),
-            brier_count=int(self._brier_count.get(seat, 0)),
-            log_loss_sum=float(self._log_loss_sum.get(seat, 0.0)),
+            brier_sum=brier_sum,
+            brier_count=count,
+            log_loss_sum=ll_sum,
             ece=self._ece(samples),
             sample_count=len(samples),
         )

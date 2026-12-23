@@ -16,6 +16,7 @@ from .epistemic_ir import (
     ActionCandidate,
     BeliefView,
     EpistemicSeed,
+    GoalOption,
     ObservationEvent,
 )
 from .topology import GameTopology, SeatId
@@ -39,6 +40,7 @@ class TurnContext:
     sanitizer: DraftSanitizer | None = None
     preferred_action_id: str | None = None
     speech_draft_override: str | None = None
+    communication_goals: tuple[GoalOption, ...] = ()
 
 
 @runtime_checkable
@@ -68,6 +70,14 @@ class EpisodeEnv(Protocol):
     ) -> tuple[ActionCandidate, ...]: ...
 
     def sanitizer_for(self, actor_id: SeatId, stage: StageSpec) -> DraftSanitizer | None: ...
+
+    def communication_goals(
+        self,
+        actor_id: SeatId,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[GoalOption, ...]: ...
 
     def advance_chance(self, stage: StageSpec) -> tuple[ObservationEvent, ...]: ...
 

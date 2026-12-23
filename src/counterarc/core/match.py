@@ -182,10 +182,16 @@ def drive_match(
                     raise ValueError(
                         f"stage {stage.stage_id!r} has no legal actions for actor {actor!r}"
                     )
+                comm_goals = (
+                    tuple(env.communication_goals(actor, stage, belief_view=views[actor]))
+                    if (stage.channel is not None or stage.modality in {"communication", "joint"})
+                    else ()
+                )
                 context = TurnContext(
                     step=int(stage.step),
                     participants=participants,
                     sanitizer=env.sanitizer_for(actor, stage),
+                    communication_goals=comm_goals,
                 )
                 decision = agents[actor].decide(stage, legal, context=context)
                 if not isinstance(decision, TurnDecision):
@@ -212,7 +218,11 @@ def drive_match(
 
         if stage.channel is not None or stage.modality in {"communication", "joint"}:
             communication_stages_seen += 1
-            if stage.channel is None or bool(stage.channel.mandatory):
+            scope = stage.channel.scope if stage.channel is not None else "public"
+            if (
+                scope == "public"
+                and (stage.channel is None or bool(stage.channel.mandatory))
+            ):
                 communication_actors = (
                     tuple(str(actor) for actor in stage.actor_ids)
                     or _resolve_stage_actors(env, stage)
@@ -270,11 +280,9 @@ def drive_match(
                 transcript.append(text)
                 public_utterances_by_seat.setdefault(actor, []).append(text)
 
-        for seat in participants:
-            visible = observations_for_seat(events, seat)
-            if visible:
-                agents[seat].observe(visible)
-
+        # Score predictive beliefs *before* ingesting the current stage's
+        # observation batch so revealed labels never get scored against
+        # hindsight/post-drift posteriors (proper scoring rule).
         if evaluator is not None:
             targets = _ground_truth_targets(env)
             if targets:
@@ -282,6 +290,11 @@ def drive_match(
                     view = agents[seat].belief_view()
                     if view is not None:
                         evaluator.evaluate_step(int(stage.step), view, targets)
+
+        for seat in participants:
+            visible = observations_for_seat(events, seat)
+            if visible:
+                agents[seat].observe(visible)
 
         steps_completed += 1
 

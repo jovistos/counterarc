@@ -370,6 +370,19 @@ class ObservationEvent(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class GoalOption:
+    """One candidate focal communication goal with utility and plausibility."""
+
+    goal_id: str
+    description: str
+    public_plausibility: float
+    focal_utility: float = 0.0
+    undominated: bool = True
+    evidence_entities: tuple[str, ...] = ()
+    target_labels: tuple[str, ...] = ()
+
+
 # Rebuild so the forward reference from ActionLikelihoodOp resolves.
 ActionLikelihoodOp.model_rebuild()
 
@@ -383,6 +396,7 @@ __all__ = [
     "CoordinationSpec",
     "CredalLeafSpec",
     "EpistemicSeed",
+    "GoalOption",
     "GroupSpaceKind",
     "GroupSpaceMode",
     "GroupSpaceRole",

@@ -11,12 +11,15 @@ terminated on timeout.
 from __future__ import annotations
 
 import ast
+import atexit
 import builtins
 import math
 import multiprocessing
 import numbers
+import queue
 import signal
 import threading
+import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from types import FrameType
@@ -31,6 +34,17 @@ class SandboxViolation(ValueError):
 
 class SandboxExecutionError(RuntimeError):
     """Raised when a validated slot function raises or returns unusable data."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        slot_name: str | None = None,
+        function_name: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.slot_name = slot_name
+        self.function_name = function_name
 
 
 class SandboxTimeoutError(SandboxExecutionError):
@@ -583,6 +597,189 @@ def _child_entry(connection: Any, code: str, function_name: str, payload: Any) -
         connection.close()
 
 
+def _persistent_worker_entry(connection: Any) -> None:
+    """Long-lived isolated worker loop avoiding per-call threaded fork()."""
+    compiled_cache: dict[tuple[str, str], Any] = {}
+    try:
+        while True:
+            try:
+                request = connection.recv()
+            except EOFError:
+                break
+            if request is None:
+                break
+            slot_name, code, function_name, payload = request
+            cache_key = (slot_name, function_name)
+            try:
+                entry = compiled_cache.get(cache_key)
+                if entry is None or entry[0] != code:
+                    namespace: dict[str, Any] = {
+                        "__builtins__": _safe_builtins(),
+                        "__name__": "counterarc_slot",
+                    }
+                    compiled = compile(code, f"<counterarc-slot:{slot_name}>", "exec")
+                    exec(compiled, namespace)  # noqa: S102 - AST validated before dispatch
+                    function = namespace.get(function_name)
+                    if not callable(function):
+                        raise SandboxExecutionError(
+                            f"slot {slot_name!r} does not define callable {function_name!r}",
+                            slot_name=slot_name,
+                            function_name=function_name,
+                        )
+                    entry = (code, function)
+                    compiled_cache[cache_key] = entry
+                result = entry[1](payload)
+                connection.send(("ok", result))
+            except BaseException as exc:  # noqa: BLE001 - isolate all worker errors
+                connection.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        try:
+            connection.close()
+        except OSError:
+            pass
+
+
+class _WorkerHandle:
+    """One persistent isolated child process with a duplex pipe."""
+
+    def __init__(self, context: Any) -> None:
+        parent_conn, child_conn = context.Pipe(duplex=True)
+        self.connection = parent_conn
+        self.process = context.Process(
+            target=_persistent_worker_entry,
+            args=(child_conn,),
+            daemon=True,
+        )
+        self.process.start()
+        child_conn.close()
+
+    def is_alive(self) -> bool:
+        return bool(self.process.is_alive())
+
+    def close(self, *, force: bool = False) -> None:
+        try:
+            if not force and self.process.is_alive():
+                try:
+                    self.connection.send(None)
+                except (BrokenPipeError, EOFError, OSError):
+                    pass
+        finally:
+            try:
+                self.connection.close()
+            except OSError:
+                pass
+            if force and self.process.is_alive():
+                self.process.terminate()
+                self.process.join(timeout=0.5)
+            else:
+                self.process.join(timeout=0.5)
+            if self.process.is_alive():
+                self.process.kill()
+                self.process.join(timeout=0.5)
+
+
+class _SandboxWorkerPool:
+    """Lazy, thread-safe pool of forkserver/spawn worker processes."""
+
+    def __init__(self, max_workers: int = 8) -> None:
+        self._max_workers = max(1, int(max_workers))
+        self._idle: queue.LifoQueue[_WorkerHandle] = queue.LifoQueue()
+        self._lock = threading.Lock()
+        self._context: Any | None = None
+
+    def _get_context(self) -> Any:
+        if self._context is None:
+            for method in ("forkserver", "spawn"):
+                try:
+                    self._context = multiprocessing.get_context(method)
+                    break
+                except ValueError:
+                    continue
+            if self._context is None:
+                self._context = multiprocessing.get_context()
+        return self._context
+
+    def _acquire(self) -> _WorkerHandle:
+        while True:
+            try:
+                worker = self._idle.get_nowait()
+            except queue.Empty:
+                break
+            if worker.is_alive():
+                return worker
+            worker.close(force=True)
+        with self._lock:
+            context = self._get_context()
+        return _WorkerHandle(context)
+
+    def _release(self, worker: _WorkerHandle) -> None:
+        if not worker.is_alive() or self._idle.qsize() >= self._max_workers:
+            worker.close()
+            return
+        self._idle.put(worker)
+
+    def call(
+        self,
+        slot_name: str,
+        code: str,
+        function_name: str,
+        payload: Any,
+        timeout_s: float,
+    ) -> Any:
+        worker = self._acquire()
+        healthy = False
+        try:
+            worker.connection.send((slot_name, code, function_name, payload))
+            if not worker.connection.poll(timeout_s):
+                raise SandboxTimeoutError(
+                    f"slot {slot_name!r} function {function_name!r} exceeded "
+                    f"{timeout_s:.3f}s wall-clock budget",
+                    slot_name=slot_name,
+                    function_name=function_name,
+                )
+            try:
+                status, value = worker.connection.recv()
+            except (EOFError, OSError) as exc:
+                raise SandboxExecutionError(
+                    f"sandbox child terminated without a result for slot {slot_name!r}",
+                    slot_name=slot_name,
+                    function_name=function_name,
+                ) from exc
+            healthy = True
+            if status == "ok":
+                return value
+            raise SandboxExecutionError(
+                f"slot {slot_name!r} function {function_name!r} failed: {value}",
+                slot_name=slot_name,
+                function_name=function_name,
+            )
+        except SandboxExecutionError:
+            raise
+        except (BrokenPipeError, EOFError, OSError) as exc:
+            raise SandboxExecutionError(
+                f"sandbox worker IPC failed for slot {slot_name!r}: {exc}",
+                slot_name=slot_name,
+                function_name=function_name,
+            ) from exc
+        finally:
+            if healthy:
+                self._release(worker)
+            else:
+                worker.close(force=True)
+
+    def shutdown(self) -> None:
+        while True:
+            try:
+                worker = self._idle.get_nowait()
+            except queue.Empty:
+                break
+            worker.close(force=True)
+
+
+_GLOBAL_WORKER_POOL = _SandboxWorkerPool()
+atexit.register(_GLOBAL_WORKER_POOL.shutdown)
+
+
 class _SlotTimeout(Exception):
     pass
 
@@ -624,10 +821,16 @@ class SandboxedSlotRunner:
 
     def _require_slot(self, slot_name: str) -> str:
         if slot_name not in self.slots:
-            raise SandboxExecutionError(f"unknown genome slot {slot_name!r}")
+            raise SandboxExecutionError(
+                f"unknown genome slot {slot_name!r}",
+                slot_name=slot_name,
+            )
         code = self.slots[slot_name]
         if not slot_name.endswith(".py"):
-            raise SandboxExecutionError(f"slot {slot_name!r} is not executable Python")
+            raise SandboxExecutionError(
+                f"slot {slot_name!r} is not executable Python",
+                slot_name=slot_name,
+            )
         return code
 
     def validate_slot(self, slot_name: str) -> SandboxValidation:
@@ -640,7 +843,8 @@ class SandboxedSlotRunner:
         if cache_key in self._functions:
             return self._functions[cache_key][1]
         code = self._require_slot(slot_name)
-        self._validate_slot(slot_name)
+        if not self._validated:
+            self._validate_slot(slot_name)
         namespace: dict[str, Any] = {
             "__builtins__": _safe_builtins(),
             "__name__": "counterarc_slot",
@@ -649,7 +853,9 @@ class SandboxedSlotRunner:
         function = namespace.get(function_name)
         if not callable(function):
             raise SandboxExecutionError(
-                f"slot {slot_name!r} does not define callable {function_name!r}"
+                f"slot {slot_name!r} does not define callable {function_name!r}",
+                slot_name=slot_name,
+                function_name=function_name,
             )
         self._functions[cache_key] = (None, function)
         return function
@@ -659,6 +865,9 @@ class SandboxedSlotRunner:
         function: Any,
         payload: Any,
         timeout_s: float,
+        *,
+        slot_name: str | None = None,
+        function_name: str | None = None,
     ) -> Any:
         def _raise_timeout(signum: int, frame: FrameType | None) -> None:  # noqa: ARG001
             raise _SlotTimeout
@@ -666,17 +875,23 @@ class SandboxedSlotRunner:
         previous_handler = signal.getsignal(signal.SIGALRM)
         signal.signal(signal.SIGALRM, _raise_timeout)
         previous_timer = signal.setitimer(signal.ITIMER_REAL, timeout_s)
+        started_at = time.monotonic()
         try:
             return function(payload)
         except _SlotTimeout as exc:
             raise SandboxTimeoutError(
-                f"slot function exceeded {timeout_s:.3f}s wall-clock budget"
+                f"slot {slot_name!r} function {function_name!r} exceeded "
+                f"{timeout_s:.3f}s wall-clock budget",
+                slot_name=slot_name,
+                function_name=function_name,
             ) from exc
         finally:
+            elapsed = max(0.0, time.monotonic() - started_at)
             signal.setitimer(signal.ITIMER_REAL, 0.0)
             signal.signal(signal.SIGALRM, previous_handler)
             if previous_timer[0] > 0.0:
-                signal.setitimer(signal.ITIMER_REAL, previous_timer[0], previous_timer[1])
+                remaining = max(1e-6, previous_timer[0] - elapsed)
+                signal.setitimer(signal.ITIMER_REAL, remaining, previous_timer[1])
 
     def call(
         self,
@@ -690,24 +905,30 @@ class SandboxedSlotRunner:
         effective_timeout = self.timeout_s if timeout_s is None else float(timeout_s)
         if effective_timeout <= 0.0:
             raise ValueError("timeout_s must be > 0")
-        if self._validated:
-            self._validate_slot(slot_name)
-        else:
+        if not self._validated:
             self.validate_all()
         code = self._require_slot(slot_name)
 
         if threading.current_thread() is threading.main_thread() and hasattr(signal, "setitimer"):
             function = self._load_function(slot_name, function_name)
             try:
-                return self._call_with_signal_timeout(function, payload, effective_timeout)
+                return self._call_with_signal_timeout(
+                    function,
+                    payload,
+                    effective_timeout,
+                    slot_name=slot_name,
+                    function_name=function_name,
+                )
             except SandboxExecutionError:
                 raise
             except BaseException as exc:  # noqa: BLE001
                 raise SandboxExecutionError(
                     f"slot {slot_name!r} function {function_name!r} failed: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}: {exc}",
+                    slot_name=slot_name,
+                    function_name=function_name,
                 ) from exc
-        return self._call_in_child(code, function_name, payload, effective_timeout)
+        return self._call_in_child(slot_name, code, function_name, payload, effective_timeout)
 
     def run(
         self,
@@ -733,44 +954,13 @@ class SandboxedSlotRunner:
 
     def _call_in_child(
         self,
+        slot_name: str,
         code: str,
         function_name: str,
         payload: Any,
         timeout_s: float,
     ) -> Any:
-        context: Any
-        try:
-            context = multiprocessing.get_context("fork")
-        except ValueError:
-            context = multiprocessing.get_context("spawn")
-        parent_connection, child_connection = context.Pipe(duplex=False)
-        process = context.Process(
-            target=_child_entry,
-            args=(child_connection, code, function_name, payload),
-            daemon=True,
-        )
-        process.start()
-        child_connection.close()
-        try:
-            if not parent_connection.poll(timeout_s):
-                process.terminate()
-                process.join(timeout=1.0)
-                raise SandboxTimeoutError(
-                    f"slot function exceeded {timeout_s:.3f}s wall-clock budget"
-                )
-            try:
-                status, value = parent_connection.recv()
-            except EOFError as exc:
-                raise SandboxExecutionError("sandbox child terminated without a result") from exc
-            if status == "ok":
-                return value
-            raise SandboxExecutionError(str(value))
-        finally:
-            parent_connection.close()
-            process.join(timeout=1.0)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1.0)
+        return _GLOBAL_WORKER_POOL.call(slot_name, code, function_name, payload, timeout_s)
 
     # A small introspection helper used by the architecture tests and CLI.
     def functions(self) -> tuple[str, ...]:
