@@ -176,6 +176,8 @@ Yet testing on *one* game leaves open whether these abstractions generalize beyo
 - Self-contained external anchors (`Naive`, `A0`, `Shallow`, `Random`): [`src/counterarc/plugins/avalon/opponents.py`](../../src/counterarc/plugins/avalon/opponents.py)
 - Avalon plugin, zero-leak, and smoke test suites: [`tests/test_avalon_plugin_and_zero_leak.py`](../../tests/test_avalon_plugin_and_zero_leak.py), [`tests/test_avalon_vendored_engine.py`](../../tests/test_avalon_vendored_engine.py), [`tests/test_avalon_evolution_smoke.py`](../../tests/test_avalon_evolution_smoke.py)
 
+> **v2 Release Note (`counterarc 0.2.0` / `canonarc 0.4.0`)**: Avalon now runs on the frozen 6-slot `GEN0` schema with explicit `PARAMS`/`PARAM_BOUNDS`, `terminal_utility` leaf separation, `BeliefSpace` protocol seams, `World.ephemeral()` structural sharing, `C1` `tracker.fork()`, Tier-A/Tier-B anti-cipher checks, and `schema_version: 2` report provenance. Legacy pre-v2 run artifacts are quarantined under `runs/legacy_v1/`. See [Chapter 11](../benchmarks/ch11_avalon_benchmark_atlas_and_metrics.md) for the gated v2 baseline record.
+
 ---
 
 **Previous**: [Chapter 7 — Epistemic Post-Mortems, Meta-Harness Archives, and Reflective Evolution](ch07_epistemic_critics_and_harness_evolution.md) | **Next**: [Chapter 9 — Case Study: The Decrypto Theory-of-Mind and Codebreaking Benchmark](ch09_case_study_decrypto_plugin.md)
