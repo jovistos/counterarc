@@ -2,63 +2,78 @@
   <img src="docs/assets/counterarc-logo.jpg" alt="CounterArc" width="520" />
 </p>
 
-# CounterArc
+# CounterArc v2
 
-CounterArc is a domain-general multi-agent reasoning harness built above the
-public `canonarc` world-state engine. The first environment plugin targets a
-social-deduction rules engine; the core runtime, league, critic, archive, and
-optimizer layers contain no game-specific vocabulary.
+CounterArc is a domain-general multi-agent epistemic agent harness built above
+the public `canonarc` world-state engine. Environment rules live in plugins;
+the runtime, league, critic, archive, and optimizers are domain-neutral.
 
-## Implemented layers
+## Architecture (strict 5-layer DAG)
 
-- **Core runtime (`counterarc.runtime`)** — per-seat private `canonarc.World`
-  timelines, dual `ConstraintSpace` belief tracking (`public_space` +
-  `focal_space`) with opt-in subgroup and projected adversary belief lattices
-  (`GroupSpaceSpec`, `--group-spaces {off,own,all}`), group-scope coordination,
-  speculative two-step signaling appraisal, credible persuasion, and verified
-  public speech with a deterministic sanitizer fallback.
-- **Environment port (`counterarc.core`)** — universal sequential/simultaneous
-  stage types, `MultiAgentEnvPlugin` / `AgentParticipant` protocols, match
-  driver, and AST/sandbox execution for evolved pure-function slots.
-- **Avalon plugin (`counterarc.plugins.avalon`)** — vendored instance-isolated
-  rules engine (adapted from `jonathanmli/Avalon-LLM`), deterministic
-  train/validation/holdout decks, baseline anchors (`A0` flat transcript,
-  rule-based opponents), public-POV zero-leak verification, a deterministic
-  draft sanitizer, and the `AvalonEnvPlugin` stage adapter.
-- **Decrypto plugin (`counterarc.plugins.decrypto`)** — vendored official
-  `facebookresearch/decrypto` Python engine and 680-word keyword bank
-  (Lupu, Willi & Foerster, 2025), disjoint train/val/holdout keyword splits,
-  Hungarian-assignment (`naive`) and flat-transcript (`A0`) anchors, zero-leak
-  keyword/code draft sanitization, POV-strict Interceptor invariance, and the
-  `DecryptoEnvPlugin` + `DecryptoBenchmark` bridge.
-- **Leduc Poker plugin (`counterarc.plugins.leduc`)** — vendored pure-Python
-  `datamllab/rlcard` Leduc Hold'em engine (`rlcard/games/leducholdem/`, MIT),
-  disjoint 240-deal train/val/holdout splits, exact combinatorics pot-odds
-  (`naive`) and RLCard V1 / flat-transcript (`A0`) anchors, dual
-  `ConstraintSpace` Bayesian card removal, optional sanitized `table_talk`
-  channel, and the `LeducEnvPlugin` + `LeducBenchmark` bridge.
-- **Welfare Mini-Diplomacy plugin (`counterarc.plugins.welfare_diplomacy`)** —
-  3-power (`triad_3p`) and 4-power (`quad_4p`) general-sum Welfare Diplomacy
-  combining the vendored pure-Python DATC adjudicator from `taparkins/pydip`
-  (MIT) with Welfare Points (`WP += |centers| - |units|`), voluntary Winter
-  disbanding, Root Nash Social Welfare, and baseline policies
-  (`smart_disband`, `exploiter`, `instant_disband`) from
-  `mukobi/welfare-diplomacy` and `hannaherlebach/welfare_diplomacy_baselines`
-  (Apache-2.0), ongoing pairwise bilateral `group` channels
-  (`GroupSpaceSpec(..., role="channel")`), Markovian latent-stance drift
-  (`ConstraintSpace.apply_markov_transition`), cross-channel zero-leak
-  sanitization, and 1-vs-`(N-1)` focal-seat duplicate rotation.
-- **League (`counterarc.league`)** — PSRO policy pool with exact SciPy LP
-  Meta-Nash mixtures, paired duplicate match execution, strictly seat-scoped
-  metrics, exact two-sided McNemar tests, frozen-listener anti-cipher gate, and
-  bounded best-response exploitability (`ApproxNashConv`).
-- **Critic and Meta-Harness archive (`counterarc.critic`, `counterarc.archive`)**
-  — `trace_gap_trajectory()` post-mortems, verification/contradiction/calibration
-  cases, optional dense RLVR JSONL export, immutable candidate directories, and
-  an archive-grounded reflective proposer.
-- **Evolution (`counterarc.optimizers`)** — zero-dependency `EvolutionBackend`
-  port, local Pareto backend, and a single isolated GEPA adapter file. Upstream
-  `gepa` is optional; all core tests and the local backend run offline.
+| Layer | Packages | Role |
+|---|---|---|
+| 1 | `core` | Topology, channels, typed epistemic IR, genome schema, sandbox, ports, calibration, QBR, thread-safe LLM/sessions, match driver |
+| 2 | `runtime` | 6-slot cognitive agent: world memory, belief tracking, symmetry coordination, speculative planner, persuasion, verified speech, action selection |
+| 3 | `league` | Topology-aware rotations, clean aggregates, paired statistics, anti-cipher gate, minimax/CCE meta-solvers, unilateral regret |
+| 4 | `critic`, `archive`, `optimizers` | 6-slot epistemic post-mortems, immutable archive, local Pareto and isolated GEPA backends |
+| 5 | `suite`, `plugins`, `cli` | Declarative environment packages, registry, parallel executor, benchmark harness, four environment plugins, CLI |
+
+Imports are checked statically by `tests/test_architecture_isolation.py`
+(five-layer import DAG, zero `getattr` port tunnels, single-file `gepa` import,
+public `canonarc` API use, and domain-vocabulary isolation).
+
+### Core contracts
+
+- `EpisodeEnv` and `EpistemicParticipant` are explicit reflection-free protocols.
+- `GameTopology` replaces `Side`; `ChannelSpec`/`StageSpec` model communication.
+- Plugins return typed `ActionCandidate` lookahead: `ActionLikelihoodOp`,
+  `OutcomeBranchSpec` with `PointLeafSpec`/`CredalLeafSpec`/
+  `SubsetThresholdLeafSpec`, `SubsetZeroGuard`, `SubsetProbabilityTarget`,
+  `QuotaCoordinationSpec`/`PartitionCoordinationSpec`, and
+  `CommitmentEffectSpec`.
+- `ObservationEvent.epistemic_ops` carries typed `BeliefUpdateOp` variants:
+  action likelihood, subset constraint, subset-count likelihood, Markov
+  transition, and observed commitments.
+- `SeatOutcome` is strictly seat-scoped and carries raw/normalized utility,
+  faction id, counters/sums, Brier/log-loss fields, and ECE.
+
+### 6-slot cognitive genome
+
+`DEFAULT_COGNITIVE_SCHEMA` defines six declarative `SlotSpec` contracts:
+
+1. `likelihood_modulator.py` - evidence tempering incl. opponent commitment
+   breach telemetry (P1).
+2. `leaf_evaluator.py` - non-terminal continuation leaf scoring.
+3. `frontier_policy.py` - credal-interval Pareto shield and priority ranking.
+4. `discourse_policy.py` - audience-divergence-aware rhetorical posture (P4).
+5. `strategic_playbook.md` - action-selection policy.
+6. `persuasion_framer.md` - speech-framing policy.
+
+The two communication slots declare `requires_communication=True` and are
+automatically gated off when an environment deck has no communication channel.
+Phase 1 features include incoming opponent commitment and breach tracking,
+quantal-response likelihood synthesis (P2), thread-safe `InferenceSession`/
+`ComputeBudget` with `ParallelMatchExecutor` (P3a), and channel-aware anti-cipher
+gating (P4).
+
+## Environment plugins
+
+All four plugins implement the v2 `EpisodeEnv` and expose a declarative
+`EnvironmentPackage` (`PACKAGE`) through `counterarc.suite.registry.PluginRegistry`:
+
+- **Avalon** - `team_zero_sum`, factions `("resistance", "spies")`, public
+  discussion channel, typed proposals/votes/quests/assassination, quota
+  coordination.
+- **Decrypto** - `team_zero_sum`, factions `("encryptor", "interceptor")`,
+  public `clue_broadcast` channel, own/projected group belief spaces.
+- **Leduc** - `zero_sum`, `player_0`/`player_1`, `bb` utility, optional public
+  `table_talk` channel, typed card-removal constraints, free-fold catastrophe.
+- **Welfare Diplomacy** - `general_sum`, power factions, bilateral
+  `press:<a>-<b>` group channels plus a public `summit`, Markov latent-stance
+  drift, DMZ/attack commitment effects.
+
+Each plugin keeps its vendored `engine.py`, `presets.py`, `sanitizer.py`, and
+`schemas.py`; the old per-plugin `experiment.py` glue is deleted.
 
 ## Quick start
 
@@ -73,99 +88,27 @@ python -m venv .venv
 ### CLI
 
 ```bash
-counterarc crossplay --env avalon --opponent naive \
-  --presets train --genome gen0
+counterarc crossplay --env avalon --opponent naive --presets 5p_standard --max-presets 1
+counterarc crossplay --env decrypto --opponent naive --presets train --max-presets 1
+counterarc crossplay --env leduc --opponent naive --presets train --max-presets 1
+counterarc crossplay --env welfare_diplomacy --opponent naive --presets triad_3p --max-presets 1 --group-spaces own
 
-counterarc crossplay --env decrypto --opponent naive \
-  --presets train --genome gen0
-
-counterarc crossplay --env decrypto --opponent naive \
-  --presets holdout --genome gen0 --group-spaces own
-
-counterarc crossplay --env leduc --opponent naive \
-  --presets train --genome gen0
-
-counterarc crossplay --env welfare_diplomacy --opponent exploiter \
-  --presets triad_3p --genome gen0 --group-spaces own
-
-counterarc evolve --env avalon --backend local --mode crossplay \
-  --opponent naive --presets train --generations 3 --run-id exp1
-
-counterarc evolve --env decrypto --backend local --mode crossplay \
-  --opponent naive --presets train --generations 3 --run-id exp_decrypto
-
-counterarc evolve --env leduc --backend local --mode crossplay \
-  --opponent naive --presets train --generations 3 --run-id exp_leduc
-
+counterarc evolve --env leduc --backend local --mode crossplay --opponent naive \
+  --presets train --generations 2 --run-id exp_leduc
 counterarc evolve --env welfare_diplomacy --backend local --mode psro \
-  --opponent mixed --presets train --generations 3 --group-spaces own \
-  --run-id exp_wdip
-
-counterarc evolve --env avalon --backend gepa --mode psro \
-  --presets train --generations 3      # requires: pip install -e '.[gepa]'
-
-counterarc exploit --env avalon --target runs/exp1/champion.json --steps 4
-counterarc inspect-archive --run runs/exp1
+  --presets triad_3p --generations 2 --concurrency 2 --run-id exp_wd
+counterarc exploit --env avalon --target gen0 --presets 5p_standard --steps 2
+counterarc inspect-archive --run runs/exp_leduc
 ```
 
-The default `stub` provider is deterministic and is used for smoke tests; use
-`--provider gemini|deepseek|openai|lmstudio` for live model validation.
+The default `stub` provider is deterministic and is used for offline smoke
+tests. Use `--provider gemini|deepseek|openai|lmstudio` for live validation.
+Crossplay/evolve/exploit support `--concurrency N`; results are reassembled in
+exact input order so offline runs at concurrency 1 and N produce identical
+deals.
 
-## Environment plugin contract
+## Public canonarc API
 
-A plugin provides `reset`, `current_stage`, `participants`, `legal_actions`,
-`apply`, `is_terminal`, and `seat_metrics` through the universal protocols in
-`counterarc.core`. Optional hooks used by the league are `seat_factions()`,
-`winner_side()`, `initial_observations()`, and `sanitizer_for(actor, stage)`.
-All domain vocabulary stays behind that boundary.
-
-## GEPA upgrade isolation
-
-`gepa` is imported in exactly one module:
-`src/counterarc/optimizers/gepa_backend.py`. It implements the three hooks
-upstream expects (`evaluate`, `make_reflective_dataset`, `propose_new_texts`)
-and delegates proposals to `MetaHarnessProposer`, so optimization uses GEPA's
-Pareto engine without forking the updater. Architecture tests enforce that no
-other source file imports `gepa`, and the adapter contract test can run against
-either an installed wheel or a local shim.
-
-## Upstream Environment Attributions
-
-- **Avalon (`counterarc.plugins.avalon`)**: Game state machine and rule-based
-  baseline agents adapted from
-  [jonathanmli/Avalon-LLM](https://github.com/jonathanmli/Avalon-LLM) by
-  Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu (*"AvalonBench: Evaluating
-  LLMs Playing the Game of Avalon"*, arXiv:2310.05036; and Light et al.,
-  *"Strategist: Self-improvement of LLM Decision Making via Bi-Level Tree
-  Search"*, ICLR 2025, arXiv:2408.10635).
-- **Decrypto (`counterarc.plugins.decrypto`)**: Simulation engine, wordlist,
-  and baseline/prompt conventions reused from
-  [facebookresearch/decrypto](https://github.com/facebookresearch/decrypto)
-  (Copyright Meta Platforms, Inc. and affiliates, CC-BY-NC 4.0) by Andrei Lupu,
-  Timon Willi, and Jakob Nicolaus Foerster (*"The Decrypto Benchmark for
-  Multi-Agent Reasoning and Theory of Mind"*, FAIR / University of Oxford,
-  arXiv:2506.20664).
-- **Leduc Poker (`counterarc.plugins.leduc`)**: Pure-Python Leduc Hold'em
-  engine (`rlcard/games/leducholdem/`, `Card`, `LimitHoldemRound`, `rank2int`)
-  and rule-based baseline conventions reused from
-  [datamllab/rlcard](https://github.com/datamllab/rlcard)
-  (commit `d7d0a957baf4cc7225a50522adb0164bf130a9d0`, Copyright (c) 2019 DATA Lab
-  at Texas A&M University, MIT License) by Daochen Zha, Kwei-Herng Lai, Yuanpu
-  Cao, Songyi Huang, Ruzhe Wei, Junyu Guo, and Xia Hu (*"RLCard: A Toolkit for
-  Reinforcement Learning in Card Games"*, arXiv:1910.04376); game formulation
-  from Southey et al. (*"Bayes' Bluff: Opponent Modelling in Poker"*, UAI 2005).
-- **Welfare Mini-Diplomacy (`counterarc.plugins.welfare_diplomacy`)**:
-  Pure-Python DATC Diplomacy adjudicator and Standard Europe map graph adapted
-  from [taparkins/pydip](https://github.com/taparkins/pydip) (commit
-  `6144170e619af44d20f4eec69a2a5730553d56e3`, Copyright 2017 Aric Parkinson, MIT
-  License, implementing Lucas Kruijswijk's *DipMath* adjudication algorithm);
-  Welfare Diplomacy voluntary disbanding, cumulative Welfare Points, Root Nash
-  Social Welfare, and baseline policies (`SmartDisbandPolicy`,
-  `InstantDisbandPolicy`, `ExploiterPolicy`) adapted from
-  [mukobi/welfare-diplomacy](https://github.com/mukobi/welfare-diplomacy)
-  (commit `60520aaa4661e4c95abfd30ce6483990bb127567`) and
-  [hannaherlebach/welfare_diplomacy_baselines](https://github.com/hannaherlebach/welfare_diplomacy_baselines)
-  (commit `6657a1ad485166dada1dba3cb09492869e69fb07`, Apache-2.0 License) by
-  Gabriel Mukobi, Hannah Erlebach, Niklas Lauffer, Lewis Hammond, Alan Chan, and
-  Jesse Clifton (*"Welfare Diplomacy: Benchmarking Language Model Cooperation"*,
-  NeurIPS 2023, arXiv:2310.08901).
+CounterArc consumes only the public canonarc surface (worlds, timelines,
+epistemic, verification, retrieval, extraction, and commitment-detection APIs).
+It never accesses private timeline store internals.
