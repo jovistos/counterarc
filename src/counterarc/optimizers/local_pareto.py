@@ -12,6 +12,12 @@ import random
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from counterarc.core.genome_schema import (
+    DEFAULT_COGNITIVE_SCHEMA,
+    GenomeSchema,
+    HarnessGenome,
+    SlotSpec,
+)
 from counterarc.core.sandbox import SandboxValidator
 from counterarc.optimizers.protocol import (
     ArchiveProposer,
@@ -22,7 +28,6 @@ from counterarc.optimizers.protocol import (
     OptimizationResult,
     ReflectiveCase,
 )
-from counterarc.runtime.genome import HarnessGenome
 
 
 def _objective_vector(record: CandidateRecord, names: Sequence[str]) -> tuple[float, ...]:
@@ -77,12 +82,14 @@ class LocalParetoBackend:
         *,
         archive: Any | None = None,
         sandbox: SandboxValidator | None = None,
+        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         max_cases_per_slot: int | None = None,
         seed: int = 0,
     ) -> None:
         self.proposer = proposer
         self.archive = archive
         self.sandbox = sandbox or SandboxValidator()
+        self.schema = schema
         self.max_cases_per_slot = max_cases_per_slot
         self.seed = int(seed)
         self._rng = random.Random(self.seed)
@@ -114,7 +121,8 @@ class LocalParetoBackend:
             if not text or text == str(genome.slots.get(slot, "")):
                 continue
             if slot.endswith(".py"):
-                validation = self.sandbox.validate_runtime(slot, text)
+                spec: SlotSpec = self.schema.slot(slot)
+                validation = self.sandbox.validate_runtime(spec, text)
                 if not validation.ok:
                     continue
             clean[slot] = text
@@ -136,7 +144,7 @@ class LocalParetoBackend:
             candidate_id=record.candidate_id,
             objectives=record.objective_scores,
             primary_score=record.score,
-            metrics_by_seat=evaluation.metrics_by_seat,
+            metrics_by_faction=evaluation.metrics_by_faction,
             postmortems=evaluation.reflective_cases,
             worlds=evaluation.worlds,
             metadata={"parents": list(record.parent_ids), **dict(record.metadata)},
@@ -274,9 +282,12 @@ class LocalParetoBackend:
             if not updates:
                 # Persist the rejection signature so the proposer does not
                 # repeatedly offer the same broken update.
-                marker = getattr(self.proposer, "mark_rejected", None)
-                if callable(marker):
-                    marker(parent.genome, dict(proposed), slots)
+                try:
+                    self.proposer.mark_rejected(  # type: ignore[attr-defined]
+                        parent.genome, dict(proposed), slots
+                    )
+                except AttributeError:
+                    pass
                 continue
             child = parent.genome.with_slots(
                 updates,
@@ -296,7 +307,10 @@ class LocalParetoBackend:
                 parent_ids=child.parent_ids,
                 val_evaluation=child_val,
             )
-            proposer_errors = getattr(self.proposer, "last_validation_errors", None)
+            try:
+                proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]
+            except AttributeError:
+                proposer_errors = None
             if isinstance(proposer_errors, Mapping) and proposer_errors:
                 child_record = CandidateRecord(
                     candidate_id=child_record.candidate_id,
