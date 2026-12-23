@@ -185,7 +185,7 @@ class SpeculativeSignalingPlanner:
         *,
         exposure_weight: float = 1.0,
         rollout_timeout_s: float = 0.5,
-        simulate_timeline: bool = True,
+        simulate_timeline: bool = False,
         public_observer: POVSpec | None = None,
         commitment_breach_penalty: float = 0.25,
     ) -> None:

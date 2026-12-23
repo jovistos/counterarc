@@ -23,24 +23,11 @@ from canonarc.models import (
     StepDelta,
 )
 
-from counterarc.core.epistemic_ir import ActionCandidate
+from counterarc.core.epistemic_ir import ActionCandidate, GoalOption
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float
 
 from .belief_tracker import HeterogeneousBeliefTracker, belief_shift
 from .planner import PlanningResult, SpeculativeSignalingPlanner
-
-
-@dataclass(frozen=True)
-class GoalOption:
-    """One candidate focal goal with private utility and public plausibility."""
-
-    goal_id: str
-    description: str
-    public_plausibility: float
-    focal_utility: float = 0.0
-    undominated: bool = True
-    evidence_entities: tuple[str, ...] = ()
-    target_labels: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

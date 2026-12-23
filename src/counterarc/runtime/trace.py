@@ -51,6 +51,7 @@ class SpeechTurnTrace:
     preflight_attempts: tuple[PreflightAttemptTrace, ...] = ()
     committed_text: str = ""
     sanitized: bool = False
+    is_fallback: bool = False
     emitted_commitments: int = 0
 
     def __post_init__(self) -> None:
@@ -66,6 +67,7 @@ class SpeechTurnTrace:
             "preflight_attempts": [attempt.to_dict() for attempt in self.preflight_attempts],
             "committed_text": self.committed_text,
             "sanitized": bool(self.sanitized),
+            "is_fallback": bool(self.is_fallback),
             "emitted_commitments": int(self.emitted_commitments),
         }
 
@@ -81,6 +83,7 @@ class PlannerTurnTrace:
     dominated_ids: tuple[str, ...] = ()
     surviving_ids: tuple[str, ...] = ()
     selected_action_id: str = ""
+    coordinated_action_id: str | None = None
     fallback_used: bool = False
     selected_risk: float = 0.0
     selected_continuation: float = 0.0
@@ -96,6 +99,7 @@ class PlannerTurnTrace:
             "dominated_ids": list(self.dominated_ids),
             "surviving_ids": list(self.surviving_ids),
             "selected_action_id": self.selected_action_id,
+            "coordinated_action_id": self.coordinated_action_id,
             "fallback_used": bool(self.fallback_used),
             "selected_risk": float(self.selected_risk),
             "selected_continuation": float(self.selected_continuation),

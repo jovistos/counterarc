@@ -292,6 +292,7 @@ class WorldMemoryAdapter:
         self._commitments: list[CommitmentRecord] = []
         self._behaviors: list[ObservedBehavior] = []
         self._seen_commitment_ids: set[str] = set()
+        self._self_speech_steps: set[int] = set()
         self._active_commitments: dict[tuple[str, str], dict[str, CommitmentRecord]] = {}
         for entity_id in (self.focal_id, *seat_ids):
             self.register_entity(entity_id)
@@ -395,7 +396,13 @@ class WorldMemoryAdapter:
         metadata.setdefault("scope", event.scope)
 
         commitments: list[CommitmentRecord] = []
-        if event.utterance_text and event.actor_id:
+        is_self_utterance = bool(
+            event.utterance_text
+            and event.actor_id is not None
+            and str(event.actor_id) == self.focal_id
+        )
+        already_committed_self = is_self_utterance and int(event.step) in self._self_speech_steps
+        if event.utterance_text and event.actor_id and not already_committed_self:
             commitments.extend(
                 CommitmentParser.extract(
                     event.utterance_text,
@@ -625,6 +632,7 @@ class WorldMemoryAdapter:
         }
         if commitments:
             metadata["commitments"] = [record.model_dump() for record in commitments]
+        self._self_speech_steps.add(int(step))
         if scope == "group" and group_members:
             members = sorted({str(member) for member in group_members} | {self.focal_id})
             updates = [
