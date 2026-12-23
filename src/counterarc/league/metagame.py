@@ -414,14 +414,12 @@ class MetaGameLeague:
         opponent_policy_id: str,
         focal_utility: float,
         opponent_utility: float | None = None,
+        update_transpose: bool = True,
     ) -> None:
         payoffs, counts = self._ensure_faction(faction)
         row = self.index_of(focal_policy_id)
         col = self.index_of(opponent_policy_id)
         focal = self._unit(focal_utility)
-        transpose_value = (
-            self._unit(1.0 - focal) if opponent_utility is None else self._unit(opponent_utility)
-        )
 
         def update(matrix: np.ndarray, r: int, c: int, value: float) -> None:
             previous = int(counts[r, c])
@@ -431,7 +429,12 @@ class MetaGameLeague:
             counts[r, c] = previous + 1
 
         update(payoffs, row, col, focal)
-        if row != col:
+        if update_transpose and row != col:
+            transpose_value = (
+                self._unit(1.0 - focal)
+                if opponent_utility is None
+                else self._unit(opponent_utility)
+            )
             update(payoffs, col, row, transpose_value)
 
     def record_evaluation(
@@ -443,6 +446,11 @@ class MetaGameLeague:
         opponent_mean_normalized_utility: float,
         opponent_by_faction: Mapping[str, PopulationAggregate] | None = None,
     ) -> None:
+        # In N>=3 general-sum games, ``opponent_by_faction[faction]`` records
+        # opponents playing the *other* factions during rotations where focal
+        # played ``faction``. Only zero-sum / team-zero-sum games justify a
+        # transpose update inside the same faction matrix.
+        is_zero_sum = self.payoff_kind in {"zero_sum", "team_zero_sum"}
         for faction, aggregate in candidate_by_faction.items():
             if int(aggregate.games) <= 0:
                 continue
@@ -463,6 +471,7 @@ class MetaGameLeague:
                 opponent_policy_id=opponent_policy_id,
                 focal_utility=float(aggregate.mean_normalized_utility),
                 opponent_utility=opponent_utility,
+                update_transpose=is_zero_sum,
             )
 
     @property

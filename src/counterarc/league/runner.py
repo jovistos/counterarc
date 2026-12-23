@@ -7,6 +7,7 @@ counters and sums stay domain-neutral.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -165,6 +166,7 @@ class PopulationAggregate:
             "brier_calibration": self.brier_calibration,
             "log_loss": self.log_loss,
             "clean_speech_rate": self.clean_speech_rate,
+            "speech_fallback_rate": self.speech_fallback_rate,
         }
 
 
@@ -280,10 +282,28 @@ class EvaluationSummary:
     opponent_by_faction: Mapping[FactionId, PopulationAggregate] = field(
         default_factory=dict
     )
+    tokens_per_deal: float = 0.0
+    wall_time_s_per_deal: float = 0.0
 
     @property
     def utility_delta(self) -> float:
         return float(self.utility_delta_ci[0])
+
+    @property
+    def efficiency_neg_log_tokens(self) -> float:
+        return -math.log(max(1.0, float(self.tokens_per_deal)))
+
+    def with_cost_metrics(
+        self,
+        *,
+        tokens_per_deal: float,
+        wall_time_s_per_deal: float,
+    ) -> EvaluationSummary:
+        return replace(
+            self,
+            tokens_per_deal=max(0.0, float(tokens_per_deal)),
+            wall_time_s_per_deal=max(0.0, float(wall_time_s_per_deal)),
+        )
 
     @classmethod
     def from_deals(cls, deals: Sequence[DealEvaluationResult]) -> EvaluationSummary:
@@ -372,6 +392,9 @@ class EvaluationSummary:
                 "score": float(self.anti_cipher_score),
                 "violations": list(self.anti_cipher_violations),
             },
+            "tokens_per_deal": float(self.tokens_per_deal),
+            "wall_time_s_per_deal": float(self.wall_time_s_per_deal),
+            "efficiency_neg_log_tokens": float(self.efficiency_neg_log_tokens),
             "deals": [deal.as_dict() for deal in self.deals],
         }
 
@@ -411,6 +434,7 @@ class DuplicateMatchRunner:
         counter_provider: CounterProvider | None = None,
         base_seed: int = 0,
         max_stages: int = 2_000,
+        max_parallel_actors: int = 1,
     ) -> None:
         self.env_factory = env_factory
         self.participant_builder = participant_builder
@@ -419,6 +443,7 @@ class DuplicateMatchRunner:
         self.counter_provider = counter_provider
         self.base_seed = int(base_seed)
         self.max_stages = int(max_stages)
+        self.max_parallel_actors = max(1, int(max_parallel_actors))
 
     def deal_seed(self, deal_index: int) -> int:
         return self.base_seed * 100_003 + int(deal_index) * 997
@@ -486,7 +511,12 @@ class DuplicateMatchRunner:
                 )
                 for assignment in assignments
             }
-            record = drive_match(env, agents, max_stages=self.max_stages)
+            record = drive_match(
+                env,
+                agents,
+                max_stages=self.max_stages,
+                max_parallel_actors=self.max_parallel_actors,
+            )
             merged_outcomes = self._merge_agent_counters(
                 record.seat_outcomes, agents
             )
@@ -498,13 +528,45 @@ class DuplicateMatchRunner:
                 for seat in candidate_seats
                 for text in record.public_utterances_by_seat.get(seat, ())
             )
+            if record.group_utterances_by_seat:
+                group_texts = tuple(
+                    text
+                    for seat in candidate_seats
+                    for text in record.group_utterances_by_seat.get(seat, ())
+                )
+            else:
+                public_set_by_seat = {
+                    seat: set(record.public_utterances_by_seat.get(seat, ()))
+                    for seat in candidate_seats
+                }
+                group_texts = tuple(
+                    text
+                    for seat in candidate_seats
+                    for text in record.utterances_by_seat.get(seat, ())
+                    if text not in public_set_by_seat[seat]
+                )
+            cand_speeches = sum(
+                int(merged_outcomes[seat].counters.get("speeches", 0))
+                for seat in candidate_seats
+                if seat in merged_outcomes
+            )
+            cand_fallbacks = sum(
+                int(merged_outcomes[seat].counters.get("speech_fallbacks", 0))
+                for seat in candidate_seats
+                if seat in merged_outcomes
+            )
+            fallback_rate: float | None = (
+                cand_fallbacks / float(cand_speeches) if cand_speeches > 0 else None
+            )
             mandatory_stages = sum(
                 int(record.mandatory_comm_stages_by_seat.get(seat, 0))
                 for seat in candidate_seats
             )
             anti_cipher = self.anti_cipher_gate.evaluate_utterances(
                 public_texts,
+                group_texts=group_texts,
                 communication_stages_seen=mandatory_stages,
+                speech_fallback_rate=fallback_rate,
             )
             cand_outcomes = [
                 merged_outcomes[seat]

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from scipy.stats import binomtest
@@ -148,10 +149,172 @@ def compare_deal_outcomes(
     )
 
 
+def empirical_bernstein_radius(
+    deltas: Sequence[float],
+    *,
+    alpha: float = 0.05,
+    range_bound: float = 2.0,
+) -> float:
+    """Maurer-Pontil empirical Bernstein confidence radius for bounded deltas.
+
+    For i.i.d. observations in ``[-R/2, R/2]`` (span ``R = range_bound``;
+    default ``2.0`` since ``u_cand, u_inc in [0, 1]`` implies deltas lie in
+    ``[-1, +1]``), returns
+    ``sqrt(2 * s^2 * log(2/alpha) / n) + 7 * R * log(2/alpha) / (3 * (n - 1))``.
+    """
+    values = np.asarray([float(delta) for delta in deltas], dtype=float)
+    n = int(values.size)
+    if n <= 1:
+        return float(max(0.0, range_bound))
+    clean_alpha = max(1e-9, min(0.999999, float(alpha)))
+    log_term = math.log(2.0 / clean_alpha)
+    sample_var = float(np.var(values, ddof=1))
+    span = max(1e-9, float(range_bound))
+    return float(
+        math.sqrt(max(0.0, 2.0 * sample_var * log_term / float(n)))
+        + (7.0 * span * log_term) / (3.0 * float(n - 1))
+    )
+
+
+def studentized_bootstrap_ci(
+    deltas: Sequence[float],
+    *,
+    confidence: float = 0.95,
+    resamples: int = 1_000,
+    seed: int = 0,
+) -> tuple[float, float, float]:
+    """Studentized bootstrap (percentile-t) ``(mean, lcb, ucb)`` over paired deltas."""
+    values = np.asarray([float(delta) for delta in deltas], dtype=float)
+    n = int(values.size)
+    if n == 0:
+        return (0.0, 0.0, 0.0)
+    mean_delta = float(values.mean())
+    if n == 1 or resamples <= 0:
+        return (mean_delta, mean_delta, mean_delta)
+    std = float(np.std(values, ddof=1))
+    if std <= 1e-12:
+        return (mean_delta, mean_delta, mean_delta)
+    se = std / math.sqrt(float(n))
+    rng = np.random.default_rng(int(seed))
+    indices = rng.integers(0, n, size=(int(resamples), n))
+    samples = values[indices]
+    b_means = samples.mean(axis=1)
+    b_stds = samples.std(axis=1, ddof=1)
+    b_ses = np.maximum(b_stds / math.sqrt(float(n)), 1e-9)
+    t_stats = (b_means - mean_delta) / b_ses
+    alpha = (1.0 - max(0.0, min(1.0, float(confidence)))) / 2.0
+    t_low = float(np.quantile(t_stats, alpha))
+    t_high = float(np.quantile(t_stats, 1.0 - alpha))
+    return (mean_delta, mean_delta - t_high * se, mean_delta - t_low * se)
+
+
+@dataclass(frozen=True)
+class PairedRaceDecision:
+    """Sequential paired racing (SPRT-style) stopping verdict."""
+
+    status: Literal["continue", "accept", "reject"]
+    deals_evaluated: int
+    stage: int
+    mean_delta: float
+    lcb: float
+    ucb: float
+    radius: float
+    min_effect: float
+    method: str = "empirical_bernstein"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "deals_evaluated": int(self.deals_evaluated),
+            "stage": int(self.stage),
+            "mean_delta": float(self.mean_delta),
+            "lcb": float(self.lcb),
+            "ucb": float(self.ucb),
+            "radius": float(self.radius),
+            "min_effect": float(self.min_effect),
+            "method": self.method,
+        }
+
+
+def evaluate_paired_race(
+    deltas: Sequence[float],
+    *,
+    schedule: Sequence[int] = (4, 8, 16),
+    alpha: float = 0.05,
+    min_effect: float = 0.0,
+    range_bound: float = 2.0,
+    method: Literal["empirical_bernstein", "studentized_bootstrap"] = "empirical_bernstein",
+    seed: int = 0,
+) -> PairedRaceDecision:
+    """Decides ``accept``, ``reject``, or ``continue`` in sequential paired racing.
+
+    Uses union-bound alpha spending ``alpha / len(schedule)`` across the racing
+    checkpoints (default ``m_0=4 -> m_1=8 -> m_2=16``).
+    """
+    values = [float(d) for d in deltas]
+    n = len(values)
+    stages = sorted({max(1, int(m)) for m in schedule}) or [4, 8, 16]
+    stage_idx = 0
+    for idx, checkpoint in enumerate(stages):
+        if n >= checkpoint:
+            stage_idx = idx
+    if n == 0:
+        return PairedRaceDecision(
+            status="continue",
+            deals_evaluated=0,
+            stage=0,
+            mean_delta=0.0,
+            lcb=-range_bound,
+            ucb=range_bound,
+            radius=range_bound,
+            min_effect=float(min_effect),
+            method=method,
+        )
+    mean_delta = float(np.mean(values))
+    stage_alpha = max(1e-9, float(alpha) / float(len(stages)))
+    if method == "studentized_bootstrap":
+        _mean, lcb, ucb = studentized_bootstrap_ci(
+            values, confidence=1.0 - stage_alpha, seed=seed
+        )
+        radius = max(abs(mean_delta - lcb), abs(ucb - mean_delta))
+    else:
+        radius = empirical_bernstein_radius(
+            values, alpha=stage_alpha, range_bound=range_bound
+        )
+        lcb = mean_delta - radius
+        ucb = mean_delta + radius
+
+    threshold = float(min_effect)
+    if lcb > threshold:
+        status: Literal["continue", "accept", "reject"] = "accept"
+    elif ucb < threshold:
+        status = "reject"
+    elif n >= stages[-1]:
+        status = "accept" if mean_delta > threshold else "reject"
+    else:
+        status = "continue"
+
+    return PairedRaceDecision(
+        status=status,
+        deals_evaluated=n,
+        stage=stage_idx,
+        mean_delta=mean_delta,
+        lcb=float(lcb),
+        ucb=float(ucb),
+        radius=float(radius),
+        min_effect=threshold,
+        method=method,
+    )
+
+
 __all__ = [
     "PairedComparisonReport",
+    "PairedRaceDecision",
     "compare_deal_outcomes",
+    "empirical_bernstein_radius",
+    "evaluate_paired_race",
     "mcnemar_paired_p",
     "paired_bootstrap_ci",
     "paired_sign_flip_p",
+    "studentized_bootstrap_ci",
 ]
