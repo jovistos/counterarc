@@ -58,10 +58,10 @@ def step_reward_from_scorecard(
     metadata: Mapping[str, Any] | None = None,
 ) -> StepReward:
     """Builds one dense reward from a canonarc ``VerificationScorecard``."""
-    scores = dict(getattr(scorecard, "scores", {}) or {})
+    scores = dict(scorecard.scores or {})
     dimensions = {str(key): float(value) for key, value in scores.items()}
     components: dict[str, float] = {
-        "verification": float(getattr(scorecard, "overall_score", 0.0)),
+        "verification": float(scorecard.overall_score),
     }
     if "epistemic_safety" in dimensions:
         components["stealth"] = dimensions["epistemic_safety"]
@@ -76,7 +76,7 @@ def step_reward_from_scorecard(
     return StepReward(
         step=int(step),
         seat_id=str(seat_id),
-        overall_score=float(getattr(scorecard, "overall_score", 0.0)),
+        overall_score=float(scorecard.overall_score),
         components=components,
         metadata=dict(metadata or {}),
     )
@@ -122,7 +122,7 @@ def rewards_from_scorecards(
     for index, scorecard in enumerate(scorecards):
         rewards.append(
             step_reward_from_scorecard(
-                int(getattr(scorecard, "steps_audited", (index,))[0] if getattr(scorecard, "steps_audited", ()) else index),
+                int(scorecard.steps_audited[0] if scorecard.steps_audited else index),
                 seat_id,
                 scorecard,
                 calibration=None if calibration is None else calibration[index],
