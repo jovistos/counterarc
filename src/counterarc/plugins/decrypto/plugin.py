@@ -818,7 +818,6 @@ class DecryptoEnvPlugin:
             posterior = self._code_distribution_for(
                 actor, legal_codes, belief_view=belief_view
             )
-            self._last_round_posteriors[actor] = dict(posterior)
             is_match_point = bool(stage.domain_context.get("match_point", False))
             turn = int(stage.domain_context.get("turn", self.env.turn))
             hints = list(stage.domain_context.get("hints", self._current_hints))
@@ -1143,6 +1142,10 @@ class DecryptoEnvPlugin:
         legal_codes = self.env.remaining_codes()
         guess_bob = self._parse_guess_decision(by_actor["decoder"], legal_codes)
         guess_eve = self._parse_guess_decision(by_actor["interceptor"], legal_codes)
+        for seat in ("decoder", "interceptor"):
+            self._last_round_posteriors[seat] = dict(
+                self._code_distribution_for(seat, legal_codes)
+            )
 
         turn_before = int(self.env.turn)
         true_code_fmt = self.env.current_code_formatted()

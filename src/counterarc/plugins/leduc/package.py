@@ -22,6 +22,7 @@ from counterarc.suite.package import (
     OpponentSpec,
 )
 
+from .nash_eval import evaluate_leduc_agent_nash_conv
 from .opponents import (
     CFRLeducParticipant,
     FlatTranscriptLeducParticipant,
@@ -409,7 +410,7 @@ def _counter_reflection_cases(deal: DealEvaluationResult) -> Sequence[Reflective
                 step=0,
                 severity=0.75,
                 evidence=(f"calibration={calibration:.3f}",),
-                metrics={"brier_role_calibration": float(calibration)},
+                metrics={"brier_calibration": float(calibration)},
             )
         )
     return cases
@@ -434,6 +435,7 @@ PACKAGE = EnvironmentPackage(
     ),
     supports_communication=supports_communication,
     default_group_space_mode="off",
+    exact_nash_conv=evaluate_leduc_agent_nash_conv,
 )
 
 

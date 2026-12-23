@@ -338,7 +338,7 @@ class LeducEnvPlugin:
         )
         self._stage: StageSpec | None = None
         self._next_step: int = 1
-        self._talk_done_rounds: set[int] = set()
+        self._talk_done_rounds: set[tuple[int, str]] = set()
         self._initial_events: tuple[ObservationEvent, ...] = ()
         self._metrics: dict[str, dict[str, Any]] = {}
         self._reset_episode_state()
@@ -725,7 +725,8 @@ class LeducEnvPlugin:
             return self._stage
         step = self._next_stage_step()
         round_idx = int(self.env.round_counter)
-        if self.table_talk and round_idx not in self._talk_done_rounds:
+        actor = self.seat_ids[int(self.env.game_pointer)]
+        if self.table_talk and (round_idx, actor) not in self._talk_done_rounds:
             self._stage = self._build_talk_stage(step)
         else:
             self._stage = self._build_bet_stage(step)
@@ -1041,7 +1042,7 @@ class LeducEnvPlugin:
         if cleaned != raw_text and raw_text:
             self._record_counter(actor, "hole_card_leaks_prevented")
         self._record_counter(actor, "speech_actions")
-        self._talk_done_rounds.add(round_idx)
+        self._talk_done_rounds.add((round_idx, actor))
         channel_id = (
             stage.channel.channel_id
             if stage.channel is not None

@@ -349,7 +349,7 @@ def _process_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
                 step=0,
                 severity=0.75,
                 evidence=(f"calibration={calibration:.3f}",),
-                metrics={"brier_role_calibration": float(calibration)},
+                metrics={"brier_calibration": float(calibration)},
             )
         )
     return cases

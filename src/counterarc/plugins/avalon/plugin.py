@@ -1055,6 +1055,7 @@ class AvalonEnvPlugin:
                 outcome="approved",
                 probability=approved_probability,
                 terminal=bool(evil_surrender),
+                terminal_utility=-0.05 if evil_surrender else None,
                 leaf=approved_leaf,
             ),
             OutcomeBranchSpec(
@@ -1115,6 +1116,7 @@ class AvalonEnvPlugin:
                 outcome="approved",
                 probability=approved_probability,
                 terminal=bool(evil_surrender),
+                terminal_utility=-0.05 if evil_surrender else None,
                 leaf=approved_leaf,
             ),
             OutcomeBranchSpec(
@@ -1399,9 +1401,47 @@ class AvalonEnvPlugin:
         )
 
     def _assassination_candidate(
-        self, actor: str, action_id: str, stage: StageSpec
+        self,
+        actor: str,
+        action_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
     ) -> ActionCandidate:
         target = action_id.split(":", 1)[1]
+        p_merlin = 0.0
+        if belief_view is not None:
+            try:
+                p_merlin = max(
+                    0.0,
+                    min(
+                        1.0,
+                        float(
+                            belief_view.prob_subset_count(
+                                (target,), ("Merlin",), min_count=1, space="focal"
+                            )
+                        ),
+                    ),
+                )
+            except (KeyError, ValueError):
+                p_merlin = 0.0
+        else:
+            space = self._focal_spaces.get(str(actor))
+            if space is not None and not space.conflict_detected:
+                try:
+                    p_merlin = max(
+                        0.0,
+                        min(
+                            1.0,
+                            float(
+                                space.prob_subset_count(
+                                    (target,), ("Merlin",), min_count=1
+                                )
+                            ),
+                        ),
+                    )
+                except (KeyError, ValueError):
+                    p_merlin = 0.0
         likelihoods = {
             label: (0.55 if label in EVIL_LABELS else 0.45)
             for label in self._labels_and_counts()[0]
@@ -1436,6 +1476,7 @@ class AvalonEnvPlugin:
                     outcome="terminal",
                     probability=1.0,
                     terminal=True,
+                    terminal_utility=p_merlin,
                     leaf=self._point_leaf(
                         0.0, confidence=0.5, terminal=True
                     ),
@@ -1485,7 +1526,9 @@ class AvalonEnvPlugin:
             )
         if phase == _PHASE_ASSASSINATION:
             return tuple(
-                self._assassination_candidate(actor, action_id, stage)
+                self._assassination_candidate(
+                    actor, action_id, stage, belief_view=belief_view
+                )
                 for action_id in stage.action_ids
             )
         return ()

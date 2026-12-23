@@ -297,6 +297,20 @@ def _compile_betting_tree(
     return nodes
 
 
+def _safe_fallback_probs(legal: Sequence[str]) -> list[float]:
+    """Uniform fallback over legal actions, forcing ``fold`` to 0.0 if ``check`` is legal."""
+    clean = [str(a) for a in legal]
+    if not clean:
+        return []
+    if "check" in clean and "fold" in clean:
+        non_fold = [a for a in clean if a != "fold"]
+        if non_fold:
+            w = 1.0 / float(len(non_fold))
+            return [0.0 if a == "fold" else w for a in clean]
+    u = 1.0 / float(len(clean))
+    return [u for _ in clean]
+
+
 def _normalize_policy_probs(
     probs: Mapping[str, float] | None,
     legal: Sequence[str],
@@ -304,13 +318,11 @@ def _normalize_policy_probs(
     if not legal:
         return []
     if probs is None:
-        u = 1.0 / len(legal)
-        return [u for _ in legal]
+        return _safe_fallback_probs(legal)
     raw = [max(0.0, float(probs.get(a, 0.0))) for a in legal]
     total = sum(raw)
     if total <= 0.0:
-        u = 1.0 / len(legal)
-        return [u for _ in legal]
+        return _safe_fallback_probs(legal)
     return [v / total for v in raw]
 
 
@@ -730,16 +742,16 @@ class LeducCFRSolver:
         legal = [str(a) for a in legal_actions]
         iid = self._infoset_id_map.get(infoset_key)
         if iid is None:
-            u = 1.0 / len(legal) if legal else 0.0
-            return {a: u for a in legal}
+            fb = _safe_fallback_probs(legal)
+            return {a: fb[i] for i, a in enumerate(legal)}
         probs = self._avg_strategy[iid]
         if len(probs) != len(legal):
-            u = 1.0 / len(legal) if legal else 0.0
-            return {a: u for a in legal}
+            fb = _safe_fallback_probs(legal)
+            return {a: fb[i] for i, a in enumerate(legal)}
         total = sum(probs)
         if total <= 0.0:
-            u = 1.0 / len(legal) if legal else 0.0
-            return {a: u for a in legal}
+            fb = _safe_fallback_probs(legal)
+            return {a: fb[i] for i, a in enumerate(legal)}
         return {a: float(probs[i] / total) for i, a in enumerate(legal)}
 
     def action_probs_for_game(
