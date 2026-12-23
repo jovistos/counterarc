@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from counterarc.archive.rung0_gate import canonical_genome_hash
 from counterarc.core.epistemic_ir import GroupSpaceMode, normalize_group_space_mode
 from counterarc.core.genome_schema import (
     DEFAULT_COGNITIVE_SCHEMA,
@@ -25,6 +28,7 @@ from counterarc.league.runner import (
     DuplicateMatchRunner,
     EvaluationSummary,
 )
+from counterarc.league.stats import PairedComparisonReport, compare_deal_outcomes
 from counterarc.optimizers.protocol import BatchEvalResult, ScenarioResult
 from counterarc.runtime.agent import CounterArcAgent
 
@@ -74,6 +78,7 @@ class BenchmarkSuite:
         self.last_evaluation: EvaluationSummary | None = None
         self._league_genomes: dict[str, HarnessGenome] = {}
         self._league_loaded = False
+        self._deal_cache: dict[tuple[str, str, str, int], DealEvaluationResult] = {}
 
     # -- Participant construction ---------------------------------------
     def _counterarc_agent(
@@ -265,14 +270,35 @@ class BenchmarkSuite:
             base_seed=self.seed,
         )
 
+        genome_hash = canonical_genome_hash(genome)
+        opp_cache_id = (
+            f"genome:{canonical_genome_hash(opponent_genome)}"
+            if opponent_genome is not None
+            else str(opponent_policy_id)
+        )
+
         def evaluate_deal(deal_index: int, preset: Mapping[str, Any]) -> DealEvaluationResult:
-            return runner.run_deal(
+            preset_digest = hashlib.sha256(
+                json.dumps(dict(preset), sort_keys=True, default=str).encode()
+            ).hexdigest()[:16]
+            cache_key = (
+                genome_hash,
+                opp_cache_id,
+                preset_digest,
+                int(runner.deal_seed(deal_index)),
+            )
+            cached = self._deal_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            result = runner.run_deal(
                 preset,
                 deal_id=f"deal_{deal_index:04d}",
                 deal_index=deal_index,
                 candidate_policy_id=candidate_policy_id,
                 opponent_policy_id=opponent_policy_id,
             )
+            self._deal_cache[cache_key] = result
+            return result
 
         batch = executor.run(tuple(enumerate(clean_presets)), evaluate_deal)
         deals = tuple(batch.results)
@@ -296,6 +322,36 @@ class BenchmarkSuite:
             opponent_genome=opponent_genome,
         )
         return summary
+
+    def compare_genomes(
+        self,
+        genome_a: HarnessGenome,
+        genome_b: HarnessGenome,
+        presets: Sequence[Mapping[str, Any]],
+        *,
+        opponent_name: str | None = None,
+        opponent_genome: HarnessGenome | None = None,
+    ) -> PairedComparisonReport:
+        """Paired duplicate-deal comparison of ``genome_a`` vs ``genome_b``."""
+        deals_a, _sum_a, _u_a = self._evaluate_deals(
+            genome_a,
+            presets,
+            opponent_name=opponent_name,
+            opponent_genome=opponent_genome,
+        )
+        deals_b, _sum_b, _u_b = self._evaluate_deals(
+            genome_b,
+            presets,
+            opponent_name=opponent_name,
+            opponent_genome=opponent_genome,
+        )
+        utils_a = [float(d.candidate.mean_normalized_utility) for d in deals_a]
+        utils_b = [float(d.candidate.mean_normalized_utility) for d in deals_b]
+        wins_a = [float(d.candidate.win_rate) for d in deals_a]
+        wins_b = [float(d.candidate.win_rate) for d in deals_b]
+        return compare_deal_outcomes(
+            utils_a, utils_b, wins_a, wins_b, seed=self.seed
+        )
 
     # -- Critique and batch evaluation ----------------------------------
     def _critique_deal(
@@ -409,6 +465,19 @@ class BenchmarkSuite:
             str(faction): aggregate.as_dict()
             for faction, aggregate in summary.candidate_by_faction.items()
         }
+        anti_cipher_passed = all(
+            bool(rot.anti_cipher.passed)
+            for deal in deals
+            for rot in deal.rotations
+        ) if deals else True
+        anti_cipher_violations = sorted(
+            {
+                str(violation)
+                for deal in deals
+                for rot in deal.rotations
+                for violation in rot.anti_cipher.violations
+            }
+        )
         return BatchEvalResult.from_scenarios(
             genome.genome_id,
             scenarios,
@@ -418,6 +487,8 @@ class BenchmarkSuite:
                 "environment": self.package.name,
                 "deals": len(deals),
                 "topology": deals[0].topology.model_dump() if deals else {},
+                "anti_cipher_passed": anti_cipher_passed,
+                "anti_cipher_violations": anti_cipher_violations,
             },
             compute_usage=dict(compute_usage),
         )
@@ -430,9 +501,12 @@ class BenchmarkSuite:
         mode: str = "crossplay",
         opponent_name: str | None = None,
         opponent_genome: HarnessGenome | None = None,
+        record_in_league: bool = True,
     ) -> BatchEvalResult:
         if str(mode) == "psro":
-            deals, summary, compute_usage = self._run_psro_deals(genome, presets)
+            deals, summary, compute_usage = self._run_psro_deals(
+                genome, presets, record_in_league=record_in_league
+            )
         else:
             deals, summary, compute_usage = self._evaluate_deals(
                 genome,
@@ -477,18 +551,22 @@ class BenchmarkSuite:
         self,
         genome: HarnessGenome,
         presets: Sequence[Mapping[str, Any]],
+        *,
+        record_in_league: bool = True,
     ) -> tuple[tuple[DealEvaluationResult, ...], EvaluationSummary, dict[str, Any]]:
         clean_presets = tuple(dict(preset) for preset in presets)
         if not clean_presets:
             raise ValueError("presets must be non-empty")
         league = self._ensure_league(clean_presets)
         candidate_policy_id = genome.genome_id
-        if candidate_policy_id not in league.policy_ids:
-            league.add_policy(candidate_policy_id)
-        self._league_genomes[candidate_policy_id] = genome
+        # Select matchup opponents *before* inserting candidate_policy_id so an
+        # unplayed 0.5-padded row does not distort the equilibrium mixture.
         selected = league.select_matchup_opponents(
             exclude=(candidate_policy_id,), max_support=3
         )
+        if record_in_league and candidate_policy_id not in league.policy_ids:
+            league.add_policy(candidate_policy_id)
+        self._league_genomes[candidate_policy_id] = genome
         if not selected:
             selected = tuple(
                 name
@@ -512,15 +590,16 @@ class BenchmarkSuite:
                 opponent_policy_id=opponent_policy_id,
             )
             usages.append(usage)
-            league.record_evaluation(
-                focal_policy_id=candidate_policy_id,
-                opponent_policy_id=opponent_policy_id,
-                candidate_by_faction=summary.candidate_by_faction,
-                opponent_mean_normalized_utility=summary.opponent.mean_normalized_utility,
-                opponent_by_faction=summary.opponent_by_faction,
-            )
+            if record_in_league:
+                league.record_evaluation(
+                    focal_policy_id=candidate_policy_id,
+                    opponent_policy_id=opponent_policy_id,
+                    candidate_by_faction=summary.candidate_by_faction,
+                    opponent_mean_normalized_utility=summary.opponent.mean_normalized_utility,
+                    opponent_by_faction=summary.opponent_by_faction,
+                )
             all_deals.extend(deals)
-        if self.archive is not None:
+        if record_in_league and self.archive is not None:
             self.archive.write_metagame_state(league)
         compute_usage = self._merge_compute_usage(usages)
         self.last_compute_usage = compute_usage

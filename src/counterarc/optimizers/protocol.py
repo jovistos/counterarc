@@ -174,10 +174,94 @@ class CandidateRecord:
 
 
 @dataclass(frozen=True)
+class FeasibilityReport:
+    """Hard constraint-violation summary for Deb's feasibility selection."""
+
+    feasible: bool = True
+    total_violation: float = 0.0
+    violations: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "violations",
+            {str(k): float(v) for k, v in dict(self.violations).items()},
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "feasible": bool(self.feasible),
+            "total_violation": float(self.total_violation),
+            "violations": dict(self.violations),
+        }
+
+
+def evaluate_batch_feasibility(
+    result: BatchEvalResult,
+    *,
+    min_clean_speech_rate: float = 0.90,
+    max_speech_fallback_rate: float = 0.10,
+    max_reasoning_fallback_rate: float = 0.05,
+    require_anti_cipher: bool = True,
+    allow_stub_speech_fallback: bool = False,
+) -> FeasibilityReport:
+    """Evaluate hard feasibility gates on a BatchEvalResult."""
+    violations: dict[str, float] = {}
+    meta = dict(result.metadata)
+    if require_anti_cipher and meta.get("anti_cipher_passed") is False:
+        violations["anti_cipher_failed"] = 1.0
+    if any(bool(s.metadata.get("calibration_missing")) for s in result.scenarios):
+        violations["calibration_missing"] = 1.0
+
+    total_speeches = 0
+    total_sanitizations = 0
+    total_speech_fallbacks = 0
+    total_reasoning_fallbacks = 0
+    total_actions = 0
+    for agg in result.metrics_by_faction.values():
+        counters = dict(agg.get("counters", {}))
+        total_speeches += int(counters.get("speeches", 0))
+        total_sanitizations += int(counters.get("verification_sanitizations", 0))
+        total_speech_fallbacks += int(counters.get("speech_fallbacks", 0))
+        total_reasoning_fallbacks += int(counters.get("reasoning_fallbacks", 0))
+        total_actions += max(1, int(counters.get("actions", 0)))
+
+    if total_speeches > 0 and not allow_stub_speech_fallback:
+        fallback_rate = total_speech_fallbacks / float(total_speeches)
+        if fallback_rate > max_speech_fallback_rate:
+            violations["speech_fallback_rate"] = round(
+                fallback_rate - max_speech_fallback_rate, 6
+            )
+        clean_rate = max(
+            0.0,
+            1.0 - min(total_speeches, total_sanitizations + total_speech_fallbacks) / float(total_speeches),
+        )
+        if clean_rate < min_clean_speech_rate:
+            violations["clean_speech_rate"] = round(
+                min_clean_speech_rate - clean_rate, 6
+            )
+
+    if total_actions > 0 and total_reasoning_fallbacks > 0:
+        reason_rate = total_reasoning_fallbacks / float(total_actions)
+        if reason_rate > max_reasoning_fallback_rate:
+            violations["reasoning_fallback_rate"] = round(
+                reason_rate - max_reasoning_fallback_rate, 6
+            )
+
+    total_violation = sum(violations.values())
+    return FeasibilityReport(
+        feasible=not violations,
+        total_violation=round(total_violation, 6),
+        violations=violations,
+    )
+
+
+@dataclass(frozen=True)
 class OptimizationConfig:
     generations: int = 1
     scenarios: tuple[Any, ...] = ()
     val_scenarios: tuple[Any, ...] = ()
+    report_scenarios: tuple[Any, ...] = ()
     target_slots: tuple[str, ...] = DEFAULT_COGNITIVE_SCHEMA.slot_names()
     seed: int = 0
     archive_root: str | None = None
@@ -192,6 +276,7 @@ class OptimizationConfig:
         object.__setattr__(self, "generations", int(self.generations))
         object.__setattr__(self, "scenarios", tuple(self.scenarios))
         object.__setattr__(self, "val_scenarios", tuple(self.val_scenarios))
+        object.__setattr__(self, "report_scenarios", tuple(self.report_scenarios))
         object.__setattr__(self, "target_slots", tuple(str(slot) for slot in self.target_slots))
         object.__setattr__(self, "metadata", dict(self.metadata))
         if self.generations < 0:
@@ -216,7 +301,24 @@ class OptimizationResult:
     def best(self) -> CandidateRecord:
         if not self.pareto_front:
             raise ValueError("optimization produced no Pareto candidates")
-        return max(self.pareto_front, key=lambda record: record.score)
+        feasible = [
+            record
+            for record in self.pareto_front
+            if bool(record.metadata.get("feasible", True))
+        ]
+        if feasible:
+            return max(feasible, key=lambda record: record.score)
+        return min(
+            self.pareto_front,
+            key=lambda record: (
+                float(
+                    dict(record.metadata.get("feasibility", {})).get(
+                        "total_violation", 0.0
+                    )
+                ),
+                -float(record.score),
+            ),
+        )
 
     @property
     def champion(self) -> HarnessGenome:

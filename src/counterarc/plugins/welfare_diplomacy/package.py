@@ -302,7 +302,7 @@ def extract_objectives(
     advantage = float(sums.get("welfare_advantage", 0.0)) / float(games)
     relative = _clamp_unit(0.5 + advantage / 8.0)
     calibration = deal.candidate.brier_calibration
-    calibration_score = 1.0 if calibration is None else _clamp_unit(calibration)
+    calibration_score = 0.0 if calibration is None else _clamp_unit(calibration)
     clean_rate = _clamp_unit(deal.candidate.clean_speech_rate)
     objectives = {
         "Individual_Welfare": individual,

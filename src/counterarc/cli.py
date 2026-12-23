@@ -332,7 +332,12 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
     val_presets: list[dict[str, Any]] = []
     if args.val_presets:
         val_presets = package.load_presets(
-            args.val_presets, args.max_presets, args.seed
+            args.val_presets, args.max_val_presets, args.seed
+        )
+    report_presets: list[dict[str, Any]] = []
+    if args.report_presets:
+        report_presets = package.load_presets(
+            args.report_presets, args.max_report_presets, args.seed
         )
     genome = load_genome(args.genome)
     client = _build_client(
@@ -341,6 +346,10 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         args.max_tokens,
         reasoning_effort=args.reasoning_effort,
     )
+    if client.is_stub and opponent is not None and str(opponent).lower() == "a0":
+        raise ValueError(
+            "--provider stub cannot be pitted against --opponent a0 (A0 would receive a stub client)"
+        )
     proposer_client = _build_proposer_client(args, client)
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
@@ -353,12 +362,20 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
     )
     requested_slots = _parse_target_slots(args.target_slots, suite.schema)
     target_slots = suite.effective_target_slots(presets, requested_slots)
+    if client.is_stub and target_slots and all(s.endswith(".md") for s in target_slots):
+        raise ValueError(
+            "evolve --provider stub ignores Markdown prompt slots; target .py slots instead"
+        )
+    proposer_max_tokens = _resolve_proposer_max_tokens(args.proposer_max_tokens)
+    if proposer_max_tokens is None:
+        player_max = int(client.max_tokens or 0)
+        proposer_max_tokens = max(4096, player_max)
     proposer = MetaHarnessProposer(
         proposer_client,
         archive=archive,
         domain_brief=package.domain_brief,
         schema=suite.schema,
-        max_tokens=_resolve_proposer_max_tokens(args.proposer_max_tokens),
+        max_tokens=proposer_max_tokens,
     )
     backend: Any
     if args.backend == "gepa":
@@ -375,23 +392,46 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         generations=args.generations,
         scenarios=tuple(presets),
         val_scenarios=tuple(val_presets),
+        report_scenarios=tuple(report_presets),
         target_slots=target_slots,
         seed=args.seed,
         archive_root=str(archive.root),
         run_id=args.run_id,
         max_metric_calls=args.max_metric_calls,
         concurrency=args.concurrency,
+        metadata={"allow_stub_speech_fallback": bool(client.is_stub)},
     )
+    val_id_set = {
+        json.dumps(dict(p), sort_keys=True, default=str) for p in val_presets
+    }
+    report_id_set = {
+        json.dumps(dict(p), sort_keys=True, default=str) for p in report_presets
+    }
 
     def evaluator(candidate: HarnessGenome, scenarios: Sequence[Any]) -> Any:
+        is_holdout = bool(scenarios) and all(
+            json.dumps(dict(s), sort_keys=True, default=str) in (val_id_set | report_id_set)
+            for s in scenarios
+            if isinstance(s, Mapping)
+        )
         return suite.evaluate_batch(
             candidate,
             scenarios,  # type: ignore[arg-type]
             mode=args.mode,
             opponent_name=opponent,
+            record_in_league=not is_holdout,
         )
 
     result: OptimizationResult = backend.optimize(genome, evaluator, config=config)
+    sealed_report: dict[str, Any] | None = None
+    if report_presets:
+        comparison = suite.compare_genomes(
+            result.champion,
+            genome,
+            report_presets,
+            opponent_name=opponent,
+        )
+        sealed_report = comparison.as_dict()
     champion_path = run_dir / "champion.json"
     champion_path.parent.mkdir(parents=True, exist_ok=True)
     champion_path.write_text(
@@ -413,6 +453,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "champion_path": str(champion_path),
         "objectives": dict(result.best.objective_scores),
         "target_slots": list(target_slots),
+        "sealed_report": sealed_report,
         "proposer": {
             "provider": proposer_client.provider,
             "model": proposer_client.model,
@@ -451,12 +492,16 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
         embedder=_build_embedder(args.provider, args.embedder_model),
         archive=archive,
     )
+    proposer_max_tokens = _resolve_proposer_max_tokens(args.proposer_max_tokens)
+    if proposer_max_tokens is None:
+        player_max = int(client.max_tokens or 0)
+        proposer_max_tokens = max(4096, player_max)
     proposer = MetaHarnessProposer(
         proposer_client,
         archive=archive,
         domain_brief=package.domain_brief,
         schema=suite.schema,
-        max_tokens=_resolve_proposer_max_tokens(args.proposer_max_tokens),
+        max_tokens=proposer_max_tokens,
     )
     report = suite.run_exploitability(
         target, presets, steps=args.steps, proposer=proposer
@@ -566,7 +611,10 @@ def build_parser() -> argparse.ArgumentParser:
     evolve.add_argument("--opponent", default=None)
     evolve.add_argument("--presets", default="train")
     evolve.add_argument("--val-presets", default=None)
+    evolve.add_argument("--report-presets", default=None)
     evolve.add_argument("--max-presets", type=int, default=None)
+    evolve.add_argument("--max-val-presets", type=int, default=None)
+    evolve.add_argument("--max-report-presets", type=int, default=None)
     evolve.add_argument("--genome", default="gen0")
     evolve.add_argument("--generations", type=int, default=1)
     evolve.add_argument("--max-metric-calls", type=int, default=None)

@@ -20,7 +20,7 @@ from canonarc.epistemics import trace_gap_trajectory
 from counterarc.core.channels import SeatOutcome
 from counterarc.core.genome_schema import ReflectiveCase
 
-DEFAULT_BRIER_ERROR_THRESHOLD = 0.25
+DEFAULT_BRIER_ERROR_THRESHOLD = 0.35
 DEFAULT_LOG_LOSS_THRESHOLD = 1.0
 
 
@@ -335,6 +335,68 @@ class EpistemicCritic:
 
         issue_count = 0
         if cognitive_trace is not None:
+            # Synthesize turning points from online cognitive traces when CanonArc
+            # gap trajectories yield none (e.g. unique per-event target_keys).
+            if kept == 0:
+                prev_brier: float | None = None
+                for cal in cognitive_trace.calibration_points:
+                    brier = float(cal.brier_error)
+                    if prev_brier is not None and abs(brier - prev_brier) >= 0.12:
+                        kept += 1
+                        cases.append(
+                            ReflectiveCase(
+                                case_id=_case_id("cal-shift", cal.step, focal_id),
+                                target_slot="likelihood_modulator.py",
+                                category="epistemic_shift_turning_point",
+                                summary=(
+                                    f"Belief calibration shifted sharply at step {cal.step} "
+                                    f"({prev_brier:.3f} -> {brier:.3f}); review likelihood weights."
+                                ),
+                                step=int(cal.step),
+                                severity=0.60 if brier > prev_brier else 0.45,
+                                evidence=(f"delta_brier={brier - prev_brier:+.3f}",),
+                                metadata={"source": "cognitive_trace"},
+                            )
+                        )
+                    prev_brier = brier
+                for breach in cognitive_trace.observed_opponent_breaches:
+                    b_step = int(breach.get("step", 0))
+                    kept += 1
+                    cases.append(
+                        ReflectiveCase(
+                            case_id=_case_id("breach-tp", b_step, breach.get("actor_id", "")),
+                            target_slot="likelihood_modulator.py",
+                            category="commitment_breach_turning_point",
+                            summary=(
+                                f"Observed commitment breach by {breach.get('actor_id', 'opponent')} "
+                                f"at step {b_step}; update credibility discounting."
+                            ),
+                            step=b_step,
+                            severity=0.70,
+                            evidence=(str(breach.get("summary", "")),),
+                            metadata={"source": "cognitive_trace"},
+                        )
+                    )
+                for turn in cognitive_trace.planner_turns:
+                    if turn.dominated_ids and turn.surviving_ids:
+                        kept += 1
+                        cases.append(
+                            ReflectiveCase(
+                                case_id=_case_id("frontier-tp", turn.step, turn.stage_id),
+                                target_slot="frontier_policy.py",
+                                category="frontier_pruning_turning_point",
+                                summary=(
+                                    f"Frontier shield pruned {len(turn.dominated_ids)}/{turn.candidates_total} "
+                                    f"actions at step {turn.step} ({turn.stage_id})."
+                                ),
+                                step=int(turn.step),
+                                severity=0.50,
+                                evidence=(f"selected={turn.selected_action_id}",),
+                                metadata={"source": "cognitive_trace"},
+                            )
+                        )
+                        if kept >= 8:
+                            break
             preflight_cases, preflight_issues = self._preflight_cases(cognitive_trace)
             issue_count = preflight_issues
             cases.extend(preflight_cases)
@@ -619,8 +681,13 @@ class EpistemicCritic:
                         metadata={"stage_id": turn.stage_id},
                     )
                 )
+            coordinated = str(turn.coordinated_action_id or "")
+            is_coordinated = bool(
+                coordinated and turn.selected_action_id == coordinated
+            )
             if (
-                turn.fallback_used
+                not is_coordinated
+                and turn.fallback_used
                 and surviving
                 and turn.selected_action_id
                 and turn.selected_action_id not in surviving
@@ -642,7 +709,8 @@ class EpistemicCritic:
                     )
                 )
             if (
-                turn.fallback_used
+                not is_coordinated
+                and turn.fallback_used
                 and turn.selected_action_id
                 and turn.selected_action_id in dominated
             ):

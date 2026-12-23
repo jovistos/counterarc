@@ -28,7 +28,7 @@ from counterarc.core.epistemic_ir import (
 from counterarc.core.genome_schema import HarnessGenome
 from counterarc.core.llm import LLMClient
 from counterarc.core.ports import TurnContext
-from counterarc.core.sandbox import SandboxedSlotRunner
+from counterarc.core.sandbox import SandboxedSlotRunner, SandboxExecutionError
 
 from .belief_tracker import HeterogeneousBeliefTracker
 from .coordinator import SymmetryCoordinator
@@ -220,6 +220,14 @@ class CounterArcAgent:
                         event_group=event_group,
                         recent_breach_actors=breach_actors,
                     )
+                except SandboxExecutionError as exc:
+                    self.counters["reasoning_fallbacks"] = (
+                        self.counters.get("reasoning_fallbacks", 0) + 1
+                    )
+                    slot_label = exc.slot_name or "likelihood_modulator.py"
+                    self.slot_errors.append(
+                        f"{slot_label}: {type(exc).__name__}: {exc}"
+                    )
                 except (KeyError, TypeError, ValueError) as exc:
                     self.counters["reasoning_fallbacks"] = (
                         self.counters.get("reasoning_fallbacks", 0) + 1
@@ -256,6 +264,7 @@ class CounterArcAgent:
                 dominated_ids=selection.dominated_ids,
                 surviving_ids=selection.surviving_ids,
                 selected_action_id=selection.action_id,
+                coordinated_action_id=selection.coordination_action,
                 fallback_used=bool(selection.fallback_used),
                 selected_risk=float(selected.expected_risk) if selected is not None else 0.0,
                 selected_continuation=(
@@ -299,6 +308,11 @@ class CounterArcAgent:
                 brief = self.persuasion.frame(
                     step=step,
                     candidates=legal_actions,
+                    options=(
+                        context.communication_goals
+                        if context.communication_goals
+                        else None
+                    ),
                     intent=prepared.intent,
                     prepared_turn=prepared,
                     planning=planning,
@@ -351,6 +365,10 @@ class CounterArcAgent:
         if outcome.sanitized:
             self.counters["verification_sanitizations"] = (
                 self.counters.get("verification_sanitizations", 0) + 1
+            )
+        if outcome.is_fallback:
+            self.counters["speech_fallbacks"] = (
+                self.counters.get("speech_fallbacks", 0) + 1
             )
         return outcome
 

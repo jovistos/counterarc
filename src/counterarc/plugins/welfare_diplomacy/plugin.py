@@ -51,6 +51,7 @@ from counterarc.core.epistemic_ir import (
     CommitmentEffectSpec,
     CommitmentObservedOp,
     EpistemicSeed,
+    GoalOption,
     GroupSpaceSpec,
     MarkovTransitionOp,
     ObservationEvent,
@@ -244,7 +245,8 @@ class WelfareDiplomacyEnvPlugin:
         effective_seed = 0 if seed is None else int(seed)
         if preset is not None:
             base = dict(preset)
-            if seed is not None:
+            # Preserve preset["seed"] across duplicate-deal rotations for CRN.
+            if base.get("seed") is None and seed is not None:
                 base["seed"] = effective_seed
         else:
             base = generate_presets(1, variant=variant, seed=effective_seed)[0]
@@ -1008,7 +1010,6 @@ class WelfareDiplomacyEnvPlugin:
                     "build_count": build_count,
                     "adjacent_enemy_exposure": adj_exposure,
                     "immediate_wp": immediate_wp,
-                    "signal_value": 0.03 * vol_disbands if not is_final_year else 0.0,
                     "catastrophic": catastrophic,
                     "domain_features": leaf_features_a,
                 },
@@ -1219,7 +1220,6 @@ class WelfareDiplomacyEnvPlugin:
                 "threatened_own_guarded": threatened_guarded,
                 "support_orders": support_orders,
                 "cross_power_supports": cross_supports,
-                "signal_value": 0.02 * cross_supports - 0.04 * enemy_targets,
                 "domain_features": leaf_features_m,
             },
         )
@@ -1237,6 +1237,9 @@ class WelfareDiplomacyEnvPlugin:
         step = int(stage.domain_context.get("step", stage.step))
 
         if phase in {_PHASE_BILATERAL, _PHASE_SUMMIT}:
+            # Clear stale revealed stances from prior order resolutions so press
+            # turns never re-score old Year t stances against drifted beliefs.
+            self._last_revealed_stances = {}
             return self._apply_press(stage, decisions, step=step)
         return self._apply_orders(stage, decisions, step=step)
 
@@ -1657,6 +1660,48 @@ class WelfareDiplomacyEnvPlugin:
     def advance_chance(self, stage: StageSpec) -> tuple[ObservationEvent, ...]:
         _ = stage
         return ()
+
+    def communication_goals(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[GoalOption, ...]:
+        if stage.channel is None and stage.modality not in {"communication", "joint"}:
+            return ()
+        actor = str(actor_id).upper()
+        recipient = str(stage.domain_context.get("recipient", "GLOBAL")).upper()
+        marginals = belief_view.marginals("focal") if belief_view is not None else {}
+        if recipient != "GLOBAL" and recipient != actor:
+            p_coop = float(marginals.get(recipient, {}).get("cooperative", 0.33))
+            p_expl = float(marginals.get(recipient, {}).get("exploitative", 0.33))
+            return (
+                GoalOption(
+                    goal_id=f"propose_dmz_{recipient}",
+                    description=f"Propose a verifiable mutual DMZ or border peace with {recipient}.",
+                    public_plausibility=max(0.20, min(0.95, 0.45 + 0.45 * p_coop)),
+                    focal_utility=0.75,
+                    evidence_entities=(recipient,),
+                    target_labels=("cooperative",),
+                ),
+                GoalOption(
+                    goal_id=f"deter_{recipient}",
+                    description=f"Signal firm deterrence to {recipient} without disclosing private directives.",
+                    public_plausibility=max(0.20, min(0.95, 0.40 + 0.45 * p_expl)),
+                    focal_utility=0.65,
+                    evidence_entities=(recipient,),
+                    target_labels=("exploitative",),
+                ),
+            )
+        return (
+            GoalOption(
+                goal_id="summit_peace_norm",
+                description="Promote regional stability and predictable border agreements in public summit press.",
+                public_plausibility=0.75,
+                focal_utility=0.60,
+            ),
+        )
 
     def ground_truth_labels(self) -> Mapping[str, str]:
         """Returns only latent stances already revealed by adjudicated orders."""

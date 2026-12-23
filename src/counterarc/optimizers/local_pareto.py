@@ -27,6 +27,7 @@ from counterarc.optimizers.protocol import (
     OptimizationConfig,
     OptimizationResult,
     ReflectiveCase,
+    evaluate_batch_feasibility,
 )
 
 
@@ -37,15 +38,37 @@ def _objective_vector(record: CandidateRecord, names: Sequence[str]) -> tuple[fl
     return tuple(float(values.get(name, record.score)) for name in names)
 
 
+def _feasibility_of(record: CandidateRecord) -> tuple[bool, float]:
+    feasible = bool(record.metadata.get("feasible", True))
+    violation = float(
+        dict(record.metadata.get("feasibility", {})).get("total_violation", 0.0)
+    )
+    return feasible, violation
+
+
 def _is_pareto_dominated(
     candidate: CandidateRecord,
     others: Sequence[CandidateRecord],
     names: Sequence[str],
 ) -> bool:
+    cand_feasible, cand_violation = _feasibility_of(candidate)
     vector = _objective_vector(candidate, names)
     for other in others:
         if other is candidate:
             continue
+        other_feasible, other_violation = _feasibility_of(other)
+        # Deb's lexicographic feasibility rules:
+        # 1. Any feasible candidate strictly dominates any infeasible one.
+        if other_feasible and not cand_feasible:
+            return True
+        if cand_feasible and not other_feasible:
+            continue
+        # 2. Between two infeasible candidates, smaller total violation dominates.
+        if not cand_feasible and not other_feasible:
+            if other_violation < cand_violation - 1e-12:
+                return True
+            if cand_violation < other_violation - 1e-12:
+                continue
         other_vector = _objective_vector(other, names)
         if all(right >= left for left, right in zip(vector, other_vector, strict=True)) and any(
             right > left for left, right in zip(vector, other_vector, strict=True)
@@ -159,6 +182,7 @@ class LocalParetoBackend:
         generation: int,
         parent_ids: Sequence[str],
         val_evaluation: BatchEvalResult | None = None,
+        allow_stub_speech_fallback: bool = False,
     ) -> CandidateRecord:
         scored_eval = val_evaluation if val_evaluation is not None else evaluation
         objectives = dict(scored_eval.aggregate_objectives)
@@ -168,10 +192,19 @@ class LocalParetoBackend:
         if self.archive is None:
             self._index += 1
         meta = dict(evaluation.metadata)
+        feasibility = evaluate_batch_feasibility(
+            scored_eval,
+            allow_stub_speech_fallback=(
+                allow_stub_speech_fallback or bool(meta.get("allow_stub_speech_fallback", False))
+            ),
+        )
+        meta["feasibility"] = feasibility.as_dict()
+        meta["feasible"] = bool(feasibility.feasible)
         if val_evaluation is not None:
             meta["train_score"] = float(evaluation.primary_score)
             meta["train_objectives"] = dict(evaluation.aggregate_objectives)
             meta["val_score"] = float(val_evaluation.primary_score)
+            meta["val_objectives"] = dict(val_evaluation.aggregate_objectives)
         return CandidateRecord(
             candidate_id=candidate_id,
             genome=genome,
@@ -234,6 +267,7 @@ class LocalParetoBackend:
 
         slots = tuple(config.target_slots)
         has_val = bool(config.val_scenarios)
+        allow_stub_fb = bool(config.metadata.get("allow_stub_speech_fallback", False))
         initial_eval = evaluate(initial_genome, config.scenarios)
         initial_val = (
             evaluate(initial_genome, config.val_scenarios) if has_val else None
@@ -245,6 +279,7 @@ class LocalParetoBackend:
             generation=0,
             parent_ids=initial_genome.parent_ids,
             val_evaluation=initial_val,
+            allow_stub_speech_fallback=allow_stub_fb,
         )
         initial_ref = self._archive_candidate(initial_record, initial_eval)
         if initial_ref is not None:
@@ -306,6 +341,7 @@ class LocalParetoBackend:
                 generation=generation,
                 parent_ids=child.parent_ids,
                 val_evaluation=child_val,
+                allow_stub_speech_fallback=allow_stub_fb,
             )
             try:
                 proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]

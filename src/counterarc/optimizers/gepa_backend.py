@@ -8,6 +8,7 @@ GEPA therefore requires changes here and nowhere else.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,7 @@ from counterarc.optimizers.protocol import (
     OptimizationResult,
     ReflectiveCase,
     ScenarioResult,
+    evaluate_batch_feasibility,
 )
 
 
@@ -134,6 +136,7 @@ class GepaEvolutionBackend:
         self._base_slots: Mapping[str, str] = {}
         self._generation_counter = 0
         self._archive_index = 0
+        self._feasibility_by_genome_id: dict[str, dict[str, Any]] = {}
         if archive is not None:
             indices: list[int] = []
             for row in archive.ledger():
@@ -242,6 +245,40 @@ class GepaEvolutionBackend:
     ) -> None:
         if self.archive is None:
             return
+        # Log per-call minibatch evaluations separately in eval_calls.jsonl so
+        # noisy 2-deal minibatches do not pollute TraceArchive/ledger.jsonl.
+        try:
+            eval_log = Path(self.archive.root) / "eval_calls.jsonl"
+            eval_log.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "generation": int(generation),
+                "genome_id": genome.genome_id,
+                "num_scenarios": len(evaluated.scenarios),
+                "primary_score": float(evaluated.primary_score),
+                "objectives": dict(evaluated.aggregate_objectives),
+            }
+            with eval_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        except OSError:
+            pass
+        allow_stub_fb = bool(
+            self._config.metadata.get("allow_stub_speech_fallback", False)
+            if self._config is not None
+            else False
+        )
+        feasibility = evaluate_batch_feasibility(
+            evaluated, allow_stub_speech_fallback=allow_stub_fb
+        )
+        self._feasibility_by_genome_id[genome.genome_id] = feasibility.as_dict()
+        # Never write 2-deal minibatches to TraceArchive/ledger.jsonl even when
+        # val_scenarios is omitted (in which case val defaults to trainset).
+        val_size = (
+            len(self._config.val_scenarios or self._config.scenarios)
+            if self._config is not None
+            else 0
+        )
+        if val_size > 0 and len(evaluated.scenarios) < val_size:
+            return
         objectives = dict(evaluated.aggregate_objectives)
         if not objectives:
             objectives = {"score": float(evaluated.primary_score)}
@@ -255,7 +292,12 @@ class GepaEvolutionBackend:
                 metrics_by_faction=evaluated.metrics_by_faction,
                 postmortems=evaluated.reflective_cases,
                 worlds=evaluated.worlds,
-                metadata={"backend": "gepa", **dict(evaluated.metadata)},
+                metadata={
+                    "backend": "gepa",
+                    "feasible": bool(feasibility.feasible),
+                    "feasibility": feasibility.as_dict(),
+                    **dict(evaluated.metadata),
+                },
                 overwrite=False,
             )
         except FileExistsError:
@@ -390,9 +432,8 @@ class GepaEvolutionBackend:
         optimize = _gepa_optimize()
         train = list(config.scenarios)
         val = list(config.val_scenarios) if config.val_scenarios else train
-        max_calls = config.max_metric_calls or self.max_metric_calls or max(
-            len(train) * max(2, config.generations),
-            len(train) * 2,
+        max_calls = config.max_metric_calls or self.max_metric_calls or (
+            len(val) + max(1, config.generations) * (max(1, config.reflection_batch_size) + len(val))
         )
         active_slots = tuple(
             slot
@@ -488,6 +529,9 @@ class GepaEvolutionBackend:
                     for parent in raw_parents
                     if isinstance(parent, int)
                 )
+            feas_info = self._feasibility_by_genome_id.get(
+                genome.genome_id, {"feasible": True, "total_violation": 0.0, "violations": {}}
+            )
             records.append(
                 CandidateRecord(
                     candidate_id=f"gepa-cand-{index:03d}",
@@ -496,7 +540,11 @@ class GepaEvolutionBackend:
                     score=score,
                     generation=index,
                     parent_ids=parent_ids,
-                    metadata={"backend": "gepa"},
+                    metadata={
+                        "backend": "gepa",
+                        "feasible": bool(feas_info.get("feasible", True)),
+                        "feasibility": feas_info,
+                    },
                 )
             )
         _ = initial_genome, config

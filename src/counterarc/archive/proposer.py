@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -23,6 +24,7 @@ from counterarc.core.genome_schema import (
 )
 from counterarc.core.sandbox import SandboxValidator
 
+from .rung0_gate import Rung0BehavioralGate, normalized_python_ast_hash
 from .store import TraceArchive
 
 
@@ -59,6 +61,7 @@ class MetaHarnessProposer:
         max_slot_chars: int = 8_000,
         max_case_chars: int = 650,
         max_tokens: int | None = 4096,
+        rung0_gate: Rung0BehavioralGate | None = None,
     ) -> None:
         self.client = client
         self.archive = archive
@@ -70,6 +73,10 @@ class MetaHarnessProposer:
         self.max_slot_chars = int(max_slot_chars)
         self.max_case_chars = int(max_case_chars)
         self.max_tokens = max_tokens
+        payload_bank = archive.read_payload_bank() if archive is not None else {}
+        self.rung0_gate = rung0_gate or Rung0BehavioralGate(
+            schema=schema, payload_bank=payload_bank
+        )
         self._archive_reads = 0
         self._rejected: set[str] = set(archive.rejected_signatures()) if archive is not None else set()
         self.last_validation_errors: dict[str, tuple[str, ...]] = {}
@@ -323,15 +330,20 @@ class MetaHarnessProposer:
                     + f"\n\n- Reflection {int(generation)}: {lesson}\n"
                 )
             else:
-                lesson = (
-                    _truncate(slot_cases[0].summary.replace("\n", " "), 120)
-                    if slot_cases
-                    else "Keep feature extraction conservative and evidence grounded."
-                )
-                result[slot] = (
-                    current.rstrip()
-                    + f"\n\n# Reflection {int(generation)}: {lesson}\n"
-                )
+                # Never emit comment-only Python no-ops; perturb a numeric literal
+                # deterministically for offline stub smoke runs when possible.
+                def _bump_float(match: re.Match[str]) -> str:
+                    val = float(match.group(0))
+                    if val == 0.0:
+                        return match.group(0)
+                    delta = 0.01 * ((int(generation) % 5) + 1)
+                    sign = 1.0 if (int(generation) % 2 == 0) else -1.0
+                    updated = val * (1.0 + sign * delta)
+                    return f"{updated:.6f}"
+
+                perturbed = re.sub(r"(?<![A-Za-z0-9_])0?\.\d+(?![A-Za-z0-9_])", _bump_float, current, count=1)
+                if perturbed != current and normalized_python_ast_hash(perturbed) != normalized_python_ast_hash(current):
+                    result[slot] = perturbed
         return result
 
     def _validate_slot(self, slot: str, text: str) -> tuple[bool, tuple[str, ...]]:
@@ -364,7 +376,13 @@ class MetaHarnessProposer:
             if not isinstance(value, str):
                 continue
             candidate = value.strip("\n")
-            if not candidate or candidate == str(genome.slots.get(slot, "")):
+            current = str(genome.slots.get(slot, ""))
+            if not candidate or candidate == current:
+                continue
+            if slot.endswith(".py") and normalized_python_ast_hash(candidate) == normalized_python_ast_hash(current):
+                self.last_validation_errors[slot] = (
+                    "no-op Python mutation: normalized AST is identical to parent",
+                )
                 continue
             ok, errors = self._validate_slot(slot, candidate)
             if ok:
@@ -412,6 +430,9 @@ class MetaHarnessProposer:
         generation: int = 0,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, str]:
+        # Reset archive read budget per propose() invocation so Gen 3+ keeps
+        # seeing Pareto elites, diffs, and failure turning points.
+        self._archive_reads = 0
         active_genome = (
             genome if isinstance(genome, HarnessGenome) else HarnessGenome.from_dict(genome)
         )
@@ -423,6 +444,8 @@ class MetaHarnessProposer:
         prompt = self._build_prompt(active_genome, clean_cases, active_slots, generation)
         if metadata:
             prompt += "\nCONTEXT: " + _truncate(json.dumps(dict(metadata), sort_keys=True), 1200)
+        accumulated: dict[str, str] = {}
+        remaining_slots: tuple[str, ...] = active_slots
         for _attempt in range(self.max_attempts):
             attempt_prompt = prompt
             if self.last_validation_errors:
@@ -432,17 +455,52 @@ class MetaHarnessProposer:
                 ]
                 attempt_prompt = (
                     prompt
-                    + "\n\nPREVIOUS ATTEMPT FAILED VALIDATION (fix and return all requested slots):\n"
+                    + "\n\nPREVIOUS ATTEMPT FAILED VALIDATION (fix and return the failed slots):\n"
                     + "\n".join(err_lines)
                 )
             raw = self._call_model(attempt_prompt)
-            proposals = self._clean_proposals(active_genome, raw, active_slots)
-            if not proposals:
+            proposals = self._clean_proposals(active_genome, raw, remaining_slots)
+            accumulated.update(proposals)
+            failed_slots = tuple(
+                slot for slot in remaining_slots if slot in self.last_validation_errors
+            )
+            if failed_slots and (_attempt + 1) < self.max_attempts:
+                remaining_slots = failed_slots
                 continue
-            signature = self._signature(active_genome, proposals, active_slots)
+            if not accumulated:
+                continue
+            signature = self._signature(active_genome, accumulated, active_slots)
             if signature in self._rejected:
+                accumulated.clear()
+                remaining_slots = active_slots
                 continue
-            return proposals
+            cand_genome = active_genome.with_slots(
+                accumulated,
+                genome_id=f"{active_genome.genome_id}-rung0",
+                generation=generation + 1,
+            )
+            rung0 = self.rung0_gate.check(active_genome, cand_genome)
+            if not rung0.passed:
+                for inert in (rung0.inert_slots or remaining_slots):
+                    self.last_validation_errors[inert] = (rung0.reason,)
+                if (_attempt + 1) < self.max_attempts:
+                    remaining_slots = tuple(rung0.inert_slots or remaining_slots)
+                    for inert in remaining_slots:
+                        accumulated.pop(inert, None)
+                    continue
+                return {}
+            return accumulated
+        if accumulated:
+            return accumulated
+        # Offline stub fallback only; live LLM failures return {} instead of
+        # silently burning evaluation budgets on fake mutations.
+        if self.client is not None:
+            try:
+                client_is_stub = bool(self.client.is_stub)
+            except AttributeError:
+                client_is_stub = True
+            if not client_is_stub:
+                return {}
         fallback = self._fallback(active_genome, clean_cases, active_slots, generation)
         fallback = {
             slot: text
@@ -451,7 +509,6 @@ class MetaHarnessProposer:
         }
         signature = self._signature(active_genome, fallback, active_slots)
         if signature in self._rejected:
-            # A later generation still gets a unique comment marker.
             fallback = self._fallback(
                 active_genome, clean_cases, active_slots, generation + 1
             )

@@ -263,7 +263,7 @@ def extract_objectives(deal: DealEvaluationResult) -> tuple[float, dict[str, flo
         "Spies_WR": _faction_win_rate(deal, "spies"),
         "Assassin_Acc": _assassin_accuracy(deal),
         "Calibration_1_minus_Brier": (
-            1.0 if calibration is None else _clamp01(calibration)
+            0.0 if calibration is None else _clamp01(calibration)
         ),
         "Clean_Draft_Rate": _clamp01(deal.candidate.clean_speech_rate),
     }

@@ -182,6 +182,16 @@ class _SpeechEnv:
         _ = (actor_id, stage)
         return None
 
+    def communication_goals(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: Any | None = None,
+    ) -> tuple[Any, ...]:
+        _ = (actor_id, stage, belief_view)
+        return ()
+
     def apply(
         self, decisions: Sequence[TurnDecision]
     ) -> tuple[ObservationEvent, ...]:

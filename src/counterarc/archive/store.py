@@ -418,6 +418,31 @@ class TraceArchive:
         payload = json.loads(self.metagame_path.read_text(encoding="utf-8"))
         return payload if isinstance(payload, dict) else {}
 
+    # -- Rung-0 payload bank -------------------------------------------
+    def write_payload_bank(
+        self, payloads_by_slot: Mapping[str, Sequence[Mapping[str, Any]]]
+    ) -> Path:
+        path = self.root / "payload_bank.json"
+        serializable = {
+            str(slot): [dict(item) for item in items]
+            for slot, items in payloads_by_slot.items()
+        }
+        _write_json(path, serializable)
+        return path
+
+    def read_payload_bank(self) -> dict[str, list[dict[str, Any]]]:
+        path = self.root / "payload_bank.json"
+        if not path.is_file():
+            return {}
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(slot): [dict(item) for item in items if isinstance(item, Mapping)]
+            for slot, items in raw.items()
+            if isinstance(items, list)
+        }
+
     # -- Rejected-diff memory ------------------------------------------
     def record_rejected_diff(self, signature: str, *, metadata: Mapping[str, Any] | None = None) -> None:
         with self.rejected_path.open("a", encoding="utf-8") as handle:

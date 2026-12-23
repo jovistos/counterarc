@@ -58,6 +58,7 @@ class SpeechDraft:
 
     text: str
     speech_acts: tuple[SpeechActSpec, ...] = ()
+    is_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ class SpeechOutcome:
     scorecard: VerificationScorecard | None = None
     candidates: tuple[str, ...] = ()
     sanitized: bool = False
+    is_fallback: bool = False
     speech_acts: tuple[SpeechActSpec, ...] = ()
     commitments: tuple[CommitmentRecord, ...] = ()
     trace: SpeechTurnTrace | None = None
@@ -81,6 +83,7 @@ class _Accepted:
     attempts: tuple[PreflightAttemptTrace, ...]
     speech_acts: tuple[SpeechActSpec, ...]
     sanitized: bool
+    is_fallback: bool = False
     commitments: tuple[CommitmentRecord, ...] = ()
     overflow: int = 0
 
@@ -265,17 +268,20 @@ class VerifiedSpeechPipeline:
                         temperature=0.0 if index == 0 else 0.7,
                     )
             except Exception:  # noqa: BLE001 - offline fallback must never crash a match
-                drafts.append(SpeechDraft(text=_SAFE_FALLBACK_SPEECH))
+                drafts.append(SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True))
                 continue
             payload = self._extract_json(raw_content)
             speech = _SAFE_FALLBACK_SPEECH
             acts: tuple[SpeechActSpec, ...] = ()
+            is_fallback = True
             if isinstance(payload, Mapping):
                 raw_speech = payload.get("speech")
                 if isinstance(raw_speech, str) and raw_speech.strip():
                     speech = raw_speech.strip()
-                acts = self._parse_speech_acts(payload.get("speech_acts"))
-            drafts.append(SpeechDraft(text=speech, speech_acts=acts))
+                    is_fallback = False
+                if not is_fallback:
+                    acts = self._parse_speech_acts(payload.get("speech_acts"))
+            drafts.append(SpeechDraft(text=speech, speech_acts=acts, is_fallback=is_fallback))
         return drafts
 
     # -- Preflight ------------------------------------------------------
@@ -318,13 +324,28 @@ class VerifiedSpeechPipeline:
             )
             outcome.attempts.extend(attempts)
             if scorecard.passed:
+                verified_acts: tuple[SpeechActSpec, ...] = ()
+                if not draft.is_fallback and draft.speech_acts:
+                    acts_text = " ".join(
+                        f"{act.predicate} {act.polarity} {' '.join(act.target_ids)} {act.summary}"
+                        for act in draft.speech_acts
+                    )
+                    acts_card = verifier.verify_draft(
+                        prepared.context,
+                        acts_text,
+                        source_text=query.text,
+                        observer_povs=observer_povs,
+                    )
+                    if acts_card.passed:
+                        verified_acts = draft.speech_acts
                 outcome.accepted.append(
                     _Accepted(
                         text=text,
                         scorecard=scorecard,
                         attempts=tuple(attempts),
-                        speech_acts=draft.speech_acts,
+                        speech_acts=verified_acts,
                         sanitized=sanitized,
+                        is_fallback=bool(draft.is_fallback),
                     )
                 )
                 continue
@@ -370,8 +391,10 @@ class VerifiedSpeechPipeline:
                         text=fallback,
                         scorecard=fallback_scorecard,
                         attempts=tuple(attempts),
-                        speech_acts=draft.speech_acts,
+                        # Never carry raw pre-verification speech_acts past a failed draft.
+                        speech_acts=(),
                         sanitized=True,
+                        is_fallback=True,
                     )
                 )
                 continue
@@ -380,8 +403,10 @@ class VerifiedSpeechPipeline:
                     text=repaired,
                     scorecard=repaired_scorecard,
                     attempts=tuple(attempts),
-                    speech_acts=draft.speech_acts,
+                    # Never carry raw pre-verification speech_acts past a failed draft.
+                    speech_acts=(),
                     sanitized=True,
+                    is_fallback=(repaired == _SAFE_FALLBACK_SPEECH),
                 )
             )
         return outcome
@@ -420,6 +445,7 @@ class VerifiedSpeechPipeline:
             attempts=accepted.attempts,
             speech_acts=accepted.speech_acts,
             sanitized=accepted.sanitized,
+            is_fallback=accepted.is_fallback,
             commitments=ordered[:clean_budget],
             overflow=overflow,
         )
@@ -457,7 +483,7 @@ class VerifiedSpeechPipeline:
                 prepared, step=int(step), stimulus=stimulus, brief=brief
             )
         if not drafts:
-            drafts = [SpeechDraft(text=_SAFE_FALLBACK_SPEECH)]
+            drafts = [SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True)]
         observer_povs: Sequence[POVSpec] | None = None
         if scope == "group":
             recipients = [
@@ -509,9 +535,10 @@ class VerifiedSpeechPipeline:
                 preflight_attempts=tuple(preflight.attempts),
                 committed_text="",
                 sanitized=True,
+                is_fallback=True,
                 emitted_commitments=0,
             )
-            return SpeechOutcome(text="", trace=trace)
+            return SpeechOutcome(text="", sanitized=True, is_fallback=True, trace=trace)
         best_score = max(score for score, _accepted in evaluated)
         winner = next(
             accepted for score, accepted in evaluated if score == best_score
@@ -543,6 +570,7 @@ class VerifiedSpeechPipeline:
             preflight_attempts=all_attempts,
             committed_text=winner.text,
             sanitized=bool(winner.sanitized),
+            is_fallback=bool(winner.is_fallback),
             emitted_commitments=len(winner.commitments),
         )
         return SpeechOutcome(
@@ -551,6 +579,7 @@ class VerifiedSpeechPipeline:
             scorecard=winner.scorecard,
             candidates=tuple(item.text for item in preflight.accepted),
             sanitized=bool(winner.sanitized),
+            is_fallback=bool(winner.is_fallback),
             speech_acts=speech_acts,
             commitments=winner.commitments,
             trace=trace,

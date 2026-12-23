@@ -165,7 +165,7 @@ def _objectives(deal: DealEvaluationResult) -> dict[str, float]:
         decode_acc = 0.5
 
     calibration = deal.candidate.brier_calibration
-    calibration_metric = 1.0 if calibration is None else _finite_unit(calibration)
+    calibration_metric = 0.0 if calibration is None else _finite_unit(calibration)
     clean_rate = _finite_unit(deal.candidate.clean_speech_rate)
     return {
         "Encryptor_WR": encryptor_wr,
