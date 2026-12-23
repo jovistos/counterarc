@@ -17,6 +17,7 @@ import math
 import multiprocessing
 import numbers
 import queue
+import re
 import signal
 import threading
 import time
@@ -436,6 +437,153 @@ def _contract_output_error(slot_spec: SlotSpec, output: Any) -> str | None:
     return None
 
 
+def _find_top_level_assignment(
+    tree: ast.Module, name: str
+) -> tuple[ast.Assign | ast.AnnAssign, ast.expr] | None:
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    return node, node.value
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == name and node.value is not None:
+                return node, node.value
+    return None
+
+
+def extract_slot_params(
+    code: str,
+) -> tuple[dict[str, float], dict[str, tuple[float, float]]] | None:
+    """Extracts ``(PARAMS, PARAM_BOUNDS)`` literals from Python slot source, if present."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return None
+    params_node = _find_top_level_assignment(tree, "PARAMS")
+    bounds_node = _find_top_level_assignment(tree, "PARAM_BOUNDS")
+    if params_node is None or bounds_node is None:
+        return None
+    try:
+        raw_params = ast.literal_eval(params_node[1])
+        raw_bounds = ast.literal_eval(bounds_node[1])
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(raw_params, Mapping) or not isinstance(raw_bounds, Mapping):
+        return None
+    params: dict[str, float] = {}
+    for key, val in raw_params.items():
+        if not isinstance(key, str) or isinstance(val, bool) or not isinstance(val, numbers.Real):
+            return None
+        fval = float(val)
+        if not math.isfinite(fval):
+            return None
+        params[key] = fval
+    bounds: dict[str, tuple[float, float]] = {}
+    for key, raw in raw_bounds.items():
+        if not isinstance(key, str) or not isinstance(raw, (tuple, list)) or len(raw) != 2:
+            return None
+        lo, hi = raw
+        if (
+            isinstance(lo, bool)
+            or isinstance(hi, bool)
+            or not isinstance(lo, numbers.Real)
+            or not isinstance(hi, numbers.Real)
+        ):
+            return None
+        lo_f, hi_f = float(lo), float(hi)
+        if not (math.isfinite(lo_f) and math.isfinite(hi_f)) or lo_f > hi_f:
+            return None
+        bounds[key] = (lo_f, hi_f)
+    if not set(params).issubset(bounds):
+        return None
+    return params, bounds
+
+
+def replace_slot_params(code: str, new_params: Mapping[str, float]) -> str:
+    """Replaces the literal ``PARAMS`` dict in Python slot source with ``new_params``."""
+    tree = ast.parse(code)
+    found = _find_top_level_assignment(tree, "PARAMS")
+    if found is None:
+        raise ValueError("slot source does not define a top-level PARAMS dict")
+    _stmt, val_node = found
+    raw_bytes = code.encode("utf-8")
+    raw_lines = re.findall(rb"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$", raw_bytes)
+
+    def _byte_offset(lineno: int, col: int) -> int:
+        return sum(len(raw_lines[i]) for i in range(lineno - 1)) + col
+
+    start = _byte_offset(int(val_node.lineno), int(val_node.col_offset))
+    end = _byte_offset(int(val_node.end_lineno or val_node.lineno), int(val_node.end_col_offset or 0))
+    items = [f'    "{key}": {float(value):.8g},' for key, value in new_params.items()]
+    rendered = ("{\n" + "\n".join(items) + "\n}").encode("utf-8")
+    return (raw_bytes[:start] + rendered + raw_bytes[end:]).decode("utf-8")
+
+
+def validate_params_header(tree: ast.Module) -> list[str]:
+    """Validates optional top-level ``PARAMS`` against ``PARAM_BOUNDS``."""
+    params_node = _find_top_level_assignment(tree, "PARAMS")
+    bounds_node = _find_top_level_assignment(tree, "PARAM_BOUNDS")
+    if params_node is None and bounds_node is None:
+        return []
+    if params_node is None or bounds_node is None:
+        return ["PARAMS and PARAM_BOUNDS must both be defined together"]
+    try:
+        raw_params = ast.literal_eval(params_node[1])
+    except (ValueError, TypeError):
+        return ["PARAMS must be a literal dict mapping str -> finite float"]
+    try:
+        raw_bounds = ast.literal_eval(bounds_node[1])
+    except (ValueError, TypeError):
+        return ["PARAM_BOUNDS must be a literal dict mapping str -> (low, high)"]
+    if not isinstance(raw_params, Mapping):
+        return ["PARAMS must be a dict mapping str -> finite float"]
+    if not isinstance(raw_bounds, Mapping):
+        return ["PARAM_BOUNDS must be a dict mapping str -> (low, high)"]
+    errors: list[str] = []
+    parsed_bounds: dict[str, tuple[float, float]] = {}
+    for key, raw in raw_bounds.items():
+        if not isinstance(key, str):
+            errors.append(f"PARAM_BOUNDS key {key!r} must be str")
+            continue
+        if not isinstance(raw, (tuple, list)) or len(raw) != 2:
+            errors.append(f"PARAM_BOUNDS[{key!r}] must be a (low, high) pair")
+            continue
+        lo, hi = raw
+        if (
+            isinstance(lo, bool)
+            or isinstance(hi, bool)
+            or not isinstance(lo, numbers.Real)
+            or not isinstance(hi, numbers.Real)
+        ):
+            errors.append(f"PARAM_BOUNDS[{key!r}] entries must be finite numbers")
+            continue
+        lo_f, hi_f = float(lo), float(hi)
+        if not (math.isfinite(lo_f) and math.isfinite(hi_f)):
+            errors.append(f"PARAM_BOUNDS[{key!r}] entries must be finite numbers")
+            continue
+        if lo_f > hi_f:
+            errors.append(f"PARAM_BOUNDS[{key!r}] has low ({lo_f}) > high ({hi_f})")
+            continue
+        parsed_bounds[key] = (lo_f, hi_f)
+    for key, val in raw_params.items():
+        if not isinstance(key, str):
+            errors.append(f"PARAMS key {key!r} must be str")
+            continue
+        if isinstance(val, bool) or not isinstance(val, numbers.Real) or not math.isfinite(float(val)):
+            errors.append(f"PARAMS[{key!r}] must be a finite float, got {val!r}")
+            continue
+        if key not in parsed_bounds:
+            errors.append(f"PARAMS[{key!r}] is missing from PARAM_BOUNDS")
+            continue
+        lo_f, hi_f = parsed_bounds[key]
+        fval = float(val)
+        if fval < lo_f or fval > hi_f:
+            errors.append(
+                f"PARAMS[{key!r}]={fval} is outside PARAM_BOUNDS[{key!r}]=({lo_f}, {hi_f})"
+            )
+    return errors
+
+
 class SandboxValidator:
     """Static validator for evolved pure-function Python slots."""
 
@@ -514,6 +662,7 @@ class SandboxValidator:
         for function_name in functions:
             if function_name.startswith("__"):
                 errors.append(f"dunder function {function_name!r} is not allowed")
+        errors.extend(validate_params_header(tree))
         return SandboxValidation(
             ok=not errors,
             errors=tuple(errors),
@@ -601,6 +750,7 @@ def _persistent_worker_entry(connection: Any) -> None:
     """Long-lived isolated worker loop avoiding per-call threaded fork()."""
     compiled_cache: dict[tuple[str, str], Any] = {}
     try:
+        connection.send(("ready", None))
         while True:
             try:
                 request = connection.recv()
@@ -652,6 +802,20 @@ class _WorkerHandle:
         )
         self.process.start()
         child_conn.close()
+        # Wait for the worker startup handshake separately from any per-call
+        # slot execution budget so cold spawns under concurrency never trigger
+        # spurious SandboxTimeoutError fallbacks.
+        if self.connection.poll(10.0):
+            try:
+                status, _payload = self.connection.recv()
+            except (EOFError, OSError):
+                status = "error"
+            if status != "ready":
+                self.close(force=True)
+                raise SandboxExecutionError("sandbox worker failed startup handshake")
+        else:
+            self.close(force=True)
+            raise SandboxTimeoutError("sandbox worker startup handshake timed out")
 
     def is_alive(self) -> bool:
         return bool(self.process.is_alive())
@@ -981,9 +1145,12 @@ __all__ = [
     "SandboxViolation",
     "SandboxedSlotRunner",
     "clamp",
+    "extract_slot_params",
     "lerp",
     "num",
+    "replace_slot_params",
     "safe_float",
     "saturate",
     "signed_saturate",
+    "validate_params_header",
 ]

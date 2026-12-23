@@ -12,7 +12,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
-from canonarc.tom import ConstraintSpace
+from canonarc.tom import BeliefSpace
 from pydantic import BaseModel, ConfigDict, Field
 
 from .channels import ObservationScope, SpeechActSpec
@@ -70,7 +70,7 @@ class GroupSpaceSpec:
     """Domain-agnostic specification for one auxiliary subgroup belief space."""
 
     space_id: str
-    space: ConstraintSpace
+    space: BeliefSpace
     members: frozenset[str] = field(default_factory=frozenset)
     kind: GroupSpaceKind = "own"
     role: GroupSpaceRole = "ally_audience"
@@ -105,8 +105,8 @@ class GroupSpaceSpec:
         if not isinstance(raw, Mapping):
             raise TypeError(f"expected GroupSpaceSpec or Mapping, got {type(raw).__name__}")
         space = raw.get("space")
-        if not isinstance(space, ConstraintSpace):
-            raise TypeError("group space mapping requires a ConstraintSpace under 'space'")
+        if not isinstance(space, BeliefSpace):
+            raise TypeError("group space mapping requires a BeliefSpace under 'space'")
         raw_members = raw.get("members") or ()
         if isinstance(raw_members, str):
             raw_members = (raw_members,)
@@ -125,8 +125,8 @@ class GroupSpaceSpec:
 class EpistemicSeed:
     """Initial belief spaces and fact vocabulary supplied by an environment."""
 
-    public_space: ConstraintSpace | None = None
-    focal_space: ConstraintSpace | None = None
+    public_space: BeliefSpace | None = None
+    focal_space: BeliefSpace | None = None
     group_spaces: tuple[GroupSpaceSpec, ...] = ()
     fact_predicates: tuple[str, ...] = ()
 
@@ -232,6 +232,7 @@ class PointLeafSpec(BaseModel):
     support: float = 1.0
     risk: float = 0.0
     terminal: bool = False
+    terminal_utility: float | None = None
     domain_features: dict[str, float] = Field(default_factory=dict)
 
 
@@ -278,6 +279,7 @@ class OutcomeBranchSpec(BaseModel):
     probability: float = 1.0
     approvals: dict[SeatId, bool] = Field(default_factory=dict)
     terminal: bool = False
+    terminal_utility: float | None = None
     leaf: LeafSpec = Field(
         default_factory=lambda: PointLeafSpec(),
     )

@@ -8,7 +8,9 @@ environment vocabulary.
 
 from __future__ import annotations
 
+import contextvars
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Any, cast
 
@@ -30,6 +32,7 @@ class MatchRecord:
     public_events: tuple[str, ...] = ()
     utterances_by_seat: Mapping[SeatId, tuple[str, ...]] = field(default_factory=dict)
     public_utterances_by_seat: Mapping[SeatId, tuple[str, ...]] = field(default_factory=dict)
+    group_utterances_by_seat: Mapping[SeatId, tuple[str, ...]] = field(default_factory=dict)
     communication_stages_seen: int = 0
     termination_reason: str = "terminated"
     worlds: Mapping[str, Any] = field(default_factory=dict)
@@ -38,6 +41,7 @@ class MatchRecord:
         default_factory=dict
     )
     mandatory_comm_stages_by_seat: Mapping[SeatId, int] = field(default_factory=dict)
+    ground_truth_labels: Mapping[str, Any] = field(default_factory=dict)
 
     def outcomes_for_seats(self, seats: Sequence[SeatId]) -> dict[SeatId, SeatOutcome]:
         return {
@@ -114,12 +118,40 @@ def _attach_calibration(trace: Any, points: tuple[CalibrationPoint, ...]) -> Any
     return replace(cast(Any, trace), calibration_points=tuple(points))
 
 
+def _validate_decision(
+    decision: Any,
+    *,
+    actor: str,
+    stage: StageSpec,
+    legal_ids: set[str],
+) -> TurnDecision:
+    if not isinstance(decision, TurnDecision):
+        raise TypeError(
+            f"agent {actor!r} returned {type(decision).__name__}, not TurnDecision"
+        )
+    if str(decision.actor_id) != actor:
+        raise ValueError(
+            f"agent {actor!r} returned a decision for {decision.actor_id!r}"
+        )
+    if str(decision.stage_id) != stage.stage_id:
+        raise ValueError(
+            f"agent {actor!r} returned a decision for stage "
+            f"{decision.stage_id!r}, expected {stage.stage_id!r}"
+        )
+    if decision.action_id is not None and decision.action_id not in legal_ids:
+        raise ValueError(
+            f"agent {actor!r} chose illegal action {decision.action_id!r}"
+        )
+    return decision
+
+
 def drive_match(
     env: EpisodeEnv,
     agents: Mapping[SeatId, EpistemicParticipant],
     *,
     max_stages: int = 2_000,
     record_calibration: bool = True,
+    max_parallel_actors: int = 1,
 ) -> MatchRecord:
     """Drives an environment to termination while keeping every seat's view isolated."""
     participants = tuple(str(participant) for participant in env.participants())
@@ -131,6 +163,7 @@ def drive_match(
     public_events: list[str] = []
     utterances_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
     public_utterances_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
+    group_utterances_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
     communication_stages_seen = 0
     mandatory_comm_stages_by_seat: dict[str, int] = {seat: 0 for seat in participants}
     evaluator = CalibrationEvaluator() if record_calibration else None
@@ -157,9 +190,8 @@ def drive_match(
         if stage is None or stage.kind == "terminal" or stage.terminal:
             break
         if stage_count >= int(max_stages):
-            raise RuntimeError(
-                f"match did not terminate within {max_stages} stages at {stage.stage_id!r}"
-            )
+            termination_reason = "stage_limit"
+            break
         stage_count += 1
 
         decisions: tuple[TurnDecision, ...] = ()
@@ -173,7 +205,9 @@ def drive_match(
                 actor: agents[actor].belief_view()
                 for actor in actors
             }
-            resolved: list[TurnDecision] = []
+            # Pre-compute legal actions, communication goals, and contexts on the
+            # match thread so concurrent actor decide() calls never race on env state.
+            prepared: list[tuple[str, tuple[Any, ...], TurnContext, set[str]]] = []
             for actor in actors:
                 legal = tuple(
                     env.legal_actions(actor, stage, belief_view=views[actor])
@@ -193,26 +227,61 @@ def drive_match(
                     sanitizer=env.sanitizer_for(actor, stage),
                     communication_goals=comm_goals,
                 )
-                decision = agents[actor].decide(stage, legal, context=context)
-                if not isinstance(decision, TurnDecision):
-                    raise TypeError(
-                        f"agent {actor!r} returned {type(decision).__name__}, not TurnDecision"
-                    )
-                if str(decision.actor_id) != actor:
-                    raise ValueError(
-                        f"agent {actor!r} returned a decision for {decision.actor_id!r}"
-                    )
-                if str(decision.stage_id) != stage.stage_id:
-                    raise ValueError(
-                        f"agent {actor!r} returned a decision for stage "
-                        f"{decision.stage_id!r}, expected {stage.stage_id!r}"
-                    )
                 legal_ids = {candidate.action_id for candidate in legal}
-                if decision.action_id is not None and decision.action_id not in legal_ids:
-                    raise ValueError(
-                        f"agent {actor!r} chose illegal action {decision.action_id!r}"
+                prepared.append((actor, legal, context, legal_ids))
+
+            parallel_workers = min(max(1, int(max_parallel_actors)), len(prepared))
+            if stage.kind == "simultaneous" and parallel_workers > 1:
+                def _run_actor(
+                    ctx: contextvars.Context,
+                    actor_id: str,
+                    stage_spec: StageSpec,
+                    legal_tuple: tuple[Any, ...],
+                    turn_ctx: TurnContext,
+                ) -> TurnDecision:
+                    return ctx.run(
+                        agents[actor_id].decide,
+                        stage_spec,
+                        legal_tuple,
+                        context=turn_ctx,
                     )
-                resolved.append(decision)
+
+                with ThreadPoolExecutor(max_workers=parallel_workers) as pool:
+                    futures = [
+                        pool.submit(
+                            _run_actor,
+                            contextvars.copy_context(),
+                            actor,
+                            stage,
+                            legal,
+                            context,
+                        )
+                        for actor, legal, context, _legal_ids in prepared
+                    ]
+                    raw_decisions = [future.result() for future in futures]
+                resolved = [
+                    _validate_decision(
+                        raw_decision,
+                        actor=actor,
+                        stage=stage,
+                        legal_ids=legal_ids,
+                    )
+                    for raw_decision, (actor, _legal, _context, legal_ids) in zip(
+                        raw_decisions, prepared, strict=True
+                    )
+                ]
+            else:
+                resolved = []
+                for actor, legal, context, legal_ids in prepared:
+                    decision = agents[actor].decide(stage, legal, context=context)
+                    resolved.append(
+                        _validate_decision(
+                            decision,
+                            actor=actor,
+                            stage=stage,
+                            legal_ids=legal_ids,
+                        )
+                    )
             decisions = tuple(resolved)
             events = tuple(env.apply(decisions))
 
@@ -266,6 +335,8 @@ def drive_match(
             if scope == "public":
                 transcript.append(text)
                 public_utterances_by_seat.setdefault(actor, []).append(text)
+            else:
+                group_utterances_by_seat.setdefault(actor, []).append(text)
         for event in events:
             if event.actor_id is None or not event.utterance_text:
                 continue
@@ -279,6 +350,8 @@ def drive_match(
             if event.scope == "public":
                 transcript.append(text)
                 public_utterances_by_seat.setdefault(actor, []).append(text)
+            else:
+                group_utterances_by_seat.setdefault(actor, []).append(text)
 
         # Score predictive beliefs *before* ingesting the current stage's
         # observation batch so revealed labels never get scored against
@@ -299,6 +372,7 @@ def drive_match(
         steps_completed += 1
 
     raw_outcomes = dict(env.seat_outcomes())
+    final_ground_truth = dict(env.ground_truth_labels())
     seat_outcomes: dict[str, SeatOutcome] = {}
     worlds: dict[str, Any] = {}
     traces: dict[str, Any] = {}
@@ -336,12 +410,16 @@ def drive_match(
         public_utterances_by_seat={
             seat: tuple(lines) for seat, lines in public_utterances_by_seat.items()
         },
+        group_utterances_by_seat={
+            seat: tuple(lines) for seat, lines in group_utterances_by_seat.items()
+        },
         communication_stages_seen=communication_stages_seen,
         mandatory_comm_stages_by_seat=mandatory_comm_stages_by_seat,
         termination_reason=termination_reason if env.is_terminal() else "stage_limit",
         worlds=worlds,
         cognitive_traces=traces,
         calibration_points_by_seat=points_by_seat,
+        ground_truth_labels=final_ground_truth,
     )
 
 

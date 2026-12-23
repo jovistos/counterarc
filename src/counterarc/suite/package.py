@@ -74,6 +74,7 @@ class EnvironmentPackage:
     diagnostic_rules: tuple[DiagnosticRule, ...] = ()
     supports_communication: Callable[[Sequence[Mapping[str, Any]]], bool] = lambda _: True
     default_group_space_mode: GroupSpaceMode = "off"
+    exact_nash_conv: Callable[..., Mapping[str, Any]] | None = None
 
 
 __all__ = [

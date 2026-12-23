@@ -288,7 +288,43 @@ class ReflectiveCase:
 
 
 
-LIKELIHOOD_MODULATOR_PY = '''def modulate_observation(payload):
+LIKELIHOOD_MODULATOR_PY = '''PARAMS = {
+    "echo_penalty": 0.18,
+    "breach_boost_flag": 0.45,
+    "breach_boost_rate": 0.25,
+    "sharp_base": 0.80,
+    "sharp_diag": 0.30,
+    "sharp_surprise": 0.35,
+    "sharp_habit": 0.20,
+    "bias_base": 1.0,
+    "bias_surprise": 0.40,
+    "bias_breach": 0.35,
+    "bias_habit": 0.25,
+    "noise_rel": 0.10,
+    "noise_diag": 0.10,
+    "noise_echo": 0.40,
+    "decay_breach": 0.20,
+}
+
+PARAM_BOUNDS = {
+    "echo_penalty": (0.0, 1.0),
+    "breach_boost_flag": (0.0, 2.0),
+    "breach_boost_rate": (0.0, 2.0),
+    "sharp_base": (0.25, 2.5),
+    "sharp_diag": (0.0, 2.0),
+    "sharp_surprise": (0.0, 2.0),
+    "sharp_habit": (0.0, 2.0),
+    "bias_base": (0.25, 3.0),
+    "bias_surprise": (0.0, 2.0),
+    "bias_breach": (0.0, 2.0),
+    "bias_habit": (0.0, 2.0),
+    "noise_rel": (0.0, 0.5),
+    "noise_diag": (0.0, 0.5),
+    "noise_echo": (0.0, 0.9),
+    "decay_breach": (0.0, 0.5),
+}
+
+def modulate_observation(payload):
     if payload["is_actor_pinned"]:
         return {"evidence_sharpness": 0.0, "strategic_bias": 1.0, "noise_blend": 0.0}
     rel = payload["actor_reliability"]
@@ -296,34 +332,64 @@ LIKELIHOOD_MODULATOR_PY = '''def modulate_observation(payload):
     diag = clamp(max(payload["likelihood_spread"], payload["likelihood_tv_from_uniform"]), 0.0, 1.0)
     surprise = payload["table_surprise"] * t_rel
     habit = max(0.0, payload["consensus_excess"]) * rel
-    echo = 0.18 if (payload["is_repeat_actor"] or payload["is_repeat_table"]) else 0.0
-    breach_boost = 0.45 if payload["broke_recent_commitment"] else 0.25 * payload["actor_breach_rate"]
-    sharpness = clamp(0.80 + 0.30 * diag + 0.35 * surprise + breach_boost - 0.20 * habit - echo, 0.25, 4.0)
-    bias = clamp(1.0 + 0.40 * surprise + 0.35 * breach_boost - 0.25 * habit, 0.25, 4.0)
-    noise = clamp(0.10 * (1.0 - rel) + 0.10 * (1.0 - diag) + 0.40 * echo, 0.0, 0.95)
+    echo = PARAMS["echo_penalty"] if (payload["is_repeat_actor"] or payload["is_repeat_table"]) else 0.0
+    breach_boost = PARAMS["breach_boost_flag"] if payload["broke_recent_commitment"] else PARAMS["breach_boost_rate"] * payload["actor_breach_rate"]
+    sharpness = clamp(PARAMS["sharp_base"] + PARAMS["sharp_diag"] * diag + PARAMS["sharp_surprise"] * surprise + breach_boost - PARAMS["sharp_habit"] * habit - echo, 0.25, 4.0)
+    bias = clamp(PARAMS["bias_base"] + PARAMS["bias_surprise"] * surprise + PARAMS["bias_breach"] * breach_boost - PARAMS["bias_habit"] * habit, 0.25, 4.0)
+    noise = clamp(PARAMS["noise_rel"] * (1.0 - rel) + PARAMS["noise_diag"] * (1.0 - diag) + PARAMS["noise_echo"] * echo, 0.0, 0.95)
     return {
         "evidence_sharpness": sharpness,
         "strategic_bias": bias,
         "noise_blend": noise,
-        "mixture_decay": clamp(0.20 * breach_boost, 0.0, 0.50),
+        "mixture_decay": clamp(PARAMS["decay_breach"] * breach_boost, 0.0, 0.50),
     }
 '''
 
-LEAF_EVALUATOR_PY = '''def score_nonterminal_leaf(payload):
+LEAF_EVALUATOR_PY = '''PARAMS = {
+    "conf_base": 0.35,
+    "conf_slope": 0.65,
+    "risk_base": 1.15,
+    "risk_conf_relief": 0.15,
+}
+
+PARAM_BOUNDS = {
+    "conf_base": (0.0, 1.0),
+    "conf_slope": (0.0, 2.0),
+    "risk_base": (0.0, 3.0),
+    "risk_conf_relief": (0.0, 1.0),
+}
+
+def score_nonterminal_leaf(payload):
     value = payload["value"]
     conf = payload["confidence"]
     sup_w = payload["support_weight"]
     risk = payload["risk"]
-    conf_factor = 0.35 + 0.65 * conf
-    risk_penalty = risk * (1.15 - 0.15 * conf)
+    conf_factor = PARAMS["conf_base"] + PARAMS["conf_slope"] * conf
+    risk_penalty = risk * (PARAMS["risk_base"] - PARAMS["risk_conf_relief"] * conf)
     return value * conf_factor * sup_w - risk_penalty
 '''
 
-FRONTIER_POLICY_PY = '''def appraise_frontier(payload):
+FRONTIER_POLICY_PY = '''PARAMS = {
+    "conservatism_low": 0.75,
+    "conservatism_high": 1.0,
+    "pessimism_scale": 0.25,
+    "dominance_epsilon": 0.0,
+    "terminal_safety_penalty": 1.0,
+}
+
+PARAM_BOUNDS = {
+    "conservatism_low": (0.0, 1.0),
+    "conservatism_high": (0.0, 1.0),
+    "pessimism_scale": (0.0, 1.0),
+    "dominance_epsilon": (0.0, 2.0),
+    "terminal_safety_penalty": (0.0, 2.0),
+}
+
+def appraise_frontier(payload):
     actions = payload["actions"]
     uncertainty = clamp(0.5 * (payload["focal_entropy"] + payload["public_entropy"]), 0.0, 1.0)
-    conservatism = lerp(0.75, 1.0, uncertainty)
-    pessimism = 0.25 * conservatism
+    conservatism = lerp(PARAMS["conservatism_low"], PARAMS["conservatism_high"], uncertainty)
+    pessimism = PARAMS["pessimism_scale"] * conservatism
     scores = {}
     for action in actions:
         sig = lerp(action["unconditional_signal"], action["signal_lower"], pessimism)
@@ -331,26 +397,64 @@ FRONTIER_POLICY_PY = '''def appraise_frontier(payload):
         scores[action["action_id"]] = sig + cont
     return {
         "credal_conservatism": conservatism,
-        "dominance_epsilon": 0.0,
+        "dominance_epsilon": PARAMS["dominance_epsilon"],
         "pareto_axes": ["signal", "continuation", "safety"],
-        "terminal_safety_penalty": 1.0,
+        "terminal_safety_penalty": PARAMS["terminal_safety_penalty"],
         "protect_top_priority": False,
         "priority_scores": scores,
         "soft_veto_ids": [],
     }
 '''
 
-DISCOURSE_POLICY_PY = '''def appraise_discourse(payload):
+DISCOURSE_POLICY_PY = '''PARAMS = {
+    "plaus_base": 0.55,
+    "plaus_div": 0.25,
+    "plaus_a_ent": 0.15,
+    "plaus_f_cert": 0.15,
+    "assert_base": 0.70,
+    "assert_div": 0.35,
+    "assert_f_ent": 0.25,
+    "density_base": 0.65,
+    "density_div": 0.30,
+    "density_a_cert": 0.20,
+    "budget_base": 2.0,
+    "budget_breach": 1.5,
+    "budget_div": 1.0,
+    "budget_f_ent": 0.8,
+    "shift_pen_base": 0.40,
+    "shift_pen_div": 0.80,
+}
+
+PARAM_BOUNDS = {
+    "plaus_base": (0.0, 1.0),
+    "plaus_div": (-1.0, 1.0),
+    "plaus_a_ent": (-1.0, 1.0),
+    "plaus_f_cert": (-1.0, 1.0),
+    "assert_base": (0.0, 1.0),
+    "assert_div": (-1.0, 1.0),
+    "assert_f_ent": (-1.0, 1.0),
+    "density_base": (0.0, 1.0),
+    "density_div": (-1.0, 1.0),
+    "density_a_cert": (-1.0, 1.0),
+    "budget_base": (0.0, 4.0),
+    "budget_breach": (0.0, 4.0),
+    "budget_div": (0.0, 4.0),
+    "budget_f_ent": (0.0, 4.0),
+    "shift_pen_base": (0.0, 2.0),
+    "shift_pen_div": (0.0, 2.0),
+}
+
+def appraise_discourse(payload):
     div = clamp(payload["focal_audience_divergence"], 0.0, 1.0)
     f_ent = clamp(payload["focal_entropy"], 0.0, 1.0)
     a_ent = clamp(payload["audience_entropy"], 0.0, 1.0)
     breach = clamp(payload["listener_breach_rate"], 0.0, 1.0)
-    plaus_w = clamp(0.55 + 0.25 * div + 0.15 * a_ent - 0.15 * (1.0 - f_ent), 0.0, 1.0)
-    assertiveness = clamp(0.70 - 0.35 * div - 0.25 * f_ent, 0.0, 1.0)
-    density = clamp(0.65 - 0.30 * div + 0.20 * (1.0 - a_ent), 0.0, 1.0)
-    raw_budget = 2.0 - 1.5 * breach - 1.0 * div - 0.8 * f_ent
+    plaus_w = clamp(PARAMS["plaus_base"] + PARAMS["plaus_div"] * div + PARAMS["plaus_a_ent"] * a_ent - PARAMS["plaus_f_cert"] * (1.0 - f_ent), 0.0, 1.0)
+    assertiveness = clamp(PARAMS["assert_base"] - PARAMS["assert_div"] * div - PARAMS["assert_f_ent"] * f_ent, 0.0, 1.0)
+    density = clamp(PARAMS["density_base"] - PARAMS["density_div"] * div + PARAMS["density_a_cert"] * (1.0 - a_ent), 0.0, 1.0)
+    raw_budget = PARAMS["budget_base"] - PARAMS["budget_breach"] * breach - PARAMS["budget_div"] * div - PARAMS["budget_f_ent"] * f_ent
     budget = int(round(clamp(raw_budget, 0.0, 4.0)))
-    shift_pen = clamp(0.40 + 0.80 * div, 0.0, 2.0)
+    shift_pen = clamp(PARAMS["shift_pen_base"] + PARAMS["shift_pen_div"] * div, 0.0, 2.0)
     scores = {}
     for goal in payload["goals"]:
         if goal["undominated"]:
@@ -525,6 +629,7 @@ _LEAF_SAMPLES = (
         "risk": 0.1,
         "outcome": "continue",
         "branch_probability": 0.6,
+        "expected_info_gain": 0.0,
         "action_id": "call",
         "focal_id": "p0",
         "domain_features": {"round": 1},
@@ -537,6 +642,7 @@ _LEAF_SAMPLES = (
         "risk": 0.75,
         "outcome": "contested",
         "branch_probability": 0.4,
+        "expected_info_gain": 0.0,
         "action_id": "raise",
         "focal_id": "p0",
         "domain_features": {},
@@ -563,6 +669,7 @@ _FRONTIER_SAMPLE = {
             "total_value": 0.70,
             "expected_risk": 0.10,
             "expected_confidence": 0.90,
+            "expected_info_gain": 0.0,
             "terminal_transition": False,
             "domain_features": {"round": 1},
         },
@@ -584,6 +691,7 @@ _FRONTIER_SAMPLE = {
             "total_value": 0.48,
             "expected_risk": 0.20,
             "expected_confidence": 0.80,
+            "expected_info_gain": 0.0,
             "terminal_transition": False,
             "domain_features": {"round": 1},
         },
@@ -628,11 +736,11 @@ Guaranteed payload keys: action, actor_id, observer_id, space_kind, is_self_acto
 Allowed return keys: evidence_sharpness [0,4], strategic_bias [0.25,4], noise_blend [0,0.95], mixture_decay [0,0.5], label_multipliers str -> [0.1,10]."""
 
 LEAF_CONTRACT_DOC = """Pure function `score_nonterminal_leaf(payload: dict) -> float`.
-Core short-circuits all terminal actions/branches to 0.0 before calling this slot. Guaranteed keys: value, confidence, support, support_weight = 2*support/(1+support), risk, outcome, branch_probability, action_id, focal_id, domain_features. Return a finite float continuation utility (Core clamps to [-10, 10])."""
+Core bypasses this slot for terminal actions/branches (folding their declared `terminal_utility`, or 0.0 if omitted, along with terminal `risk` and `confidence` directly). Guaranteed keys: value, confidence, support, support_weight = 2*support/(1+support), risk, outcome, branch_probability, expected_info_gain, action_id, focal_id, domain_features. Return a finite float continuation utility (Core clamps to [-10, 10])."""
 
 FRONTIER_CONTRACT_DOC = """Pure function `appraise_frontier(payload: dict) -> dict`.
-Core removes catastrophic actions before calling this slot, always includes `continuation` as a Pareto axis, and applies the exact credal-interval dominance operator afterwards. Guaranteed keys: actions (list with action_id, unconditional_signal, signal_lower, signal_upper, public_exposure, ally_bonus, commitment_breaches, continuation_value, continuation_lower, continuation_upper, safety_value, total_value, expected_risk, expected_confidence, terminal_transition, domain_features), focal_id, focal_entropy, public_entropy.
-Returns: credal_conservatism [0,1], dominance_epsilon [0,10], pareto_axes subset of signal/continuation/safety including continuation, terminal_safety_penalty [0,2], protect_top_priority bool, priority_scores dict, soft_veto_ids list."""
+Core removes catastrophic actions before calling this slot, always includes `continuation` as a Pareto axis, and applies the exact credal-interval dominance operator afterwards. Guaranteed keys: actions (list with action_id, unconditional_signal, signal_lower, signal_upper, signal_width, public_exposure, ally_bonus, commitment_breaches, continuation_value, continuation_lower, continuation_upper, continuation_width, credal_width, safety_value, total_value, expected_risk, expected_confidence, expected_info_gain, terminal_transition, domain_features), focal_id, focal_entropy, public_entropy.
+Returns: credal_conservatism [0,1], dominance_epsilon [0,10], pareto_axes subset of signal/continuation/safety/exploration including continuation, terminal_safety_penalty [0,2], protect_top_priority bool, priority_scores dict, soft_veto_ids list."""
 
 DISCOURSE_CONTRACT_DOC = """Pure function `appraise_discourse(payload: dict) -> dict`.
 Core supplies focal_audience_divergence [0,1], focal_entropy [0,1], audience_entropy [0,1], listener_breach_rate [0,1], speaker_id, channel_id, channel_scope, recipients (list[str]), listener_reliability [0,1], undominated_action_count (int), top_action_credal_width (float), domain_context (dict), and goals (list with goal_id, undominated, focal_utility, public_plausibility). On bilateral group channels listener_breach_rate and listener_reliability describe only the channel recipients.
@@ -699,7 +807,7 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
                 "terminal_safety_penalty": (0.0, 2.0),
             },
             sequence_choices={
-                "pareto_axes": frozenset({"signal", "continuation", "safety"}),
+                "pareto_axes": frozenset({"signal", "continuation", "safety", "exploration"}),
             },
             required_sequence_items={
                 "pareto_axes": frozenset({"continuation"}),
@@ -774,8 +882,8 @@ GENOME_SLOT_CONTRACTS: Mapping[str, str] = MappingProxyType(
 HARNESS_ARCHITECTURE_OVERVIEW = """CounterArcAgent executes a 6-slot epistemic decision loop on top of CounterArc Core and canonarc.
 Every evolved Python slot runs in the Core sandbox with an identical pure-math prelude (`safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`).
 1. likelihood_modulator.py modulates step-level Bayesian evidence tempering (`evidence_sharpness`, `strategic_bias`, `noise_blend`), prior-mixture decay, and scale-normalized per-label tilts in HeterogeneousBeliefTracker. Core computes action telemetry including P1 opponent commitment-breach counts/rates and passes them in every payload.
-2. leaf_evaluator.py scores Core-normalized, guaranteed non-terminal outcome branches in SpeculativeSignalingPlanner. Core short-circuits terminal transitions to 0.0 and aggregates expected risk/confidence automatically.
-3. frontier_policy.py parameterizes Core's credal-interval Pareto dominance shield (`credal_conservatism`, `dominance_epsilon`, `pareto_axes` including mandatory `continuation`, `terminal_safety_penalty`, `protect_top_priority`, per-action `priority_scores`, and non-emptying `soft_veto_ids`).
+2. leaf_evaluator.py scores Core-normalized, guaranteed non-terminal outcome branches in SpeculativeSignalingPlanner. Core bypasses this slot for terminal actions/branches—folding their declared terminal_utility (default 0.0) directly—and aggregates expected risk/confidence automatically.
+3. frontier_policy.py parameterizes Core's credal-interval Pareto dominance shield (`credal_conservatism`, `dominance_epsilon`, `pareto_axes` subset of `signal`/`continuation`/`safety`/`exploration` including mandatory `continuation`, `terminal_safety_penalty`, `protect_top_priority`, per-action `priority_scores`, and non-emptying `soft_veto_ids`).
 4. discourse_policy.py appraises the rhetorical posture on communication stages from focal-vs-audience belief divergence, entropies, listener breach rates, and focal goal options. It returns plausibility weight, goal priorities, assertiveness, evidence density, a commitment budget, and an observer-shift penalty.
 5. strategic_playbook.md is injected under PLAYBOOK: into action selection and speech framing alongside POV timeline facts, calibrated posteriors, symmetry-coordinator roles, and the ranked undominated action frontier.
 6. persuasion_framer.md is injected ONLY on communication stages under PERSUASION FRAMING: alongside the credible-persuasion brief and the computed discourse posture. The two communication slots are automatically gated off on games whose decks expose no communication channel."""

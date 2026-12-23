@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 import numpy as np
 from canonarc.embedders import OllamaEmbedder, OpenAICompatibleEmbedder
-from canonarc.extractors import OpenAICompatibleExtractor, TokenUsage
+from canonarc.extractors import OpenAICompatibleExtractor, TokenUsage, load_dotenv
 
 Provider = Literal["deepseek", "gemini", "lmstudio", "openai", "stub"]
 StubResponder = Callable[[str, str | None], str | dict[str, Any]]
@@ -47,6 +47,10 @@ _stage_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 _session_var: contextvars.ContextVar[InferenceSession | None] = contextvars.ContextVar(
     "counterarc_llm_session", default=None
 )
+
+
+class BudgetExhaustedError(RuntimeError):
+    """Raised when an active :class:`ComputeBudget` cannot fund another API call."""
 
 
 @dataclass
@@ -101,12 +105,14 @@ class InferenceSession:
     budget: ComputeBudget = field(default_factory=ComputeBudget)
     usage: TokenUsage = field(default_factory=TokenUsage)
     stage_usage: dict[str, TokenUsage] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def record(self, usage: TokenUsage, stage: str) -> None:
-        self.usage.add(usage)
-        stage_usage = self.stage_usage.setdefault(str(stage), TokenUsage())
-        stage_usage.add(usage)
-        self.budget.add(usage)
+        with self._lock:
+            self.usage.add(usage)
+            stage_usage = self.stage_usage.setdefault(str(stage), TokenUsage())
+            stage_usage.add(usage)
+            self.budget.add(usage)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -197,11 +203,17 @@ class LLMClient:
                 **effort_kwargs,
             )
         else:
+            load_dotenv(dotenv_path)
             resolved_key = api_key or os.environ.get("OPENAI_API_KEY")
+            resolved_url = (
+                base_url
+                or os.environ.get("OPENAI_BASE_URL")
+                or "https://api.openai.com/v1"
+            )
             self._extractor = OpenAICompatibleExtractor(
                 model=model or "gpt-4o-mini",
                 api_key=resolved_key,
-                base_url=base_url or "https://api.openai.com/v1",
+                base_url=resolved_url,
                 temperature=self.temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
@@ -274,6 +286,20 @@ class LLMClient:
         temperature: float | None = None,
     ) -> tuple[str, TokenUsage]:
         """Return ``(json_text, usage)`` using the selected provider."""
+        active = _session_var.get()
+        if active is not None:
+            rem_calls = active.budget.remaining_calls
+            if rem_calls is not None and rem_calls <= 0:
+                raise BudgetExhaustedError(
+                    f"ComputeBudget call limit exhausted "
+                    f"({active.budget.calls}/{active.budget.max_calls})."
+                )
+            rem_tokens = active.budget.remaining_tokens
+            if rem_tokens is not None and rem_tokens <= 0:
+                raise BudgetExhaustedError(
+                    f"ComputeBudget token limit exhausted "
+                    f"({active.budget.total_tokens}/{active.budget.max_tokens})."
+                )
         if self._extractor is None:
             started = time.perf_counter()
             if self.stub_responder is not None:
@@ -434,6 +460,7 @@ def build_embedder(
 
 
 __all__ = [
+    "BudgetExhaustedError",
     "CachedEmbedder",
     "ComputeBudget",
     "InferenceSession",

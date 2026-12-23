@@ -138,10 +138,63 @@ class BaseParticipantMixin:
         return None
 
 
+@runtime_checkable
+class ProjectedFrontierEnv(Protocol):
+    """Optional sub-protocol for environments exposing projected action frontiers."""
+
+    def projected_frontier(
+        self,
+        actor_id: SeatId,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+        max_candidates: int | None = None,
+    ) -> tuple[ActionCandidate, ...]: ...
+
+
+@runtime_checkable
+class CheckpointableEnv(Protocol):
+    """Optional sub-protocol for omniscient harness checkpoints and replay."""
+
+    def clone_state(self) -> Any: ...
+
+    def restore_state(self, snapshot: Any) -> None: ...
+
+
+@runtime_checkable
+class InfoSetSimulatorEnv(Protocol):
+    """Optional sub-protocol for zero-leak determinized info-set lookahead."""
+
+    def determinize(
+        self,
+        actor_id: SeatId,
+        world_assignment: Mapping[str, str],
+        *,
+        seed: int | None = None,
+    ) -> EpisodeEnv: ...
+
+
+@runtime_checkable
+class CompositionalActionEnv(Protocol):
+    """Optional sub-protocol for environments with multi-part action synthesis."""
+
+    def action_components(
+        self,
+        actor_id: SeatId,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> Mapping[str, tuple[str, ...]]: ...
+
+
 __all__ = [
     "BaseParticipantMixin",
+    "CheckpointableEnv",
+    "CompositionalActionEnv",
     "DraftSanitizer",
     "EpisodeEnv",
     "EpistemicParticipant",
+    "InfoSetSimulatorEnv",
+    "ProjectedFrontierEnv",
     "TurnContext",
 ]

@@ -53,6 +53,7 @@ from .genome_schema import (
     SlotSpec,
 )
 from .llm import (
+    BudgetExhaustedError,
     CachedEmbedder,
     ComputeBudget,
     InferenceSession,
@@ -63,9 +64,13 @@ from .llm import (
 from .match import MatchRecord, drive_match, event_visible_to, observations_for_seat, stage_summary
 from .ports import (
     BaseParticipantMixin,
+    CheckpointableEnv,
+    CompositionalActionEnv,
     DraftSanitizer,
     EpisodeEnv,
     EpistemicParticipant,
+    InfoSetSimulatorEnv,
+    ProjectedFrontierEnv,
     TurnContext,
 )
 from .qbr import QuantalLikelihoodSynthesizer
@@ -85,13 +90,16 @@ __all__ = [
     "BaseParticipantMixin",
     "BeliefUpdateOp",
     "BeliefView",
+    "BudgetExhaustedError",
     "CachedEmbedder",
     "CalibrationEvaluator",
     "CalibrationPoint",
     "CalibrationSummary",
     "ChannelSpec",
+    "CheckpointableEnv",
     "CommitmentEffectSpec",
     "CommitmentObservedOp",
+    "CompositionalActionEnv",
     "ComputeBudget",
     "CoordinationSpec",
     "CredalLeafSpec",
@@ -108,6 +116,7 @@ __all__ = [
     "GroupSpaceSpec",
     "HarnessGenome",
     "InferenceSession",
+    "InfoSetSimulatorEnv",
     "LLMClient",
     "MarkovTransitionOp",
     "MatchRecord",
@@ -117,6 +126,7 @@ __all__ = [
     "PartitionCoordinationSpec",
     "PayoffKind",
     "PointLeafSpec",
+    "ProjectedFrontierEnv",
     "QuantalLikelihoodSynthesizer",
     "QuotaCoordinationSpec",
     "ReflectiveCase",
