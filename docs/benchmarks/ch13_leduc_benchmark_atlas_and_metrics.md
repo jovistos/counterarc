@@ -266,4 +266,4 @@ Testing CounterArc against an imperfect-information poker benchmark with an **ex
 
 ---
 
-**Previous**: [Chapter 12 — Understanding the Decrypto Benchmark: An Intuitive Guide to Metrics and Final Results](ch12_decrypto_benchmark_atlas_and_metrics.md) | **Back to Start**: [Preface & Overview](README.md)
+**Previous**: [Chapter 12 — Understanding the Decrypto Benchmark: An Intuitive Guide to Metrics and Final Results](ch12_decrypto_benchmark_atlas_and_metrics.md) | **Back to Start**: [Preface & Overview](../textbook/README.md)

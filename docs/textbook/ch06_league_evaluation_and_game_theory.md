@@ -4,7 +4,7 @@
 > After reading this chapter, you should be able to:
 > 1. Explain how topology-dispatched **seat/faction rotations** (`FactionSwapDesign`, `FocalFactionRotationDesign`, `ProfileTableDesign`) and strictly seat-scoped `PopulationAggregate`s eliminate deal luck and opponent contamination across 2-faction and $N$-faction games.
 > 2. Derive and compute the three paired statistical tests over duplicate deals: **exact two-sided McNemar**, **paired bootstrap confidence intervals**, and **exact/Monte-Carlo paired sign-flip randomization**.
-> 3. Formulate CounterArc v2's **`MetaGameLeague`**, contrasting exact primal-dual HiGHS LP **`ZeroSumMinimaxSolver`** (for `zero_sum`/`team_zero_sum`) with **`MaxEntropyCCESolver`** (minimum-regret LP + analytic-gradient SLSQP maximum-entropy Coarse Correlated Equilibrium for `general_sum`/`cooperative`).
+> 3. Formulate CounterArc's **`MetaGameLeague`**, contrasting exact primal-dual HiGHS LP **`ZeroSumMinimaxSolver`** (for `zero_sum`/`team_zero_sum`) with **`MaxEntropyCCESolver`** (minimum-regret LP + analytic-gradient SLSQP maximum-entropy Coarse Correlated Equilibrium for `general_sum`/`cooperative`).
 > 4. Explain how channel-aware **`FrozenListenerGate`** detects emergent steganography and suppressed mandatory speech strictly from candidate seats' public utterances.
 > 5. Define generalized per-faction unilateral regret (**`UnilateralRegretEvaluator`** / `ApproxNashConv`) and explain how **`ParallelMatchExecutor`** guarantees deterministic bit-identical offline execution across `--concurrency N`.
 
@@ -18,7 +18,7 @@
 
 Random deals in imperfect-information games carry huge structural variance: an Avalon deal may seat Merlin at the hammer; a Decrypto draw may contain near-synonym keywords; a Leduc hand may deal King-vs-Jack; a Diplomacy map may place one power between two neighbors.
 
-CounterArc v2 generalizes duplicate-bridge variance reduction to **arbitrary game topologies** (`league/rotation.py`). Every preset deal $d$ is evaluated through a **`RotationDesign`** that assigns each seat an `owner` (`"candidate"` or `"opponent"`) and `policy_id` while preserving the deal's hidden setup and faction layout:
+CounterArc generalizes duplicate-bridge variance reduction to **arbitrary game topologies** (`league/rotation.py`). Every preset deal $d$ is evaluated through a **`RotationDesign`** that assigns each seat an `owner` (`"candidate"` or `"opponent"`) and `policy_id` while preserving the deal's hidden setup and faction layout:
 
 | Rotation Design | Topology Applicability | How Each Deal $d$ Is Rotated |
 | :--- | :--- | :--- |
@@ -66,7 +66,7 @@ Because rotations within Deal $d$ share identical hidden cards, keywords, or map
 
 Paired rotations measure whether Candidate A beats *one opponent* B. During multi-generation evolution (`--mode psro`), who should our evolving candidate train against so it neither overfits to one fixed bot nor cycles endlessly in Rock–Paper–Scissors self-play?
 
-CounterArc v2 generalizes Policy-Space Response Oracles (PSRO) across **all four payoff topologies** inside **`MetaGameLeague`** (`league/metagame.py`):
+CounterArc generalizes Policy-Space Response Oracles (PSRO) across **all four payoff topologies** inside **`MetaGameLeague`** (`league/metagame.py`):
 
 ```mermaid
 flowchart LR
@@ -120,7 +120,7 @@ Averaging across all factions with at least one observation produces the composi
 
 When teammates evolve together, natural-language self-play can drift into covert ciphers (`"[S2!!] :: reject"`)—or, even sneakier, an agent can try to "ace" intelligibility checks by **refusing to speak at all**!
 
-CounterArc v2 makes **`FrozenListenerGate`** (`league/anti_cipher.py`) **channel-aware** and strictly seat-scoped:
+CounterArc makes **`FrozenListenerGate`** (`league/anti_cipher.py`) **channel-aware** and strictly seat-scoped:
 - `DuplicateMatchRunner` collects **only candidate seats' public utterances** (`record.public_utterances_by_seat[seat]`) alongside candidate seats' count of **mandatory communication stages seen** (`record.mandatory_comm_stages_by_seat[seat]`), so neither an opponent's gibberish nor private bilateral press contaminates the public intelligibility gate.
 - **Silent-Game Non-Applicability**: When a game has zero mandatory communication stages (`communication_stages_seen <= 0`) and zero utterances, `FrozenListenerGate` returns `AntiCipherReport(passed=True, applicable=False, score=1.0)`—silent games never falsely fail!
 - **Mandatory-Speech Suppression Trap**: When a game *did* expose mandatory public speech (`communication_stages_seen > 0`) yet the candidate emitted zero non-empty text, `FrozenListenerGate` returns `passed=False, score=0.0, violations=("suppressed_mandatory_speech",)`!
@@ -150,7 +150,7 @@ $$
 
 Running 16–32 duplicate deals sequentially against a live LLM API is bottlenecked entirely by network latency. Yet naive multithreading breaks reproducibility and scrambles token accounting!
 
-CounterArc v2's **`ParallelMatchExecutor`** (`suite/executor.py`) parallelizes deals cleanly with `--concurrency N`:
+CounterArc's **`ParallelMatchExecutor`** (`suite/executor.py`) parallelizes deals cleanly with `--concurrency N`:
 - When `concurrency == 1`, deals execute inline with zero thread-pool overhead.
 - When `concurrency > 1`, deals execute on a `ThreadPoolExecutor(max_workers=concurrency)`, wrapping each deal inside its own `with client.session(ComputeBudget(...)) as session:` `contextvars` binding (Chapter 1.4) so per-deal token/call/latency ledgers remain exact and race-free while `CachedEmbedder` uses lock-protected caching.
 - **Bit-Identical Determinism**: Each deal's seed depends strictly on `(base_seed, deal_index)` (`base_seed * 100_003 + deal_index * 997`, rotation seed `+ rotation_index * 7919`), and `ParallelMatchExecutor.run` collects `future.result()` in exact input order—guaranteeing that offline runs at `--concurrency 1` and `--concurrency N` produce **bit-identical** match outcomes and summaries!
@@ -159,7 +159,7 @@ CounterArc v2's **`ParallelMatchExecutor`** (`suite/executor.py`) parallelizes d
 
 ## 6.6 Summary
 
-Chapter 6 built CounterArc v2's generalized empirical game-theory crucible:
+Chapter 6 built CounterArc's generalized empirical game-theory crucible:
 - **Topology-dispatched rotations** (`FactionSwapDesign`, `FocalFactionRotationDesign`, `ProfileTableDesign`) and **strictly seat-scoped `PopulationAggregate`s** cancel deal bias and prevent opponent contamination across any number of factions.
 - **Three paired statistical tests** (deal-paired exact two-sided McNemar, paired bootstrap CI, and exact/MC paired sign-flip) handle both binary wins and continuous utilities rigorously.
 - **`MetaGameLeague`** maintains faction-indexed payoff tensors and dispatches exact **HiGHS Minimax LP** for zero-sum games and **Max-Entropy CCE** (min-regret LP + analytic-gradient SLSQP + max-welfare LP fallback) for general-sum games.

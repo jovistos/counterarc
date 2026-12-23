@@ -28,7 +28,7 @@ How can two physically isolated minds achieve $100\%$ asymmetric coordination wi
 
 ### 3.1.1 Domain-Neutral Symmetry Coordination via Common-Knowledge Intersection
 
-Recall from Chapter 1 why we insisted on delivering coalition membership via a single `scope="group"` event rather than separate private whispers, and why plugins must never leak hidden coalition membership on public `ActionCandidate` fields. CounterArc v2's **`SymmetryCoordinator`** (`runtime/coordinator.py`) achieves completely domain-neutral coordination (zero role labels such as "disruptor" or "saboteur") in three steps:
+Recall from Chapter 1 why we insisted on delivering coalition membership via a single `scope="group"` event rather than separate private whispers, and why plugins must never leak hidden coalition membership on public `ActionCandidate` fields. CounterArc's **`SymmetryCoordinator`** (`runtime/coordinator.py`) achieves completely domain-neutral coordination (zero role labels such as "disruptor" or "saboteur") in three steps:
 
 1. **Active Common-Knowledge Group Discovery (`active_groups()`)**: The coordinator queries `timeline.epistemics.resolve_pov([self_id], at_step=head_step)` and collects every active `scope="group"` membership set $G \subseteq \mathcal{N}$ containing `self_id` with $|G| \ge 2$.
 2. **Intersection With the Public Eligible Roster (`coordination_group(eligible_actors)`)**: A plugin supplies only the **publicly eligible actor set** $E$ (for example, the approved quest team) on `ActionCandidate.coordination`. The coordinator intersects $E$ with each active group $G$:

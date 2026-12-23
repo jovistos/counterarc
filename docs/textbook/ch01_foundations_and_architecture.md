@@ -3,7 +3,7 @@
 > **Chapter Objectives**
 > After reading this chapter, you should be able to:
 > 1. Articulate why naive transcript-driven language-model agents fail structurally in imperfect-information multi-agent games.
-> 2. Explain CounterArc v2's **strict 5-layer import DAG** and reflection-free hexagonal ports (`EpisodeEnv`, `EpistemicParticipant`, `EvolutionBackend`).
+> 2. Explain CounterArc's **strict 5-layer import DAG** and reflection-free hexagonal ports (`EpisodeEnv`, `EpistemicParticipant`, `EvolutionBackend`).
 > 3. Formalize any turn-based multi-agent match using `GameTopology`, `ChannelSpec`, `StageSpec`, typed `ActionCandidate` lookahead IR, and discriminated-union `ObservationEvent.epistemic_ops`.
 > 4. Distinguish first-order private knowledge (`chain`) from higher-order coalition common knowledge (`group`) and table-wide common knowledge (`public`).
 > 5. Justify why every seat owns a physically isolated epistemic world (`WorldMemoryAdapter`), explain how `drive_match` pairs scope filtering with online proper-scoring calibration (`CalibrationEvaluator`), and identify the static invariants enforced in CI.
@@ -50,7 +50,7 @@ When researchers build an agent for one benchmark—say, *Avalon*—it is tempti
 1. **Scientific invalidity**: You can no longer tell whether your agent wins because its epistemic principles are sound or because you smuggled game-specific shortcuts into the harness.
 2. **Brittle transferability**: Moving to a second, third, or fourth domain—such as cooperative codebreaking in *Decrypto*, imperfect-information betting in *Leduc Hold'em*, or general-sum bilateral negotiation in *Welfare Diplomacy*—forces ad-hoc conditionals across every layer.
 
-CounterArc v2 prevents both failure modes by combining **Hexagonal Architecture** (Ports and Adapters) with a **strict 5-layer directed acyclic import graph (DAG)**:
+CounterArc prevents both failure modes by combining **Hexagonal Architecture** (Ports and Adapters) with a **strict 5-layer directed acyclic import graph (DAG)**:
 
 | Layer | Packages | Allowed Internal CounterArc Imports | Role |
 | :---: | :--- | :--- | :--- |
@@ -100,7 +100,7 @@ flowchart TB
 
 > [!IMPORTANT]
 > **Static Architectural Invariants (Enforced by Automated Tests)**
-> Architectural diagrams rot quickly unless backed by executable invariants. CounterArc v2 enforces **seven** hard boundary laws statically in continuous integration (`tests/test_architecture_isolation.py`):
+> Architectural diagrams rot quickly unless backed by executable invariants. CounterArc enforces **seven** hard boundary laws statically in continuous integration (`tests/test_architecture_isolation.py`):
 > 1. **Strict 5-Layer Import DAG**: Every `import` and `from ... import` statement across `src/counterarc/` is parsed with `ast` and verified against the layer table above—for instance, `runtime`, `league`, `critic`, `archive`, and `optimizers` can never import one another laterally or import `plugins.*`!
 > 2. **Zero Domain Vocabulary in Core**: Regex and AST scanners verify that no file outside `plugins/avalon/` contains Avalon role terms (`Merlin`, `Morgana`, `Mordred`, `Oberon`, `Percival`, `Assassin`, `quest_leader`) *or* even binary Manichean `"good"`/`"evil"` string literals, and no file outside `plugins/welfare_diplomacy/` contains diplomacy vocabulary (`welfare_points`, `supply_centers`, `cabinet_directive`, etc.).
 > 3. **Zero `getattr(...)` Port Tunnels**: Every module outside the vendored plugin `sanitizer.py` files is statically banned from calling `getattr(...)`—eliminating hidden optional-method backdoors.
@@ -119,9 +119,9 @@ The answer is **inversion of domain semantics into a strongly typed Epistemic In
 
 ### 1.3.1 Structural Game Topology (`GameTopology`)
 
-In v1, many multi-agent systems implicitly hard-code a binary `good` vs. `evil` side split. That assumption breaks the moment you step into heads-up poker (`player_0` vs. `player_1` scored in big blinds) or 4-power general-sum diplomacy (`FRANCE`, `ENGLAND`, `GERMANY`, `ITALY` scored in permanent welfare points).
+Many multi-agent systems implicitly hard-code a binary `good` vs. `evil` side split. That assumption breaks the moment you step into heads-up poker (`player_0` vs. `player_1` scored in big blinds) or 4-power general-sum diplomacy (`FRANCE`, `ENGLAND`, `GERMANY`, `ITALY` scored in permanent welfare points).
 
-CounterArc v2 replaces binary sides with an immutable **`GameTopology`** value object (`core/topology.py`):
+CounterArc replaces binary sides with an immutable **`GameTopology`** value object (`core/topology.py`):
 - **`payoff_kind`**: One of `"zero_sum"`, `"team_zero_sum"`, `"general_sum"`, or `"cooperative"`.
 - **`factions`**: Ordered tuple of unique `FactionId`s (e.g., `("resistance", "spies")`, `("encryptor", "interceptor")`, `("player_0", "player_1")`, or power names).
 - **`seat_factions`**: Exact mapping from every `SeatId` to its `FactionId`.
@@ -264,7 +264,7 @@ sequenceDiagram
 
 ## 1.5 Summary
 
-Chapter 1 established the **structural, typed, and physical isolation bedrock** of CounterArc v2:
+Chapter 1 established the **structural, typed, and physical isolation bedrock** of CounterArc:
 - Naive flat-transcript agents fail because mixing private secrets and public events in one undifferentiated token stream triggers presuppositional leaks, erratic beliefs, consensus gullibility, and allied collisions.
 - CounterArc's **strict 5-layer import DAG** and **reflection-free hexagonal ports** (`EpisodeEnv`, `EpistemicParticipant`, `EvolutionBackend`) keep every layer clean of domain vocabulary, `getattr` tunnels, and private engine internals, enforced statically in CI.
 - **`GameTopology`**, **`ChannelSpec`/`StageSpec`**, **typed `ActionCandidate` lookahead IR**, and **scoped `ObservationEvent`s with discriminated-union `epistemic_ops`** express zero-sum, team zero-sum, general-sum, and cooperative imperfect-information games in one universal language.
