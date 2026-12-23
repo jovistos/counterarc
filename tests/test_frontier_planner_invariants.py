@@ -1,7 +1,8 @@
-"""Tests for Core credal-frontier planner invariants.
+"""Tests for Core credal-frontier planner invariants on the v2 typed lookahead IR.
 
-Verifies terminal-leaf short-circuiting, non-terminal score clamping,
-catastrophic filtering, non-empty frontiers, and credal conservatism.
+Verifies terminal short-circuiting, catastrophic filtering, the credal-interval
+Pareto shield, the mandatory continuation axis, soft-veto semantics, priority
+ranking, and all typed ``ActionCandidate`` lookahead specs.
 """
 
 from __future__ import annotations
@@ -10,19 +11,37 @@ import pytest
 from canonarc import World
 from canonarc.tom import ConstraintSpace
 
+from counterarc.core.epistemic_ir import (
+    ActionCandidate,
+    ActionLikelihoodOp,
+    CommitmentEffectSpec,
+    CredalLeafSpec,
+    ObservationEvent,
+    OutcomeBranchSpec,
+    PointLeafSpec,
+    SubsetProbabilityTarget,
+    SubsetThresholdLeafSpec,
+    SubsetZeroGuard,
+)
 from counterarc.core.sandbox import SandboxedSlotRunner
-from counterarc.core.types import ActionCandidate
 from counterarc.runtime.belief_tracker import HeterogeneousBeliefTracker
 from counterarc.runtime.genome import GEN0_GENOME
-from counterarc.runtime.speculative_planner import SpeculativeSignalingPlanner
+from counterarc.runtime.memory import WorldMemoryAdapter
+from counterarc.runtime.planner import SpeculativeSignalingPlanner
 
 
-def _simple_tracker(genome=GEN0_GENOME) -> HeterogeneousBeliefTracker:
+def _tracker(
+    genome=GEN0_GENOME,
+    *,
+    focal_pins: tuple[str, ...] = ("seat_0",),
+) -> HeterogeneousBeliefTracker:
     entities = ("seat_0", "seat_1", "seat_2")
     counts = {"good": 2, "evil": 1}
     public = ConstraintSpace.from_label_counts(entities, counts)
     focal = ConstraintSpace.from_label_counts(
-        entities, counts, pinned_labels={"seat_0": ["good"]}
+        entities,
+        counts,
+        pinned_labels={seat: ["good"] for seat in focal_pins},
     )
     return HeterogeneousBeliefTracker(
         public,
@@ -32,347 +51,201 @@ def _simple_tracker(genome=GEN0_GENOME) -> HeterogeneousBeliefTracker:
     )
 
 
-def test_core_short_circuits_terminal_leaves_and_clamps_nonterminal_scores() -> None:
-    exploding_leaf_genome = GEN0_GENOME.with_slot(
-        "leaf_evaluator.py",
-        "def score_nonterminal_leaf(payload):\n"
-        "    leaf = payload.get('leaf') or {}\n"
-        "    if leaf.get('terminal'):\n"
-        "        raise RuntimeError('Core must never call leaf_evaluator on terminal leaves!')\n"
-        "    return 500.0\n",
-    )
-    world = World(":memory:")
-    try:
-        planner = SpeculativeSignalingPlanner(
-            world.timeline("main"),
-            "seat_0",
-            _simple_tracker(exploding_leaf_genome),
-            SandboxedSlotRunner(exploding_leaf_genome.slots),
-            simulate_timeline=False,
-        )
-        terminal_cand = ActionCandidate(
-            action_id="end_now",
-            actor_id="seat_0",
-            terminal=True,
-            outcome_branches=(
-                {"probability": 1.0, "terminal": True, "leaf": {"value": 999.0, "terminal": True}},
-            ),
-        )
-        mixed_cand = ActionCandidate(
-            action_id="continue",
-            actor_id="seat_0",
-            outcome_branches=(
-                {"probability": 0.5, "terminal": True, "leaf": {"value": 999.0, "terminal": True}},
-                {"probability": 0.5, "terminal": False, "leaf": {"value": 1.0}},
-            ),
-        )
-        result = planner.evaluate(
-            [terminal_cand, mixed_cand],
-            step=1,
-            actor_id="seat_0",
-            legal_actions=("end_now", "continue"),
-        )
-        # Terminal branch short-circuits to 0.0 without hitting RuntimeError, and non-terminal 500.0 clamps to 10.0.
-        assert result.by_id("continue").continuation_value == pytest.approx(0.5 * 10.0)
-        assert "end_now" in result.pruned_action_ids
-    finally:
-        world.close()
-
-
-def test_core_enforces_catastrophic_filter_nonempty_frontier_and_credal_conservatism() -> None:
-    # Adversarial frontier_policy tries to boost a catastrophic action and veto everything.
-    adversarial_frontier = """def appraise_frontier(payload):
-    cands = list(payload.get("actions") or [])
-    return {
-        "credal_conservatism": 1.0,
-        "priority_scores": {"doom": 999.0, "safe": 2.0, "risky": 1.0},
-        "soft_veto_ids": [c.get("action_id") for c in cands],
-    }
-"""
-    strict_point_frontier = """def appraise_frontier(payload):
-    return {
-        "credal_conservatism": 0.0,
-        "priority_scores": {"safe": 1.0, "risky": 0.5},
-        "soft_veto_ids": [],
-    }
-"""
-    world = World(":memory:")
-    try:
-        identical_public = {"public_label_likelihoods": {"evil": 0.5, "good": 0.5}}
-        doom = ActionCandidate(
-            action_id="doom",
-            actor_id="seat_0",
-            catastrophic=True,
-            public_observation=identical_public,
-            outcome_branches=({"probability": 1.0, "leaf": {"value": 9.0, "risk": 0.0}},),
-        )
-        # Under _simple_tracker, seat_1 has P(evil) = 0.5 and P(good) = 0.5 -> genuine credal interval!
-        # "safe" has slightly higher point continuation (0.5 vs 0.45) and lower risk (0.0 vs 0.0),
-        # while both have overlapping credal intervals over focal worlds (seat_1 evil vs good).
-        safe = ActionCandidate(
-            action_id="safe",
-            actor_id="seat_0",
-            public_observation=identical_public,
-            outcome_branches=(
-                {
-                    "probability": 1.0,
-                    "belief_eval": {
-                        "entities": ["seat_1"],
-                        "target_labels": ["evil"],
-                        "clean_value": 1.0,
-                        "tainted_value": 0.0,
-                        "risk_scale": 0.0,
-                    },
-                },
-            ),
-        )
-        risky = ActionCandidate(
-            action_id="risky",
-            actor_id="seat_0",
-            public_observation=identical_public,
-            outcome_branches=(
-                {
-                    "probability": 1.0,
-                    "belief_eval": {
-                        "entities": ["seat_1"],
-                        "target_labels": ["evil"],
-                        "clean_value": 0.9,
-                        "tainted_value": 0.0,
-                        "risk_scale": 0.0,
-                    },
-                },
-            ),
-        )
-
-        # 1. With adversarial frontier_policy (gamma=1.0 + veto all):
-        #    - "doom" is unconditionally removed by Core.
-        #    - soft_veto_ids cannot empty the frontier.
-        #    - overlapping credal intervals keep both "safe" and "risky".
-        g_adv = GEN0_GENOME.with_slot("frontier_policy.py", adversarial_frontier)
-        p_adv = SpeculativeSignalingPlanner(
-            world.timeline("main"),
-            "seat_0",
-            _simple_tracker(g_adv),
-            SandboxedSlotRunner(g_adv.slots),
-            simulate_timeline=False,
-        )
-        res_adv = p_adv.evaluate(
-            [doom, safe, risky],
-            step=1,
-            actor_id="seat_0",
-            legal_actions=("doom", "safe", "risky"),
-        )
-        kept_adv = {p.action_id for p in res_adv.candidates}
-        assert "doom" not in kept_adv
-        assert "doom" in res_adv.pruned_action_ids
-        assert kept_adv == {"safe", "risky"}
-        assert res_adv.by_id("safe").effective_priority > res_adv.by_id("risky").effective_priority
-
-        # 2. With credal_conservatism=0.0 (point dominance):
-        #    "safe" dominates "risky" on (signal=0>=0, cont=0.5>0.45, safety=0>=0) -> "risky" pruned!
-        g_pt = GEN0_GENOME.with_slot("frontier_policy.py", strict_point_frontier)
-        p_pt = SpeculativeSignalingPlanner(
-            world.timeline("main"),
-            "seat_0",
-            _simple_tracker(g_pt),
-            SandboxedSlotRunner(g_pt.slots),
-            simulate_timeline=False,
-        )
-        res_pt = p_pt.evaluate(
-            [doom, safe, risky],
-            step=1,
-            actor_id="seat_0",
-            legal_actions=("doom", "safe", "risky"),
-        )
-        assert {p.action_id for p in res_pt.candidates} == {"safe"}
-        assert "risky" in res_pt.pruned_action_ids
-    finally:
-        world.close()
-
-
-def _leaf_branch(value: float, probability: float = 1.0) -> tuple[dict[str, object], ...]:
-    return (
-        {
-            "probability": probability,
-            "leaf": {
-                "value": value,
-                "confidence": 1.0,
-                "support": 1.0,
-                "risk": 0.0,
-            },
-        },
-    )
-
-
-def _planner(genome=GEN0_GENOME) -> tuple[World, SpeculativeSignalingPlanner]:
+def _planner(
+    genome=GEN0_GENOME,
+    *,
+    tracker: HeterogeneousBeliefTracker | None = None,
+) -> tuple[World, SpeculativeSignalingPlanner]:
     world = World(":memory:")
     planner = SpeculativeSignalingPlanner(
         world.timeline("main"),
         "seat_0",
-        _simple_tracker(genome),
+        tracker or _tracker(genome),
         SandboxedSlotRunner(genome.slots),
         simulate_timeline=False,
     )
     return world, planner
 
 
-def test_planned_action_credal_bounds_and_frontier_payload_fields() -> None:
-    world, planner = _planner()
+def _point_branch(value: float, probability: float = 1.0) -> OutcomeBranchSpec:
+    return OutcomeBranchSpec(
+        probability=probability,
+        leaf=PointLeafSpec(value=value, confidence=1.0, support=1.0, risk=0.0),
+    )
+
+
+def _credal_candidate(
+    action_id: str,
+    *,
+    expected: float,
+    lower: float,
+    upper: float,
+) -> ActionCandidate:
+    return ActionCandidate(
+        action_id=action_id,
+        actor_id="seat_0",
+        outcome_branches=(
+            OutcomeBranchSpec(
+                probability=1.0,
+                leaf=CredalLeafSpec(
+                    expected=PointLeafSpec(value=expected),
+                    lower=PointLeafSpec(value=lower),
+                    upper=PointLeafSpec(value=upper),
+                ),
+            ),
+        ),
+    )
+
+
+def test_terminal_leaves_score_zero_and_catastrophic_actions_are_stripped() -> None:
+    exploding_leaf_genome = GEN0_GENOME.with_slot(
+        "leaf_evaluator.py",
+        "def score_nonterminal_leaf(payload):\n"
+        "    if payload.get('value', 0.0) >= 999.0:\n"
+        "        raise RuntimeError('Core must never score a terminal leaf!')\n"
+        "    return 500.0\n",
+    )
+    world, planner = _planner(exploding_leaf_genome)
     try:
-        candidate = ActionCandidate(
-            action_id="act",
+        terminal = ActionCandidate(
+            action_id="end_now",
+            actor_id="seat_0",
+            terminal=True,
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    probability=1.0,
+                    terminal=True,
+                    leaf=PointLeafSpec(value=999.0, terminal=True),
+                ),
+            ),
+        )
+        mixed = ActionCandidate(
+            action_id="continue",
             actor_id="seat_0",
             outcome_branches=(
-                {
-                    "probability": 0.5,
-                    "leaf": {
-                        "value": 1.0,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                    },
-                    "leaf_lower": {
-                        "value": 0.5,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                    },
-                    "leaf_upper": {
-                        "value": 1.5,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                    },
-                },
-                {"probability": 0.5, "terminal": True, "leaf": {"value": 99.0}},
+                OutcomeBranchSpec(
+                    probability=0.5,
+                    terminal=True,
+                    leaf=PointLeafSpec(value=999.0, terminal=True),
+                ),
+                OutcomeBranchSpec(
+                    probability=0.5,
+                    terminal=False,
+                    leaf=PointLeafSpec(value=1.0),
+                ),
             ),
         )
         result = planner.evaluate(
-            [candidate],
+            [terminal, mixed],
             step=1,
             actor_id="seat_0",
-            legal_actions=("act",),
+            legal_actions=("end_now", "continue"),
         )
-        plan = result.by_id("act")
-        assert plan.continuation_lower < plan.continuation_value < plan.continuation_upper
-        assert plan.unconditional_signal_lower == pytest.approx(
-            plan.unconditional_signal
+        # Terminal branches never reach the leaf evaluator; the non-terminal
+        # 500.0 score clamps to 10.0 and is weighted by the surviving branch.
+        assert result.by_id("continue").continuation_value == pytest.approx(5.0)
+        assert result.by_id("continue").continuation_lower == pytest.approx(5.0)
+        assert result.by_id("continue").continuation_upper == pytest.approx(5.0)
+        assert "end_now" in result.pruned_action_ids
+
+        doom = ActionCandidate(
+            action_id="doom",
+            actor_id="seat_0",
+            catastrophic=True,
+            outcome_branches=(_point_branch(0.75),),
         )
-        assert plan.unconditional_signal_upper == pytest.approx(
-            plan.unconditional_signal
+        safe = ActionCandidate(
+            action_id="safe",
+            actor_id="seat_0",
+            outcome_branches=(_point_branch(0.5),),
         )
-        candidate_payload = plan.frontier_candidate()
-        for key in (
-            "signal_lower",
-            "signal_upper",
-            "signal_width",
-            "continuation_lower",
-            "continuation_upper",
-            "continuation_width",
-            "credal_width",
-            "safety_value",
-            "total_value",
-        ):
-            assert key in candidate_payload
-        assert candidate_payload["signal_width"] == pytest.approx(
-            plan.unconditional_signal_upper - plan.unconditional_signal_lower
+        stripped = planner.evaluate(
+            [doom, safe],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("doom", "safe"),
         )
-        assert candidate_payload["continuation_width"] == pytest.approx(
-            plan.continuation_upper - plan.continuation_lower
-        )
-        assert candidate_payload["credal_width"] == pytest.approx(
-            candidate_payload["signal_width"] + candidate_payload["continuation_width"]
-        )
-        assert candidate_payload["safety_value"] == pytest.approx(plan.safety_value)
-        assert candidate_payload["total_value"] == pytest.approx(plan.total_value)
+        assert stripped.catastrophic_action_ids == ("doom",)
+        assert "doom" in stripped.pruned_action_ids
+        assert {plan.action_id for plan in stripped.candidates} == {"safe"}
     finally:
         world.close()
 
 
-def test_conditional_branch_features_propagate_with_ballot_approve() -> None:
-    world, planner = _planner()
-    try:
-        candidate = ActionCandidate(
-            action_id="approve",
-            actor_id="seat_0",
-            metadata={"domain_features": {"ballot_approve": True, "custom": 7.0}},
-            outcome_branches=(
-                {
-                    "probability": 0.6,
-                    "leaf": {
-                        "value": 1.0,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                        "fail_probability": 0.2,
-                    },
-                },
-                {
-                    "probability": 0.4,
-                    "leaf": {
-                        "value": 0.5,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                        "fail_probability": 0.8,
-                    },
-                },
-            ),
-        )
-        result = planner.evaluate(
-            [candidate],
-            step=1,
-            actor_id="seat_0",
-            legal_actions=("approve",),
-        )
-        features = result.by_id("approve").metadata["domain_features"]
-        assert features["ballot_approve"] is True
-        assert features["custom"] == pytest.approx(7.0)
-        assert features["fail_probability"] == pytest.approx(0.44)
+def test_credal_shield_uses_policy_conservatism_and_soft_vetoes_cannot_empty_frontier() -> None:
+    adversarial_frontier = """def appraise_frontier(payload):
+    cands = list(payload.get("actions") or [])
+    return {
+        "credal_conservatism": 1.0,
+        "dominance_epsilon": 0.0,
+        "priority_scores": {"doom": 999.0, "safe": 2.0, "risky": 1.0},
+        "soft_veto_ids": [c.get("action_id") for c in cands],
+    }
+"""
+    point_frontier = """def appraise_frontier(payload):
+    return {
+        "credal_conservatism": 0.0,
+        "dominance_epsilon": 0.0,
+        "priority_scores": {"safe": 1.0, "risky": 0.5},
+        "soft_veto_ids": [],
+    }
+"""
+    doom = ActionCandidate(
+        action_id="doom",
+        actor_id="seat_0",
+        catastrophic=True,
+        outcome_branches=(_point_branch(0.75),),
+    )
+    safe = _credal_candidate("safe", expected=0.25, lower=0.20, upper=0.30)
+    risky = _credal_candidate("risky", expected=0.225, lower=0.10, upper=0.40)
 
-        partial = ActionCandidate(
-            action_id="partial",
-            actor_id="seat_0",
-            metadata={"domain_features": {"ballot_approve": False}},
-            outcome_branches=(
-                {
-                    "probability": 0.6,
-                    "leaf": {
-                        "value": 1.0,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                        "fail_probability": 0.2,
-                    },
-                },
-                {
-                    "probability": 0.4,
-                    "leaf": {
-                        "value": 0.5,
-                        "confidence": 1.0,
-                        "support": 1.0,
-                        "risk": 0.0,
-                    },
-                },
-            ),
-        )
-        partial_result = planner.evaluate(
-            [partial],
+    adversarial_genome = GEN0_GENOME.with_slot(
+        "frontier_policy.py", adversarial_frontier
+    )
+    world, planner = _planner(adversarial_genome)
+    try:
+        result = planner.evaluate(
+            [doom, safe, risky],
             step=1,
             actor_id="seat_0",
-            legal_actions=("partial",),
+            legal_actions=("doom", "safe", "risky"),
         )
-        partial_features = partial_result.by_id("partial").metadata["domain_features"]
-        assert partial_features["ballot_approve"] is False
-        # Normalized by the total branch weight that defines the key (0.6).
-        assert partial_features["fail_probability"] == pytest.approx(0.2)
+        kept = {plan.action_id for plan in result.candidates}
+        assert "doom" not in kept
+        assert "doom" in result.pruned_action_ids
+        # Overlapping credal intervals keep both safe and risky even though the
+        # slot vetoes every action; the veto can never empty the frontier.
+        assert kept == {"safe", "risky"}
+        assert (
+            result.by_id("safe").effective_priority
+            > result.by_id("risky").effective_priority
+        )
+    finally:
+        world.close()
+
+    point_genome = GEN0_GENOME.with_slot("frontier_policy.py", point_frontier)
+    world, planner = _planner(point_genome)
+    try:
+        result = planner.evaluate(
+            [doom, safe, risky],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("doom", "safe", "risky"),
+        )
+        # With no credal conservatism, safe point-dominates risky and prunes it.
+        assert {plan.action_id for plan in result.candidates} == {"safe"}
+        assert "risky" in result.pruned_action_ids
     finally:
         world.close()
 
 
-def test_pareto_axes_always_include_continuation() -> None:
+def test_continuation_is_always_a_pareto_axis() -> None:
     signal_only_policy = """def appraise_frontier(payload):
-    return {"credal_conservatism": 0.0, "dominance_epsilon": 0.0, "pareto_axes": ["signal"]}
+    return {
+        "credal_conservatism": 0.0,
+        "dominance_epsilon": 0.0,
+        "pareto_axes": ["signal"],
+    }
 """
     genome = GEN0_GENOME.with_slot("frontier_policy.py", signal_only_policy)
     world, planner = _planner(genome)
@@ -380,14 +253,14 @@ def test_pareto_axes_always_include_continuation() -> None:
         signal_better = ActionCandidate(
             action_id="signal_only",
             actor_id="seat_0",
-            metadata={"signal_value": 1.0},
-            outcome_branches=_leaf_branch(0.0),
+            domain_features={"signal_value": 1.0},
+            outcome_branches=(_point_branch(0.0),),
         )
         continuation_better = ActionCandidate(
             action_id="continuation_only",
             actor_id="seat_0",
-            metadata={"signal_value": 0.0},
-            outcome_branches=_leaf_branch(2.0),
+            domain_features={"signal_value": 0.0},
+            outcome_branches=(_point_branch(2.0),),
         )
         result = planner.evaluate(
             [signal_better, continuation_better],
@@ -395,7 +268,7 @@ def test_pareto_axes_always_include_continuation() -> None:
             actor_id="seat_0",
             legal_actions=("signal_only", "continuation_only"),
         )
-        # Without the mandatory continuation axis, signal_only would dominate.
+        # Without Core re-injecting continuation, signal_only would dominate.
         assert {plan.action_id for plan in result.candidates} == {
             "signal_only",
             "continuation_only",
@@ -404,129 +277,266 @@ def test_pareto_axes_always_include_continuation() -> None:
         world.close()
 
 
-def test_terminal_safety_penalty_is_stored_on_planned_action() -> None:
-    policy = """def appraise_frontier(payload):
-    return {
-        "credal_conservatism": 0.0,
-        "dominance_epsilon": 0.0,
-        "terminal_safety_penalty": 0.5,
-        "priority_scores": {"end": 1.0, "go": 1.0},
-        "soft_veto_ids": [],
-    }
-"""
-    genome = GEN0_GENOME.with_slot("frontier_policy.py", policy)
-    world, planner = _planner(genome)
-    try:
-        terminal = ActionCandidate(
-            action_id="end",
-            actor_id="seat_0",
-            terminal=True,
-            metadata={"signal_value": 1.0},
-        )
-        continuing = ActionCandidate(
-            action_id="go",
-            actor_id="seat_0",
-            metadata={"signal_value": 0.0},
-            outcome_branches=_leaf_branch(2.0),
-        )
-        result = planner.evaluate(
-            [terminal, continuing],
-            step=1,
-            actor_id="seat_0",
-            legal_actions=("end", "go"),
-        )
-        end_plan = result.by_id("end")
-        assert end_plan.terminal_transition is True
-        assert end_plan.terminal_safety_penalty == pytest.approx(0.5)
-        assert end_plan.safety_value == pytest.approx(
-            -end_plan.expected_risk - 0.5
-        )
-        assert end_plan.frontier_candidate()["safety_value"] == pytest.approx(
-            end_plan.safety_value
-        )
-        go_plan = result.by_id("go")
-        assert go_plan.terminal_safety_penalty == pytest.approx(0.5)
-        assert go_plan.safety_value == pytest.approx(-go_plan.expected_risk)
-    finally:
-        world.close()
-
-
-def test_protect_top_priority_is_scoped_to_undominated_candidates() -> None:
-    policy = """def appraise_frontier(payload):
-    return {
-        "credal_conservatism": 0.0,
-        "dominance_epsilon": 0.0,
-        "pareto_axes": ["signal", "continuation", "safety"],
-        "protect_top_priority": True,
-        "priority_scores": {"dominated": 100.0, "top": 5.0, "second": 3.0},
-        "soft_veto_ids": ["top", "second"],
-    }
-"""
-    genome = GEN0_GENOME.with_slot("frontier_policy.py", policy)
-    world, planner = _planner(genome)
-    try:
-        dominated = ActionCandidate(
-            action_id="dominated",
-            actor_id="seat_0",
-            metadata={"signal_value": 0.0},
-            outcome_branches=_leaf_branch(0.0),
-        )
-        top = ActionCandidate(
-            action_id="top",
-            actor_id="seat_0",
-            metadata={"signal_value": 2.0},
-            outcome_branches=_leaf_branch(0.5),
-        )
-        second = ActionCandidate(
-            action_id="second",
-            actor_id="seat_0",
-            metadata={"signal_value": 0.0},
-            outcome_branches=_leaf_branch(2.0),
-        )
-        result = planner.evaluate(
-            [dominated, top, second],
-            step=1,
-            actor_id="seat_0",
-            legal_actions=("dominated", "top", "second"),
-        )
-        assert {plan.action_id for plan in result.candidates} == {"top"}
-        assert "second" in result.pruned_action_ids
-        assert "dominated" in result.pruned_action_ids
-    finally:
-        world.close()
-
-
-def test_soft_veto_ids_accepts_set_and_frozenset_collections() -> None:
-    for literal in ('{"veto_me"}', 'frozenset({"veto_me"})'):
-        policy = f"""def appraise_frontier(payload):
+@pytest.mark.parametrize("literal", ('{"veto_me"}', 'frozenset({"veto_me"})'))
+def test_soft_veto_ids_accepts_set_and_frozenset_collections(literal: str) -> None:
+    policy = f"""def appraise_frontier(payload):
     return {{
         "credal_conservatism": 0.0,
         "dominance_epsilon": 0.0,
+        "pareto_axes": ["signal", "continuation"],
         "soft_veto_ids": {literal},
     }}
 """
-        genome = GEN0_GENOME.with_slot("frontier_policy.py", policy)
-        world, planner = _planner(genome)
-        try:
-            veto_me = ActionCandidate(
-                action_id="veto_me",
+    genome = GEN0_GENOME.with_slot("frontier_policy.py", policy)
+    world, planner = _planner(genome)
+    try:
+        veto_me = ActionCandidate(
+            action_id="veto_me",
+            actor_id="seat_0",
+            domain_features={"signal_value": 1.0},
+            outcome_branches=(_point_branch(0.5),),
+        )
+        keep_me = ActionCandidate(
+            action_id="keep_me",
+            actor_id="seat_0",
+            domain_features={"signal_value": 0.0},
+            outcome_branches=(_point_branch(2.0),),
+        )
+        result = planner.evaluate(
+            [veto_me, keep_me],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("veto_me", "keep_me"),
+        )
+        assert {plan.action_id for plan in result.candidates} == {"keep_me"}
+        assert "veto_me" in result.pruned_action_ids
+    finally:
+        world.close()
+
+
+def test_subset_threshold_leaf_propagates_fail_probability_and_credal_bounds() -> None:
+    world, planner = _planner()
+    try:
+        candidate = ActionCandidate(
+            action_id="probe",
+            actor_id="seat_0",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    probability=1.0,
+                    leaf=SubsetThresholdLeafSpec(
+                        entities=("seat_1",),
+                        target_labels=("evil",),
+                        threshold_count=1,
+                        activation_rate=1.0,
+                        below_threshold_value=1.0,
+                        above_threshold_value=0.0,
+                        risk_scale=0.15,
+                    ),
+                ),
+            ),
+        )
+        result = planner.evaluate(
+            [candidate],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("probe",),
+        )
+        plan = result.by_id("probe")
+        features = plan.metadata["domain_features"]
+        # _tracker pins seat_0 good, so seat_1 has P(evil) = 0.5.
+        assert features["fail_probability"] == pytest.approx(0.5)
+        assert plan.continuation_lower < plan.continuation_value
+        assert plan.continuation_value < plan.continuation_upper
+    finally:
+        world.close()
+
+
+def test_subset_zero_guard_marks_only_provably_empty_subsets_catastrophic() -> None:
+    entities = ("seat_0", "seat_1", "seat_2")
+    counts = {"good": 2, "evil": 1}
+    public = ConstraintSpace.from_label_counts(entities, counts)
+    known_good = ConstraintSpace.from_label_counts(
+        entities,
+        counts,
+        pinned_labels={"seat_0": ["good"], "seat_1": ["good"]},
+    )
+    world = World(":memory:")
+    try:
+        pinned_tracker = HeterogeneousBeliefTracker(
+            public,
+            known_good,
+            focal_id="seat_0",
+            slot_runner=SandboxedSlotRunner(GEN0_GENOME.slots),
+        )
+        guarded = ActionCandidate(
+            action_id="guarded",
+            actor_id="seat_0",
+            catastrophic_guard=SubsetZeroGuard(
+                entities=("seat_1",), target_labels=("evil",)
+            ),
+            outcome_branches=(_point_branch(0.5),),
+        )
+        safe = ActionCandidate(
+            action_id="safe",
+            actor_id="seat_0",
+            outcome_branches=(_point_branch(0.5),),
+        )
+        planner = SpeculativeSignalingPlanner(
+            world.timeline("main"),
+            "seat_0",
+            pinned_tracker,
+            SandboxedSlotRunner(GEN0_GENOME.slots),
+            simulate_timeline=False,
+        )
+        result = planner.evaluate(
+            [guarded, safe],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("guarded", "safe"),
+        )
+        assert "guarded" in result.catastrophic_action_ids
+        assert "guarded" in result.pruned_action_ids
+        assert {plan.action_id for plan in result.candidates} == {"safe"}
+    finally:
+        world.close()
+
+    # Under _tracker seat_1 can still be evil, so the same guard is not
+    # provably zero and the action must survive.
+    world2, planner2 = _planner()
+    try:
+        uncertain_guard = ActionCandidate(
+            action_id="uncertain",
+            actor_id="seat_0",
+            catastrophic_guard=SubsetZeroGuard(
+                entities=("seat_1",), target_labels=("evil",)
+            ),
+            outcome_branches=(_point_branch(0.5),),
+        )
+        result = planner2.evaluate(
+            [uncertain_guard],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("uncertain",),
+        )
+        assert result.catastrophic_action_ids == ()
+        assert {plan.action_id for plan in result.candidates} == {"uncertain"}
+    finally:
+        world2.close()
+
+
+def test_subset_probability_target_sets_expected_signal_and_credal_bounds() -> None:
+    world, planner = _planner()
+    try:
+        candidate = ActionCandidate(
+            action_id="signal",
+            actor_id="seat_0",
+            signaling_target=SubsetProbabilityTarget(
+                entities=("seat_1",),
+                target_labels=("evil",),
+                min_count=1,
+                max_count=1,
+                scale=2.0,
+            ),
+            outcome_branches=(_point_branch(0.0),),
+        )
+        result = planner.evaluate(
+            [candidate],
+            step=1,
+            actor_id="seat_0",
+            legal_actions=("signal",),
+        )
+        plan = result.by_id("signal")
+        # P(seat_1 = evil) = 0.5, scaled by 2.0 -> expected 1.0.
+        assert plan.unconditional_signal == pytest.approx(1.0)
+        assert plan.unconditional_signal_lower == pytest.approx(0.25)
+        assert plan.unconditional_signal_upper == pytest.approx(1.75)
+    finally:
+        world.close()
+
+
+def test_commitment_effect_spec_prices_breaches_and_excuses_intervening_episode() -> None:
+    memory = WorldMemoryAdapter(
+        "seat_0",
+        seat_ids=("seat_0", "seat_1", "seat_2"),
+        fact_predicates=(),
+    )
+    memory.ingest_event(
+        ObservationEvent(
+            event_id="commit_1",
+            step=1,
+            actor_id="seat_0",
+            summary="seat_0 commits to support seat_1.",
+            utterance_text="seat_0 will support seat_1.",
+        )
+    )
+    commitment = next(
+        record
+        for record in memory.commitments
+        if record.predicate == "support"
+        and record.polarity == "affirm"
+        and record.target_ids == ("seat_1",)
+    )
+    preview = ActionLikelihoodOp(
+        actor_id="seat_0",
+        action="support",
+        legal_actions=("support", "oppose"),
+        public_label_likelihoods={"evil": 0.5, "good": 0.5},
+    )
+    breach = ActionCandidate(
+        action_id="oppose",
+        actor_id="seat_0",
+        signaling_preview=preview,
+        outcome_branches=(_point_branch(1.0),),
+        commitment_effects=(
+            CommitmentEffectSpec(
+                predicate="support",
+                polarity="deny",
+                target_ids=("seat_1",),
+            ),
+        ),
+    )
+    keep = ActionCandidate(
+        action_id="keep",
+        actor_id="seat_0",
+        signaling_preview=preview,
+        outcome_branches=(_point_branch(0.1),),
+    )
+    try:
+        planner = SpeculativeSignalingPlanner(
+            memory.timeline,
+            "seat_0",
+            _tracker(),
+            SandboxedSlotRunner(GEN0_GENOME.slots),
+            simulate_timeline=False,
+            commitment_breach_penalty=0.25,
+        )
+        result = planner.evaluate(
+            [breach, keep],
+            step=2,
+            actor_id="seat_0",
+            legal_actions=("oppose", "keep"),
+        )
+        assert result.by_id("oppose").commitment_breach_ids == (
+            commitment.commitment_id,
+        )
+        assert result.by_id("oppose").public_exposure == pytest.approx(0.25)
+        assert result.by_id("keep").public_exposure == pytest.approx(0.0)
+
+        memory.ingest_event(
+            ObservationEvent(
+                event_id="excuse_2",
+                step=2,
                 actor_id="seat_0",
-                metadata={"signal_value": 1.0},
-                outcome_branches=_leaf_branch(0.5),
+                summary="seat_0 and seat_1 discussed a change of plan.",
             )
-            keep_me = ActionCandidate(
-                action_id="keep_me",
-                actor_id="seat_0",
-                metadata={"signal_value": 0.0},
-                outcome_branches=_leaf_branch(2.0),
-            )
-            result = planner.evaluate(
-                [veto_me, keep_me],
-                step=1,
-                actor_id="seat_0",
-                legal_actions=("veto_me", "keep_me"),
-            )
-            assert {plan.action_id for plan in result.candidates} == {"keep_me"}
-            assert "veto_me" in result.pruned_action_ids
-        finally:
-            world.close()
+        )
+        excused = planner.evaluate(
+            [breach, keep],
+            step=3,
+            actor_id="seat_0",
+            legal_actions=("oppose", "keep"),
+        )
+        assert excused.by_id("oppose").commitment_breach_ids == ()
+        assert excused.by_id("oppose").public_exposure == pytest.approx(0.0)
+    finally:
+        memory.world.close()

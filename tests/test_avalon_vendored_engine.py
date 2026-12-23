@@ -7,7 +7,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from counterarc.core.llm_client import LLMClient
+from counterarc.core.llm import LLMClient
 from counterarc.plugins.avalon.engine import AvalonEnvException, AvalonGameEnvironment
 from counterarc.plugins.avalon.opponents import (
     FlatTranscriptLLMOpponent,

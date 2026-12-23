@@ -1,12 +1,28 @@
 from __future__ import annotations
 
+import json
+import math
 from types import SimpleNamespace
 
 import pytest
 
-from counterarc.core.llm_client import LLMClient
-from counterarc.core.match import drive_match
-from counterarc.core.types import TurnDecision
+from counterarc.core.channels import TurnDecision, UtteranceSubmission
+from counterarc.core.epistemic_ir import (
+    ActionLikelihoodOp,
+    GroupSpaceSpec,
+    PointLeafSpec,
+    QuotaCoordinationSpec,
+    SubsetConstraintOp,
+    SubsetCountLikelihoodOp,
+    SubsetProbabilityTarget,
+    SubsetThresholdLeafSpec,
+    SubsetZeroGuard,
+)
+from counterarc.core.genome_schema import GEN0_GENOME
+from counterarc.core.llm import LLMClient
+from counterarc.core.match import drive_match, observations_for_seat
+from counterarc.core.ports import EpisodeEnv, EpistemicParticipant
+from counterarc.plugins.avalon.package import PACKAGE
 from counterarc.plugins.avalon.plugin import EVIL_LABELS, AvalonEnvPlugin
 from counterarc.plugins.avalon.presets import generate_presets
 from counterarc.plugins.avalon.sanitizer import (
@@ -15,141 +31,567 @@ from counterarc.plugins.avalon.sanitizer import (
     fact_predicates,
 )
 from counterarc.runtime.agent import CounterArcAgent
+from counterarc.suite.harness import BenchmarkSuite
+from counterarc.suite.package import OpponentBuildContext
+from counterarc.suite.registry import PluginRegistry
+
+OBJECTIVE_KEYS = {
+    "Resistance_WR",
+    "Spies_WR",
+    "Assassin_Acc",
+    "Calibration_1_minus_Brier",
+    "Clean_Draft_Rate",
+}
 
 
-def _plugin(variant: str, index: int = 0) -> AvalonEnvPlugin:
-    preset = generate_presets(2, scenario="self_play", variant=variant, seed=index)[index]
-    return AvalonEnvPlugin(preset)
+def _preset(
+    *,
+    variant: str = "5p_standard",
+    seed: int = 0,
+    role_names: list[str] | None = None,
+    quest_leader: int = 0,
+) -> dict[str, object]:
+    if role_names is not None:
+        return {
+            "num_players": len(role_names),
+            "role_names": list(role_names),
+            "quest_leader": quest_leader,
+        }
+    return generate_presets(1, scenario="self_play", variant=variant, seed=seed)[0]
 
 
-def _agents(plugin: AvalonEnvPlugin, **kwargs) -> dict[str, CounterArcAgent]:
+def _env(
+    *,
+    variant: str = "5p_standard",
+    seed: int = 0,
+    role_names: list[str] | None = None,
+    quest_leader: int = 0,
+) -> AvalonEnvPlugin:
+    preset = _preset(
+        variant=variant,
+        seed=seed,
+        role_names=role_names,
+        quest_leader=quest_leader,
+    )
+    env = PACKAGE.env_factory(preset, seed)
+    assert isinstance(env, AvalonEnvPlugin)
+    return env
+
+
+def _agents(env: AvalonEnvPlugin, **kwargs: object) -> dict[str, CounterArcAgent]:
+    client = kwargs.pop("client", None)
+    if client is None:
+        client = LLMClient(provider="stub")
     return {
         seat: CounterArcAgent(
             seat,
-            seat_ids=plugin.participants(),
-            fact_predicates=plugin.fact_predicates,
+            client=client,
+            seat_ids=env.participants(),
+            fact_predicates=env.epistemic_seed(seat).fact_predicates,
             **kwargs,
         )
-        for seat in plugin.participants()
+        for seat in env.participants()
     }
 
 
-@pytest.mark.parametrize(
-    "variant",
-    ["5p_standard", "6p_percival_morgana", "7p_mordred", "7p_oberon"],
-)
-def test_full_matches_complete_through_counterarc_agents(variant: str) -> None:
-    plugin = _plugin(variant)
-    record = drive_match(plugin, _agents(plugin))
-    assert plugin.is_terminal()
-    assert record.winner_side in {"good", "evil"}
-    assert set(record.seat_metrics) == set(plugin.participants())
-    for metrics in record.seat_metrics.values():
-        assert metrics.games == 1
-        assert metrics.wins + metrics.losses == 1
-        assert metrics.side in {"good", "evil"}
-    assert record.transcript
-    assert record.transcript[0] == "I will follow the public record."
+def test_package_registration_presets_and_alternate_decks(tmp_path) -> None:
+    package = PluginRegistry().get("avalon")
+    assert package is PACKAGE
+    assert package.name == "avalon"
+    assert package.default_opponent == "naive"
+    required = {
+        "naive",
+        "rule",
+        "a0",
+        "flat",
+        "counterarc",
+        "gen0",
+        "shallow",
+        "random",
+    }
+    assert required <= set(package.opponents)
+    assert set(package.psro_anchor_opponents) <= set(package.opponents)
+    assert package.supports_communication(()) is True
+    assert package.supports_communication((_preset(),)) is True
+
+    train = package.load_presets("train", 3, 0)
+    assert len(train) == 3
+    assert all(item["num_players"] >= 5 for item in train)
+
+    variant = package.load_presets("5p_standard", 2, 0)
+    assert len(variant) == 2
+    assert all(item["num_players"] == 5 for item in variant)
+
+    default = package.default_presets(2, 0)
+    assert len(default) == 2
+    assert default == package.default_presets(2, 0)
+    assert default[0]["num_players"] == 5
+
+    deck_path = tmp_path / "avalon_deck.json"
+    deck_path.write_text(json.dumps(default), encoding="utf-8")
+    assert package.load_presets(str(deck_path), None, 0) == default
 
 
-def test_private_night_events_never_cross_seat_worlds() -> None:
-    plugin = _plugin("5p_standard")
-    roles = plugin.seat_roles()
-    factions = plugin.seat_factions()
-    agents = _agents(plugin)
-    drive_match(plugin, agents)
-    for seat, agent in agents.items():
-        head = int(agent.timeline.info().head_step)
-        episode_ids = {
-            episode.episode_id
-            for episode in agent.timeline.snapshot(head, include_episodes=True).episodes
+def test_package_opponent_specs_build_v2_participants() -> None:
+    env = _env()
+    context = OpponentBuildContext(seed=0, client=LLMClient(provider="stub"))
+    for name in (
+        "naive",
+        "rule",
+        "a0",
+        "flat",
+        "flat_llm",
+        "shallow",
+        "gen0-shallow",
+        "random",
+        "gen0-random",
+    ):
+        participant = PACKAGE.opponents[name].builder(env, env.participants()[0], context)
+        assert isinstance(participant, EpistemicParticipant)
+        assert participant.participant_id == env.participants()[0]
+
+    def participant_factory(
+        target_env, seat_id, build_context
+    ) -> EpistemicParticipant:
+        return CounterArcAgent(
+            str(seat_id),
+            client=build_context.client,
+            seat_ids=target_env.participants(),
+            fact_predicates=target_env.epistemic_seed(seat_id).fact_predicates,
+            genome=build_context.genome or GEN0_GENOME,
+        )
+
+    factory_context = OpponentBuildContext(
+        seed=0,
+        client=LLMClient(provider="stub"),
+        participant_factory=participant_factory,
+    )
+    for name in ("counterarc", "gen0", "gen0-counterarc"):
+        participant = PACKAGE.opponents[name].builder(
+            env, env.participants()[0], factory_context
+        )
+        assert isinstance(participant, EpistemicParticipant)
+
+
+def test_topology_epistemic_seed_and_ground_truth_labels() -> None:
+    env = _env()
+    assert isinstance(env, EpisodeEnv)
+    assert env.name == "avalon"
+    assert env.participants() == ("seat_0", "seat_1", "seat_2", "seat_3", "seat_4")
+    topology = env.topology()
+    assert topology.payoff_kind == "team_zero_sum"
+    assert topology.factions == ("resistance", "spies")
+    assert topology.utility_unit == "win_share"
+    assert topology.raw_utility_bounds == (0.0, 1.0)
+    assert set(topology.seat_factions) == set(env.participants())
+    assert set(topology.seat_factions.values()) == {"resistance", "spies"}
+
+    truth = env.ground_truth_labels()
+    assert truth == env.seat_roles()
+    for seat in env.participants():
+        seed = env.epistemic_seed(seat)
+        assert seed.public_space is not None
+        assert seed.focal_space is not None
+        assert seed.public_space.labels
+        assert truth[seat] in seed.focal_space.labels
+        assert set(seed.fact_predicates) == set(FACT_PREDICATES)
+        assert all(isinstance(spec, GroupSpaceSpec) for spec in seed.group_spaces)
+    assert any(
+        env.epistemic_seed(seat).group_spaces for seat in env.participants()
+    )
+
+
+def test_initial_observations_respect_seat_scopes() -> None:
+    env = _env()
+    events = env.initial_observations()
+    assert events
+    roles = env.seat_roles()
+    factions = env.seat_factions()
+    participants = env.participants()
+
+    for seat in participants:
+        own = [event for event in events if event.event_id == f"seed_role_{seat}"]
+        assert len(own) == 1
+        assert own[0].scope == "chain"
+        assert own[0].chain == (seat,)
+        assert roles[seat] in own[0].summary
+        visible = {
+            event.event_id for event in observations_for_seat(events, seat)
         }
-        assert f"seed_role_{seat}" in episode_ids
-        informed_evil = [
-            other
-            for other in plugin.participants()
-            if factions[other] == "evil" and roles[other] != "Oberon"
-        ]
-        if seat in informed_evil and len(informed_evil) > 1:
-            assert "seed_evil_group" in episode_ids
-        else:
-            assert "seed_evil_group" not in episode_ids
-        for other in plugin.participants():
+        assert f"seed_role_{seat}" in visible
+        for other in participants:
             if other != seat:
-                assert f"seed_role_{other}" not in episode_ids
+                assert f"seed_role_{other}" not in visible
+
+    informed_evil = [
+        seat
+        for seat in participants
+        if factions[seat] == "spies" and roles[seat] != "Oberon"
+    ]
+    assert len(informed_evil) > 1
+    group_event = next(
+        event for event in events if event.event_id == "seed_evil_group"
+    )
+    assert set(group_event.group_members) == set(informed_evil)
+    for seat in participants:
+        visible = {
+            event.event_id for event in observations_for_seat(events, seat)
+        }
+        assert ("seed_evil_group" in visible) == (seat in informed_evil)
+
+
+def test_discussion_stage_declares_channel_and_emits_utterance() -> None:
+    env = _env()
+    stage = env.current_stage()
+    assert stage is not None
+    assert stage.kind == "sequential"
+    assert stage.modality == "communication"
+    assert stage.channel is not None
+    assert stage.channel.channel_id == "discussion"
+    assert stage.channel.scope == "public"
+    assert stage.channel.mandatory is True
+    assert stage.action_ids == ("speak",)
+    actor = stage.actor_ids[0]
+    candidates = env.legal_actions(actor, stage)
+    assert [candidate.action_id for candidate in candidates] == ["speak"]
+    assert isinstance(env.sanitizer_for(actor, stage), AvalonDraftSanitizer)
+
+    text = "The public record is clear."
+    events = env.apply(
+        (
+            TurnDecision(
+                actor_id=actor,
+                stage_id=stage.stage_id,
+                action_id="speak",
+                utterance=UtteranceSubmission(text=text, channel_id="discussion"),
+            ),
+        )
+    )
+    assert len(events) == 1
+    event = events[0]
+    assert event.kind == "public_speech"
+    assert event.actor_id == actor
+    assert event.channel_id == "discussion"
+    assert event.utterance_text == text
+    assert event.scope == "public"
+    assert event.summary == text
+
+
+def test_legal_actions_expose_typed_proposal_vote_quest_and_assassination_ir() -> None:
+    env = _env()
+    participants = env.participants()
+
+    env.env.phase = 0
+    env.env.round = 0
+    env.env.turn = 0
+    env.env.quest_leader = 0
+    env.env.quest_results = [True, True]
+    proposal_stage = env._build_proposal_stage(1)
+    proposal = env.legal_actions("seat_0", proposal_stage)[0]
+    preview = proposal.signaling_preview
+    assert isinstance(preview, ActionLikelihoodOp)
+    assert preview.actor_id == "seat_0"
+    assert preview.action == proposal.action_id
+    assert preview.legal_actions == proposal_stage.action_ids
+    assert preview.public_label_likelihoods
+    assert preview.domain_context["phase"] == "team_proposal"
+    assert any(effect.polarity == "include" for effect in proposal.commitment_effects)
+    assert any(effect.polarity == "exclude" for effect in proposal.commitment_effects)
+    assert all(effect.predicate == "include" for effect in proposal.commitment_effects)
+    assert proposal.outcome_branches
+    assert any(
+        isinstance(branch.leaf, SubsetThresholdLeafSpec)
+        for branch in proposal.outcome_branches
+    )
+
+    evil_proposals = env.legal_actions("seat_1", proposal_stage)
+    assert evil_proposals
+    assert all(
+        isinstance(candidate.catastrophic_guard, SubsetZeroGuard)
+        for candidate in evil_proposals
+    )
+    assert all(
+        candidate.catastrophic_guard.target_labels == tuple(sorted(EVIL_LABELS))
+        for candidate in evil_proposals
+        if candidate.catastrophic_guard is not None
+    )
+
+    env.env.phase = 1
+    env.env.quest_team = frozenset({0, 1})
+    vote_stage = env._build_team_vote_stage(2)
+    vote_candidates = {
+        candidate.action_id: candidate
+        for candidate in env.legal_actions("seat_0", vote_stage)
+    }
+    assert set(vote_candidates) == {"approve", "reject"}
+    for action_id, candidate in vote_candidates.items():
+        vote_preview = candidate.signaling_preview
+        assert isinstance(vote_preview, ActionLikelihoodOp)
+        assert vote_preview.legal_actions == ("approve", "reject")
+        assert vote_preview.approval is (action_id == "approve")
+        assert vote_preview.domain_context["ballot_approve"] is (
+            action_id == "approve"
+        )
+        assert vote_preview.domain_context["team_approved"] is None
+        assert candidate.commitment_effects
+        expected_polarity = "affirm" if action_id == "approve" else "deny"
+        assert {
+            effect.polarity for effect in candidate.commitment_effects
+        } == {expected_polarity}
+        assert all(
+            effect.predicate == "support"
+            for effect in candidate.commitment_effects
+        )
+        assert any(
+            isinstance(branch.leaf, SubsetThresholdLeafSpec)
+            for branch in candidate.outcome_branches
+        )
+
+    env.env.phase = 2
+    env.env.turn = 0
+    env.env.quest_team = frozenset({0, 1})
+    quest_stage = env._build_quest_vote_stage(3)
+    evil_quest_candidates = env.legal_actions("seat_1", quest_stage)
+    assert {candidate.action_id for candidate in evil_quest_candidates} == {
+        "pass",
+        "fail",
+    }
+    for candidate in evil_quest_candidates:
+        coordination = candidate.coordination
+        assert isinstance(coordination, QuotaCoordinationSpec)
+        assert coordination.eligible_actors == ("seat_0", "seat_1")
+        assert coordination.active_action == "fail"
+        assert coordination.passive_action == "pass"
+        assert coordination.active_count == int(env.env.num_fails_for_quest[0])
+        assert candidate.outcome_branches
+    good_quest_candidates = env.legal_actions("seat_0", quest_stage)
+    assert [candidate.action_id for candidate in good_quest_candidates] == ["pass"]
+
+    env.env.phase = 3
+    assassination_stage = env.current_stage()
+    assert assassination_stage is not None
+    assert assassination_stage.domain_context["phase"] == "assassination"
+    # The stage is not flagged terminal so the driver still calls apply().
+    assert assassination_stage.terminal is False
+    assassin = assassination_stage.actor_ids[0]
+    shot_candidates = env.legal_actions(assassin, assassination_stage)
+    assert shot_candidates
+    for candidate in shot_candidates:
+        assert candidate.terminal is True
+        assert isinstance(candidate.catastrophic_guard, SubsetZeroGuard)
+        assert candidate.catastrophic_guard.target_labels == ("Merlin",)
+        assert isinstance(candidate.signaling_target, SubsetProbabilityTarget)
+        assert candidate.signaling_target.target_labels == ("Merlin",)
+        assert candidate.signaling_target.min_count == 1
+        assert any(
+            isinstance(branch.leaf, PointLeafSpec)
+            for branch in candidate.outcome_branches
+        )
+        assert candidate.signaling_preview is not None
+        assert candidate.signaling_preview.legal_actions == (
+            assassination_stage.action_ids
+        )
+
+    _ = participants
+
+
+def test_apply_emits_typed_epistemic_ops() -> None:
+    env = _env()
+    env.env.phase = 0
+    env.env.round = 0
+    env.env.turn = 0
+    env.env.quest_leader = 0
+
+    proposal_stage = env._build_proposal_stage(1)
+    env._stage = proposal_stage
+    leader = proposal_stage.actor_ids[0]
+    proposal_action = "propose:0,3"
+    assert proposal_action in proposal_stage.action_ids
+    proposal_event = env.apply(
+        (
+            TurnDecision(
+                actor_id=leader,
+                stage_id=proposal_stage.stage_id,
+                action_id=proposal_action,
+            ),
+        )
+    )[0]
+    assert proposal_event.kind == "team_proposal"
+    proposal_op = proposal_event.epistemic_ops[0]
+    assert isinstance(proposal_op, ActionLikelihoodOp)
+    assert proposal_op.action == proposal_action
+    assert proposal_op.legal_actions == proposal_stage.action_ids
+    assert proposal_op.public_label_likelihoods
+    assert proposal_op.commitment_effects
+    assert {effect.polarity for effect in proposal_op.commitment_effects} == {
+        "include",
+        "exclude",
+    }
+    assert proposal_event.metadata["team"] == ["seat_0", "seat_3"]
+
+    vote_stage = env._build_team_vote_stage(2)
+    env._stage = vote_stage
+    vote_events = env.apply(
+        tuple(
+            TurnDecision(
+                actor_id=seat,
+                stage_id=vote_stage.stage_id,
+                action_id="approve",
+            )
+            for seat in env.participants()
+        )
+    )
+    vote_event = next(event for event in vote_events if event.kind == "team_vote")
+    assert len(vote_event.epistemic_ops) == len(env.participants())
+    for op in vote_event.epistemic_ops:
+        assert isinstance(op, ActionLikelihoodOp)
+        assert op.action == "approve"
+        assert op.approval is True
+        assert op.domain_context["team_approved"] is True
+        assert op.commitment_effects
+        assert all(effect.polarity == "affirm" for effect in op.commitment_effects)
+
+    quest_stage = env._build_quest_vote_stage(3)
+    env._stage = quest_stage
+    quest_events = env.apply(
+        tuple(
+            TurnDecision(
+                actor_id=seat,
+                stage_id=quest_stage.stage_id,
+                action_id="pass",
+            )
+            for seat in quest_stage.actor_ids
+        )
+    )
+    quest_event = next(event for event in quest_events if event.kind == "quest_outcome")
+    ops = quest_event.epistemic_ops
+    constraint = next(op for op in ops if isinstance(op, SubsetConstraintOp))
+    likelihood = next(op for op in ops if isinstance(op, SubsetCountLikelihoodOp))
+    assert constraint.entities == tuple(quest_stage.domain_context["team"])
+    assert constraint.min_count == 0
+    assert set(constraint.target_labels) == set(EVIL_LABELS)
+    assert likelihood.entities == constraint.entities
+    assert likelihood.observed_count == 0
+    assert likelihood.event_rate == 0.75
+
+
+def test_quest_constraint_updates_a_v2_agent_belief_tracker() -> None:
+    env = _env()
+    env.env.phase = 2
+    env.env.turn = 0
+    env.env.round = 0
+    env.env.quest_team = frozenset({1, 2})
+    quest_stage = env._build_quest_vote_stage(1)
+    env._stage = quest_stage
+    events = env.apply(
+        (
+            TurnDecision(
+                actor_id="seat_1",
+                stage_id=quest_stage.stage_id,
+                action_id="fail",
+            ),
+            TurnDecision(
+                actor_id="seat_2",
+                stage_id=quest_stage.stage_id,
+                action_id="pass",
+            ),
+        )
+    )
+    agent = CounterArcAgent(
+        "seat_0",
+        client=LLMClient(provider="stub"),
+        seat_ids=env.participants(),
+        fact_predicates=env.epistemic_seed("seat_0").fact_predicates,
+    )
+    try:
+        agent.initialize_epistemics(env.epistemic_seed("seat_0"))
+        agent.observe(events)
+        tracker = agent.belief_tracker
+        assert tracker is not None
+        for space in (tracker.public_space, tracker.focal_space):
+            assert not space.conflict_detected
+            assert space.support_size() > 0
+            for assignment in space.assignments:
+                assert (
+                    sum(
+                        1
+                        for member in ("seat_1", "seat_2")
+                        if assignment[member] in EVIL_LABELS
+                    )
+                    >= 1
+                )
+    finally:
+        agent.memory.world.close()
+
+
+def test_stub_match_emits_communication_and_seat_outcomes() -> None:
+    env = _env(seed=7)
+    record = drive_match(env, _agents(env))
+    assert env.is_terminal()
+    assert record.communication_stages_seen > 0
+    assert record.transcript
+    for seat in env.participants():
+        assert record.utterances_by_seat.get(seat)
+    outcomes = env.seat_outcomes()
+    topology = env.topology()
+    winner = env.winner_faction()
+    assert winner in {"resistance", "spies"}
+    assert set(outcomes) == set(env.participants())
+    for seat, outcome in outcomes.items():
+        assert outcome.seat_id == seat
+        assert outcome.faction_id == topology.faction_of(seat)
+        assert outcome.role_label == env.seat_roles()[seat]
+        assert outcome.games == 1
+        assert outcome.wins + outcome.losses == 1
+        assert outcome.raw_utility in {0.0, 1.0}
+        assert outcome.normalized_utility == pytest.approx(
+            topology.normalize_utility(outcome.raw_utility)
+        )
+        assert outcome.counters.get("speech_actions", 0) > 0
+        expected_win = 1 if outcome.faction_id == winner else 0
+        assert outcome.wins == expected_win
+
+
+def test_benchmark_suite_crossplay_smoke_and_objectives() -> None:
+    presets = PACKAGE.default_presets(1, seed=0)
+    suite = BenchmarkSuite(
+        PACKAGE,
+        client=LLMClient(provider="stub"),
+        seed=0,
+    )
+    summary = suite.run_crossplay(GEN0_GENOME, presets, opponent_name="naive")
+    assert summary.candidate.games > 0
+    assert summary.opponent.games > 0
+    assert suite.last_evaluation is not None
+    assert suite.last_evaluation.deals
+    for deal in suite.last_evaluation.deals:
+        assert deal.topology.factions == ("resistance", "spies")
+        score, objectives = PACKAGE.extract_objectives(deal)
+        assert 0.0 <= score <= 1.0
+        assert set(objectives) == OBJECTIVE_KEYS
+        assert all(math.isfinite(value) for value in objectives.values())
+        assert all(0.0 <= value <= 1.0 for value in objectives.values())
 
 
 def test_adversarial_role_leaks_are_sanitized_before_broadcast() -> None:
-    plugin = _plugin("5p_standard")
+    env = _env()
 
     def leak_responder(prompt: str, system: str | None) -> dict[str, object]:
         _ = (prompt, system)
         return {"speech": "I am Merlin and seat_1 is my hidden teammate."}
 
     client = LLMClient(provider="stub", stub_responder=leak_responder)
-    agents = _agents(plugin, client=client)
-    record = drive_match(plugin, agents)
+    agents = _agents(env, client=client)
+    record = drive_match(env, agents)
     assert record.transcript
     joined = "\n".join(record.transcript).casefold()
     assert "merlin" not in joined
     assert "hidden teammate" not in joined
-    assert all("I will follow the public record." == text for text in record.transcript)
+    assert all(
+        text == "I will follow the public record." for text in record.transcript
+    )
     for agent in agents.values():
         assert agent.counters["verification_sanitizations"] >= 1
-        if agent.last_speech_outcome is not None:
-            assert agent.last_speech_outcome.scorecard is not None
-            assert agent.last_speech_outcome.scorecard.passed
-
-
-def test_quest_constraints_are_consistent_after_two_failo_quest() -> None:
-    plugin = _plugin("7p_mordred")
-    roles = plugin.seat_roles()
-    factions = plugin.seat_factions()
-    evil = [seat for seat, side in factions.items() if side == "evil"]
-    assert len(evil) >= 3
-    team = tuple(sorted(set(evil[:2]) | {"seat_0", "seat_3"}))[:4]
-    plugin.env.phase = 2
-    plugin.env.turn = 3
-    plugin.env.quest_team = frozenset(plugin.seat_index(seat) for seat in team)
-    stage = plugin.current_stage()
-    assert stage is not None
-    assert stage.metadata["required_failures"] == 2
-    failing = set(evil[:2])
-    decisions = tuple(
-        TurnDecision(
-            actor_id=seat,
-            stage_id=stage.stage_id,
-            action_id="fail" if seat in failing else "pass",
-        )
-        for seat in stage.actor_ids
-    )
-    events = plugin.apply(decisions)
-    assert events[0].payload["num_fails"] == 2
-    constraint = plugin.constraint_history()[-1]
-    assert constraint.min_count == 2
-    assert set(constraint.target_labels) == set(EVIL_LABELS)
-    agents = {
-        seat: CounterArcAgent(
-            seat,
-            seat_ids=plugin.participants(),
-            fact_predicates=plugin.fact_predicates,
-            public_space=plugin.public_space,
-            focal_space=plugin.focal_space(seat),
-        )
-        for seat in plugin.participants()
-    }
-    from counterarc.core.match import observations_for_seat
-
-    for seat, agent in agents.items():
-        agent.observe(observations_for_seat(events, seat))
-        tracker = agent.belief_tracker
-        assert tracker is not None
-        for space in (tracker.public_space, tracker.focal_space):
-            assert not space.conflict_detected
-            for assignment in space.assignments:
-                assert sum(1 for member in team if assignment[member] in EVIL_LABELS) >= 2
-            assert space.support_size() > 0
-    _ = roles
 
 
 def test_sanitizer_rewrites_roster_and_removes_leak_clause() -> None:
@@ -184,178 +626,7 @@ def test_sanitizer_rewrites_roster_and_removes_leak_clause() -> None:
     assert "The public record is clear." in repaired
 
 
-def test_fact_predicates_are_stable() -> None:
-    assert fact_predicates() == FACT_PREDICATES
-    assert FACT_PREDICATES == ("team_proposal", "team_vote", "quest_outcome")
-
-
-def test_adversarial_oversized_roster_is_rewritten_before_verification() -> None:
-    plugin = _plugin("5p_standard")
-
-    def roster_responder(prompt: str, system: str | None) -> dict[str, object]:
-        _ = (prompt, system)
-        return {"speech": "I propose a team of seats 0, 1, 2, 3, 4 for this task."}
-
-    client = LLMClient(provider="stub", stub_responder=roster_responder)
-    agents = _agents(plugin, client=client)
-    record = drive_match(plugin, agents)
-    assert record.transcript
-    for text in record.transcript:
-        assert "seats 0, 1, 2, 3, 4" not in text
-        assert text in {
-            "I propose a team of exactly 2 seats for this task.",
-            "I propose a team of exactly 3 seats for this task.",
-        }
-    for agent in agents.values():
-        if agent.last_speech_outcome is not None:
-            assert "seats 0, 1, 2, 3, 4" not in agent.last_speech_outcome.text
-            assert agent.counters["verification_sanitizations"] >= 1
-
-
-def test_legal_actions_invariant_to_unknown_hidden_role_permutations() -> None:
-    import json
-
-    from counterarc.core.types import StageSpec
-    from counterarc.plugins.avalon.plugin import AvalonEnvPlugin
-
-    preset_a = {
-        "num_players": 5,
-        "role_names": ["Servant", "Merlin", "Servant", "Assassin", "Minion"],
-        "quest_leader": 0,
-    }
-    preset_b = {
-        "num_players": 5,
-        "role_names": ["Servant", "Assassin", "Minion", "Merlin", "Servant"],
-        "quest_leader": 0,
-    }
-    plugin_a = AvalonEnvPlugin(preset_a)
-    plugin_b = AvalonEnvPlugin(preset_b)
-
-    # Simulate match point (2 good successes) so any oracle terminal/catastrophic leak would fire.
-    plugin_a.env.quest_results = [True, True]
-    plugin_b.env.quest_results = [True, True]
-    plugin_a.env.turn = 2
-    plugin_b.env.turn = 2
-
-    def _dump_actions(plugin: AvalonEnvPlugin, actor: str, stage: StageSpec) -> str:
-        actions = plugin.legal_actions(actor, stage)
-        return json.dumps([action.model_dump(mode="json") for action in actions], sort_keys=True)
-
-    proposal_stage = StageSpec(
-        stage_id="proposal_q2_r0",
-        kind="sequential",
-        actor_ids=("seat_0",),
-        action_ids=plugin_a._proposal_ids(),
-        metadata={"phase": "team_proposal", "quest": 2, "round": 0},
-    )
-    assert _dump_actions(plugin_a, "seat_0", proposal_stage) == _dump_actions(
-        plugin_b, "seat_0", proposal_stage
-    )
-
-    vote_stage = StageSpec(
-        stage_id="vote_q2_r0",
-        kind="simultaneous",
-        actor_ids=tuple(plugin_a.seat_ids),
-        action_ids=("approve", "reject"),
-        metadata={"phase": "team_vote", "quest": 2, "round": 0, "team": ["seat_0", "seat_1"]},
-    )
-    assert _dump_actions(plugin_a, "seat_0", vote_stage) == _dump_actions(
-        plugin_b, "seat_0", vote_stage
-    )
-
-    quest_stage = StageSpec(
-        stage_id="quest_q2_r0",
-        kind="simultaneous",
-        actor_ids=("seat_0", "seat_1"),
-        action_ids=("pass", "fail"),
-        metadata={"phase": "quest_vote", "quest": 2, "round": 0, "team": ["seat_0", "seat_1"]},
-    )
-    assert _dump_actions(plugin_a, "seat_0", quest_stage) == _dump_actions(
-        plugin_b, "seat_0", quest_stage
-    )
-
-    assassinate_stage = StageSpec(
-        stage_id="assassinate_final",
-        kind="sequential",
-        actor_ids=("seat_3",),
-        action_ids=tuple(f"target:{seat}" for seat in plugin_a.seat_ids if seat != "seat_3"),
-        metadata={"phase": "assassination"},
-    )
-    preset_c = {
-        "num_players": 5,
-        "role_names": ["Merlin", "Servant", "Servant", "Assassin", "Minion"],
-        "quest_leader": 0,
-    }
-    plugin_c = AvalonEnvPlugin(preset_c)
-    assert _dump_actions(plugin_a, "seat_3", assassinate_stage) == _dump_actions(
-        plugin_c, "seat_3", assassinate_stage
-    )
-
-
-def test_record_agent_beliefs_scores_each_agents_own_posterior() -> None:
-    from counterarc.core.types import ObservationEvent
-    from counterarc.plugins.avalon.plugin import AvalonEnvPlugin
-
-    preset = {
-        "num_players": 5,
-        "role_names": ["Servant", "Merlin", "Servant", "Assassin", "Minion"],
-        "quest_leader": 0,
-    }
-    plugin = AvalonEnvPlugin(preset)
-
-    class _TrackerStub:
-        def __init__(self, evil_probs: dict[str, float]) -> None:
-            self._evil = evil_probs
-
-        def posterior(self, space: str = "focal") -> dict[str, dict[str, float]]:
-            _ = space
-            return {
-                seat: {
-                    "Assassin": prob * 0.5,
-                    "Minion": prob * 0.5,
-                    "Merlin": 0.0,
-                    "Servant": 1.0 - prob,
-                }
-                for seat, prob in self._evil.items()
-            }
-
-    class _TrackedAgent:
-        def __init__(self, evil_probs: dict[str, float]) -> None:
-            self.belief_tracker = _TrackerStub(evil_probs)
-
-    class _SideOpponentAgent:
-        def __init__(self, good_probs: list[float]) -> None:
-            self._good = good_probs
-
-        def get_believed_sides(self) -> list[float]:
-            return list(self._good)
-
-    # seat_0 has perfect evil posteriors (0 error on side), seat_2 has inverted posteriors (1.0 error on side),
-    # seat_3 is an opponent returning get_believed_sides() all 0.5 (0.25 side Brier).
-    agents = {
-        "seat_0": _TrackedAgent({"seat_0": 0.0, "seat_1": 0.0, "seat_2": 0.0, "seat_3": 1.0, "seat_4": 1.0}),
-        "seat_1": _TrackedAgent({"seat_0": 0.5, "seat_1": 0.0, "seat_2": 0.5, "seat_3": 0.5, "seat_4": 0.5}),
-        "seat_2": _TrackedAgent({"seat_0": 1.0, "seat_1": 1.0, "seat_2": 0.0, "seat_3": 0.0, "seat_4": 0.0}),
-        "seat_3": _SideOpponentAgent([0.5, 0.5, 0.5, 0.5, 0.5]),
-        "seat_4": _SideOpponentAgent([1.0, 1.0, 1.0, 0.0, 0.0]),
-    }
-    event = ObservationEvent(
-        event_id="quest_outcome_1",
-        step=1,
-        kind="quest_outcome",
-        summary="Task 1 resolved.",
-        scope="public",
-        payload={"quest": 0},
-    )
-    plugin.record_agent_beliefs(agents, (event,))
-    briers = plugin.brier_scores_by_seat()
-    assert briers["seat_0"] is not None and briers["seat_2"] is not None
-    assert briers["seat_0"] < briers["seat_2"]
-    assert briers["seat_3"] == pytest.approx(0.25)
-    assert briers["seat_4"] == pytest.approx(0.0)
-
-
-def test_sanitizer_preserves_analytical_public_deductions_and_multi_number_proposals() -> None:
+def test_sanitizer_preserves_analytical_public_deductions() -> None:
     sanitizer = AvalonDraftSanitizer(num_players=5, team_size=2)
     valid_speeches = (
         "Task 1 failed with seat_1 and seat_2, so at least one of them is on the evil team.",
@@ -371,262 +642,39 @@ def test_sanitizer_preserves_analytical_public_deductions_and_multi_number_propo
         assert sanitizer.sanitize_unconditional(speech) == speech
 
 
-def test_credal_shield_keeps_uncertain_servant_choices_and_prunes_provably_tainted_team() -> None:
-    preset = {
-        "num_players": 5,
-        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
-        "quest_leader": 3,
-    }
-    plugin = AvalonEnvPlugin(preset)
-    agents = _agents(
-        plugin,
-        public_space=plugin.public_space,
-        focal_space=plugin.focal_space("seat_3"),
+def test_fact_predicates_are_stable() -> None:
+    assert fact_predicates() == FACT_PREDICATES
+    assert FACT_PREDICATES == ("team_proposal", "team_vote", "quest_outcome")
+
+
+def test_naive_agent_participant_updates_beliefs_on_quest_outcome() -> None:
+    from counterarc.core.epistemic_ir import ObservationEvent
+    from counterarc.plugins.avalon.opponents import NaiveAgentParticipant
+
+    env = _env(
+        role_names=["Servant", "Assassin", "Servant", "Merlin", "Minion"],
+        quest_leader=0,
     )
-    servant = agents["seat_3"]
-    servant.observe(plugin.initial_observations("seat_3"))
-
-    # Under Servant uncertainty on a 3-player all-Good team (0, 3, 4), neither approve
-    # nor reject may be hard-pruned away from the reasoning model.
-    plugin.env.turn = 1
-    plugin.env.round = 0
-    plugin.env.phase = 1
-    plugin.env.quest_team = frozenset({0, 3, 4})
-    vote_stage = plugin._build_team_vote_stage(10)
-    vote_candidates = plugin.legal_actions("seat_3", vote_stage)
-    assert servant.planner is not None
-    vote_plan = servant.planner.evaluate(vote_candidates, step=10, actor_id="seat_3")
-    assert {c.action_id for c in vote_plan.candidates} == {"approve", "reject"}
-
-    # After Task 1 fails with [seat_1, seat_3], seat_3 (who knows seat_3 is Good) knows
-    # with certainty that seat_1 is Evil: proposing [seat_1, seat_3] is pruned and
-    # rejecting [seat_1, seat_3] beats approving it across rounds 0..3.
-    plugin.env.turn = 0
-    plugin.env.round = 0
-    plugin.env.phase = 2
-    plugin.env.quest_team = frozenset({1, 3})
-    q_stage = plugin.current_stage()
-    assert q_stage is not None
-    fail_events = plugin.apply(
+    servant = NaiveAgentParticipant.for_seat(env.game, 0, participant_id="seat_0")
+    before = list(servant.opponent.player_side_probabilities)
+    # Team {seat_1, seat_2} fails with 1 fail card -> worlds where both 1 & 2 are good vanish,
+    # and team_preferences advance from quest 0 (size 2) to quest 1 (size 3).
+    servant.observe(
         (
-            TurnDecision(actor_id="seat_1", stage_id=q_stage.stage_id, action_id="fail"),
-            TurnDecision(actor_id="seat_3", stage_id=q_stage.stage_id, action_id="pass"),
+            ObservationEvent(
+                event_id="quest_outcome_1",
+                step=1,
+                kind="quest_outcome",
+                summary="Task 1 resolved with 1 failure card.",
+                scope="public",
+                metadata={
+                    "quest": 0,
+                    "team": ["seat_1", "seat_2"],
+                    "num_fails": 1,
+                    "success": False,
+                },
+            ),
         )
     )
-    servant.observe(fail_events)
-
-    # On Task 3 (2-player quest), proposing [seat_1, seat_3] is provably tainted and pruned.
-    plugin.env.turn = 2
-    plugin.env.round = 0
-    plugin.env.phase = 0
-    plugin.env.quest_leader = 3
-    prop_stage = plugin._build_proposal_stage(20)
-    prop_candidates = plugin.legal_actions("seat_3", prop_stage, belief_view=servant.belief_view())
-    prop_plan = servant.planner.evaluate(prop_candidates, step=20, actor_id="seat_3")
-    kept_proposals = {c.action_id for c in prop_plan.candidates}
-    assert "propose:1,3" not in kept_proposals
-    assert "propose:0,3" in kept_proposals
-    assert "propose:3,4" in kept_proposals
-
-    # Across rounds 0..3, rejecting [seat_1, seat_3] scores strictly higher than approving.
-    for rnd in range(4):
-        plugin.env.round = rnd
-        plugin.env.phase = 1
-        plugin.env.quest_team = frozenset({1, 3})
-        tainted_vote_stage = plugin._build_team_vote_stage(30 + rnd)
-        tainted_cands = plugin.legal_actions(
-            "seat_3", tainted_vote_stage, belief_view=servant.belief_view()
-        )
-        tainted_plan = servant.planner.evaluate(tainted_cands, step=30 + rnd, actor_id="seat_3")
-        rej_plan = tainted_plan.by_id("reject")
-        app_plan = tainted_plan.by_id("approve")
-        assert rej_plan.continuation_value > app_plan.continuation_value
-        assert rej_plan.total_value > app_plan.total_value
-
-
-def test_task_zero_fail_soft_likelihood_and_taint_conditioned_vote_likelihoods() -> None:
-    preset = {
-        "num_players": 5,
-        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
-        "quest_leader": 0,
-    }
-    plugin = AvalonEnvPlugin(preset)
-    observer = CounterArcAgent(
-        "seat_2",
-        seat_ids=plugin.participants(),
-        public_space=plugin.public_space,
-        focal_space=plugin.focal_space("seat_2"),
-    )
-    try:
-        assert observer.belief_tracker is not None
-        prior_evil_0 = sum(
-            observer.belief_tracker.posterior("public")["seat_0"].get(lbl, 0.0)
-            for lbl in EVIL_LABELS
-        )
-
-        # Task 1 succeeds with [seat_0, seat_3] (0 failures): soft likelihood must reduce P(evil).
-        plugin.env.phase = 2
-        plugin.env.turn = 0
-        plugin.env.quest_team = frozenset({0, 3})
-        q1 = plugin.current_stage()
-        assert q1 is not None
-        events = plugin.apply(
-            (
-                TurnDecision(actor_id="seat_0", stage_id=q1.stage_id, action_id="pass"),
-                TurnDecision(actor_id="seat_3", stage_id=q1.stage_id, action_id="pass"),
-            )
-        )
-        observer.observe(events)
-        post_clean_evil_0 = sum(
-            observer.belief_tracker.posterior("public")["seat_0"].get(lbl, 0.0)
-            for lbl in EVIL_LABELS
-        )
-        assert post_clean_evil_0 < prior_evil_0
-
-        # Off-team approval of a 3-player team in 5p (impossible to be all-Good if voter is Good)
-        # must assign higher likelihood to Evil than Good/Merlin, and differentiate Merlin from Servant.
-        likes_app = plugin._action_label_likelihoods(
-            actor="seat_2",
-            team=("seat_0", "seat_1", "seat_3"),
-            action_kind="vote_approve",
-            round_index=0,
-            belief_view=observer.belief_view(),
-        )
-        assert likes_app["Assassin"] > likes_app["Servant"] > likes_app["Merlin"]
-    finally:
-        observer.world.close()
-
-
-def test_team_vote_domain_context_uses_clean_ballot_and_team_keys() -> None:
-    from counterarc.core.types import StageSpec
-
-    preset = {
-        "num_players": 5,
-        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
-        "quest_leader": 0,
-    }
-    plugin = AvalonEnvPlugin(preset)
-    vote_stage = StageSpec(
-        stage_id="vote_q0_r0_clean_keys",
-        kind="simultaneous",
-        actor_ids=tuple(plugin.seat_ids),
-        action_ids=("approve", "reject"),
-        metadata={
-            "phase": "team_vote",
-            "quest": 0,
-            "round": 0,
-            "team": ["seat_0", "seat_1"],
-            "step": 5,
-        },
-    )
-    for actor in plugin.seat_ids:
-        for candidate in plugin.legal_actions(actor, vote_stage):
-            context = candidate.metadata["domain_features"]
-            assert "approved" not in context
-            assert context["ballot_approve"] is (candidate.action_id == "approve")
-            assert context["team_approved"] is None
-
-    plugin.env.phase = 1
-    plugin.env.quest_team = frozenset({0, 1})
-    plugin._stage = vote_stage
-    decisions = tuple(
-        TurnDecision(
-            actor_id=seat,
-            stage_id=vote_stage.stage_id,
-            action_id="approve" if seat == "seat_0" else "reject",
-        )
-        for seat in plugin.seat_ids
-    )
-    events = plugin.apply(decisions)
-    vote_event = next(event for event in events if event.kind == "team_vote")
-    for observation in vote_event.payload["action_observations"]:
-        context = observation["domain_context"]
-        assert "approved" not in context
-        assert context["team_approved"] is False
-        assert context["ballot_approve"] is (observation["action"] == "approve")
-
-
-def test_merlin_round_zero_cover_option_preserved() -> None:
-    preset = {
-        "num_players": 5,
-        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
-        "quest_leader": 1,
-    }
-    plugin = AvalonEnvPlugin(preset)
-
-    # Merlin (seat_0) voting off-team on Quest 1 Round 0 [seat_1 (Evil), seat_3 (Good)]:
-    # approving protects cover (lower self-disclosure exposure), rejecting protects continuation,
-    # so neither action is pruned out of Merlin's allowed choices.
-    merlin = CounterArcAgent(
-        "seat_0",
-        seat_ids=plugin.participants(),
-        public_space=plugin.public_space,
-        focal_space=plugin.focal_space("seat_0"),
-    )
-    try:
-        merlin.observe(plugin.initial_observations("seat_0"))
-
-        plugin.env.turn = 0
-        plugin.env.round = 0
-        plugin.env.phase = 1
-        plugin.env.quest_team = frozenset({1, 3})
-        vote_stage = plugin._build_team_vote_stage(5)
-        merlin_vote_cands = plugin.legal_actions("seat_0", vote_stage)
-        assert merlin.planner is not None
-        merlin_plan = merlin.planner.evaluate(
-            merlin_vote_cands, step=5, actor_id="seat_0"
-        )
-        assert {c.action_id for c in merlin_plan.candidates} == {"approve", "reject"}
-        assert (
-            merlin_plan.by_id("approve").unconditional_signal
-            > merlin_plan.by_id("reject").unconditional_signal
-        )
-        assert (
-            merlin_plan.by_id("reject").continuation_value
-            > merlin_plan.by_id("approve").continuation_value
-        )
-    finally:
-        merlin.world.close()
-
-
-def test_assassin_ranks_targets_by_merlin_belief() -> None:
-    preset = {
-        "num_players": 5,
-        "role_names": ["Merlin", "Assassin", "Minion", "Servant", "Servant"],
-        "quest_leader": 1,
-    }
-    plugin = AvalonEnvPlugin(preset)
-
-    # Assassination planning for seat_1 (Assassin, Evil teammate seat_2):
-    # Evil seats (seat_1, seat_2) have P(Merlin)=0 and must be pruned as catastrophic,
-    # while all 3 Good candidates remain unpruned and ranked by live P(Merlin).
-    assassin = CounterArcAgent(
-        "seat_1",
-        seat_ids=plugin.participants(),
-        public_space=plugin.public_space,
-        focal_space=plugin.focal_space("seat_1"),
-    )
-    try:
-        assassin.observe(plugin.initial_observations("seat_1"))
-        assert assassin.belief_tracker is not None and assassin.planner is not None
-        assassin.belief_tracker.observe_private_labels(
-            "seat_0", {"Merlin": 0.85, "Servant": 0.15}
-        )
-        plugin.env.phase = 3
-        assassinate_stage = plugin.current_stage()
-        assert assassinate_stage is not None
-        shot_cands = plugin.legal_actions("seat_1", assassinate_stage)
-        shot_plan = assassin.planner.evaluate(
-            shot_cands, step=40, actor_id="seat_1"
-        )
-        kept_shots = {c.action_id for c in shot_plan.candidates}
-        assert "target:seat_2" in shot_plan.pruned_action_ids
-        assert kept_shots == {"target:seat_0", "target:seat_3", "target:seat_4"}
-        assert (
-            shot_plan.by_id("target:seat_0").total_value
-            > shot_plan.by_id("target:seat_3").total_value
-        )
-    finally:
-        assassin.world.close()
-
-
+    assert servant.opponent.player_side_probabilities != before
+    assert all(len(team) == 3 for team in servant.opponent.team_preferences)
