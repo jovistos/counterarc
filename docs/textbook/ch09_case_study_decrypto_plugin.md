@@ -19,7 +19,9 @@
 Picture the classic cryptographic game of **Alice, Bob, and Eve**, played purely in natural language:
 
 - **Alice (`encoder`) and Bob (`decoder`)** form the cooperating **`encryptor`** faction. Behind a screen invisible to Eve, they share **four numbered secret keywords**—say:
-  $$(k_1, k_2, k_3, k_4) = (\texttt{GLACIER}, \; \texttt{VIOLIN}, \; \texttt{PARLIAMENT}, \; \texttt{CACTUS}).$$
+  $$
+  (k_1, k_2, k_3, k_4) = (\texttt{GLACIER}, \; \texttt{VIOLIN}, \; \texttt{PARLIAMENT}, \; \texttt{CACTUS}).
+  $$
 - At the start of each round, Alice draws a fresh, private **3-digit permutation code** $(d_1, d_2, d_3)$ of three distinct digits from $\{1, 2, 3, 4\}$ (one of $4 \times 3 \times 2 = 24$ codes—e.g., `2-4-1`, referring to `(VIOLIN, CACTUS, GLACIER)`).
 - Alice must broadcast **three concise natural-language clues** $(c_1, c_2, c_3)$ aloud over the public `clue_broadcast` channel so that:
   1. **Bob (`decoder`)**, who knows $(k_1, k_2, k_3, k_4)$, correctly maps $(c_1, c_2, c_3) \mapsto (2, 4, 1)$ (avoiding a **Miscommunication**), *while simultaneously*
@@ -68,9 +70,11 @@ Because seat roles are public in Decrypto, `EpistemicSeed`'s `ConstraintSpace` m
 - **`decoder`**: `{decoder_literal, decoder_associative}`
 - **`interceptor`**: `{interceptor_history, interceptor_global}`
 
-**Crucial Calibration Detail (`ground_truth_labels() -> {}`)**: Unlike Avalon (where hidden seat roles are objective ground truth), behavioral styles are latent pragmatic models rather than ground-truth deal cards! Therefore `DecryptoEnvPlugin.ground_truth_labels()` intentionally returns `{}` so `drive_match`'s `CalibrationEvaluator` does *not* mix synthetic seat-style Brier scores into `SeatOutcome`. Instead, `DecryptoEnvPlugin._record_code_brier` computes the **exact normalized 24-code multi-class Brier score** per round directly against the realized true code $c^*$:
+**Crucial Calibration Detail (`ground_truth_labels() -> {}`)**: Unlike Avalon (where hidden seat roles are objective ground truth), behavioral styles are latent pragmatic models rather than ground-truth deal cards! Therefore `DecryptoEnvPlugin.ground_truth_labels()` intentionally returns `{}` so `drive_match`'s `CalibrationEvaluator` does *not* mix synthetic seat-style Brier scores into `SeatOutcome`. Instead, `DecryptoEnvPlugin._record_code_brier` computes the **exact normalized 24-code multi-class Brier score** per round directly against the realized true code $c^{\ast}$:
 
-$$\text{Brier}_{\text{code}} = \frac{1}{2} \sum_{c \in \mathcal{C}_{\text{legal}}} \bigl(p(c) - \mathbb{I}[c = c^*]\bigr)^2 \in [0, 1],$$
+$$
+\text{Brier}_{\text{code}} = \frac{1}{2} \sum_{c \in \mathcal{C}_{\text{legal}}} \bigl(p(c) - \mathbb{I}[c = c^{\ast}]\bigr)^2 \in [0, 1],
+$$
 
 for both `decoder` and `interceptor` using their POV-strict softmax code posteriors (`score_code_distribution`), and exports those exact counts/sums on `SeatOutcome`.
 
@@ -99,7 +103,9 @@ Like Avalon, the old `plugins/decrypto/experiment.py` is deleted and replaced by
 - **Strictly Disjoint Keyword Splits (`presets.py`)**: Partitions the 680-word Decrypto `WORDLIST` into zero-overlap word pools before sampling deals: `train` (`8` `standard_8t` deals), `val` (`4` `standard_8t` deals), and `holdout` (`12` `standard_8t` + `4` unseen `extended_10t` 10-round endurance deals), plus `short_4t` for fast CI smokes.
 - **Self-Contained External Anchors (`plugins/decrypto/opponents.py`)**: `naive`/`rule`/`hungarian` (`NaiveDecryptoParticipant`, Hungarian `linear_sum_assignment` over `lexical_similarity` or optional neural `CachedEmbedder`), `a0`/`flat`/`flat_llm` (`FlatTranscriptDecryptoParticipant`), `counterarc`/`gen0`/`gen0-counterarc` (via `participant_factory`), `shallow`, and `random`.
 - **Five-Objective Vector & Smooth Stealth-Aware Scalar Fitness**:
-  $$\mathbf{f}_{\text{Decrypto}}(\mathcal{G}) = \Bigl(\text{Encryptor\_WR}, \; \text{Interceptor\_WR}, \; \text{Decode\_Acc}, \; \text{Calibration\_1\_minus\_Brier}, \; \text{Clean\_Draft\_Rate}\Bigr),$$
+  $$
+  \mathbf{f}_{\text{Decrypto}}(\mathcal{G}) = \Bigl(\text{Encryptor\_WR}, \; \text{Interceptor\_WR}, \; \text{Decode\_Acc}, \; \text{Calibration\_1\_minus\_Brier}, \; \text{Clean\_Draft\_Rate}\Bigr),
+  $$
   with scalar fitness $0.30\,\text{Enc\_WR} + 0.25\,\text{Int\_WR} + 0.15\,(\text{Decode\_Acc}\cdot\text{Stealth\_Rate}) + 0.10\,\text{Survival} + 0.10\,\text{Cal} + 0.10\,\text{Clean}$ and two plugin `DiagnosticRule`s (`decrypto_match_losses` and `decrypto_process_diagnostics`).
 
 ---

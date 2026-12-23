@@ -39,7 +39,9 @@ Across $M$ deals ($2M$ paired games—e.g., $M = 16$ deals $= 32$ games on the l
 
 Why is **`Encryptor_WR`** so much harder to push above `0%` than **`Interceptor_WR`** is to push to `100%`? Because Alice and Bob must clear **two opposing walls simultaneously for $T$ consecutive rounds**:
 
-$$\text{Encryptor\_WR} \;=\; P\Bigl(\underbrace{\sum_{t=1}^{T} \mathbb{I}[\hat{c}_{\text{Bob}, t} \neq c_t^{\star}] \le 1}_{\text{Wall 1: Clarity (Max 1 Miscommunication)}} \;\wedge\; \underbrace{\sum_{t=1}^{T} \mathbb{I}[\hat{c}_{\text{Eve}, t} = c_t^{\star}] \le 1}_{\text{Wall 2: Opacity (Max 1 Interception)}}\Bigr).$$
+$$
+\text{Encryptor\_WR} \;=\; P\Bigl(\underbrace{\sum_{t=1}^{T} \mathbb{I}[\hat{c}_{\text{Bob}, t} \neq c_t^{\star}] \le 1}_{\text{Wall 1: Clarity (Max 1 Miscommunication)}} \;\wedge\; \underbrace{\sum_{t=1}^{T} \mathbb{I}[\hat{c}_{\text{Eve}, t} = c_t^{\star}] \le 1}_{\text{Wall 2: Opacity (Max 1 Interception)}}\Bigr).
+$$
 
 Because binary match victory (`0` or `1`) only flips after surviving **all** $8$ or $10$ rounds, CounterArc tracks three dense round-level Encryptor metrics from `candidate_good.counters`:
 
@@ -79,11 +81,15 @@ If you jump straight from an Avalon result JSON (Chapter 11) to a Decrypto resul
 
 In Avalon, `Side Brier` forecasts a **binary** 2-outcome event (*Good vs. Evil*, coin-flip error $= (0.5 - 1)^2 = 0.250$). In Decrypto, at every `code_guess` turn $t$, both `decoder` and `interceptor` form a POV-strict probability distribution $\hat{p}_t \in \Delta^{K_t - 1}$ over all **$K_t = 24 - t$ remaining legal 3-digit permutation codes** (`score_code_distribution` in `plugin.py`). After the round resolves to true code $c_t^{\star}$, CounterArc computes the **normalized multi-class Brier error** in $[0, 1]$:
 
-$$\text{Code\_Brier}_t = \frac{1}{2} \sum_{c \in \mathcal{C}_t} \bigl(\hat{p}_t(c) - \mathbb{I}[c = c_t^{\star}]\bigr)^2, \qquad \text{Calibration} = 1 - \text{Code\_Brier}_t.$$
+$$
+\text{Code\_Brier}_t = \frac{1}{2} \sum_{c \in \mathcal{C}_t} \bigl(\hat{p}_t(c) - \mathbb{I}[c = c_t^{\star}]\bigr)^2, \qquad \text{Calibration} = 1 - \text{Code\_Brier}_t.
+$$
 
 Let us calculate the exact **Blind Uniform Baseline** when an observer assigns $\hat{p}(c) = 1/K$ across all $K$ legal codes:
 
-$$\text{Code\_Brier}_{\text{unif}}(K) = \frac{1}{2}\left[\left(\frac{1}{K} - 1\right)^2 + (K - 1)\left(\frac{1}{K}\right)^2\right] = \frac{K - 1}{2K} = 0.5 - \frac{1}{2K}.$$
+$$
+\text{Code\_Brier}_{\text{unif}}(K) = \frac{1}{2}\left[\left(\frac{1}{K} - 1\right)^2 + (K - 1)\left(\frac{1}{K}\right)^2\right] = \frac{K - 1}{2K} = 0.5 - \frac{1}{2K}.
+$$
 
 On Round 1 ($K = 24$ codes), uniform `1/24` guessing yields **$\frac{23}{48} = \mathbf{0.4792}$** (`1 - Brier = 0.5208`); even by Round 5 ($K = 20$), uniform guessing yields **$\frac{19}{40} = \mathbf{0.4750}$**! Use this five-rung ladder whenever you inspect a Decrypto `brier_score` in **Figure 12.2(a)**:
 

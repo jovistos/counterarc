@@ -99,7 +99,7 @@ Once validated, the slot executes in a fresh namespace with a curated `__builtin
 | **`clamp(v, lo, hi)`** | Orders sanitized bounds $[\min, \max]$, mapping $+\infty \mapsto \text{hi}$, $-\infty \mapsto \text{lo}$, and invalid values to $\text{lo}$. |
 | **`num(mapping, key, default=0.0)`** | Reads one sanitized finite `float` from a mapping safely. |
 | **`saturate(v, scale=1.0)`** | Non-negative Michaelis–Menten saturation $\dfrac{\max(0, v)}{\max(0, v) + s} \in [0, 1)$ (strictly $< 1$ for finite $v$). |
-| **`signed_saturate(v, scale=1.0)`** | Odd saturating transform $\dfrac{v}{|v| + s} \in (-1, 1)$. |
+| **`signed_saturate(v, scale=1.0)`** | Odd saturating transform $\dfrac{v}{\lvert v\rvert + s} \in (-1, 1)$. |
 | **`lerp(lo, hi, weight)`** | Linear interpolation $\text{lo} + \text{clamp}(\text{weight}, 0, 1) \cdot (\text{hi} - \text{lo})$. |
 
 ### Layer 3: Dual-Mode Wall-Clock Bounding (`SandboxedSlotRunner`)
