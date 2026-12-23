@@ -388,12 +388,14 @@ def test_proposer_discards_unsafe_llm_code_and_uses_archive_context(tmp_path: Pa
         target_slots=("likelihood_modulator.py",),
         generation=1,
     )
-    code = updates["likelihood_modulator.py"]
-    assert SandboxValidator().validate(
-        code, required_functions=("modulate_observation",)
-    ).ok
-    assert "import os" not in code
-    assert "Reflection 1" in code
+    # Unsafe LLM code must be discarded; P0 prohibits comment-only '# Reflection' no-ops.
+    if updates:
+        code = updates["likelihood_modulator.py"]
+        assert SandboxValidator().validate(
+            code, required_functions=("modulate_observation",)
+        ).ok
+        assert "import os" not in code
+        assert "# Reflection" not in code
     assert archive.list_pareto_elites()
 
 

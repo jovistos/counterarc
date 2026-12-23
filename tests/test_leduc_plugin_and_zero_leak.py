@@ -189,8 +189,11 @@ def test_episode_env_topology_seed_and_ground_truth_labels() -> None:
     assert seed.focal_space.marginals()["player_0"]["SK"] == pytest.approx(1.0)
 
     truth = env.ground_truth_labels()
-    assert truth == {"player_0": "SK", "player_1": "HJ"}
-    assert set(truth.values()) <= set(LEDUC_DECK_CODES)
+    assert truth == {
+        "player_0": frozenset({"HK", "SK"}),
+        "player_1": frozenset({"HJ", "SJ"}),
+    }
+    assert all(set(labels) <= set(LEDUC_DECK_CODES) for labels in truth.values())
 
     initial = env.initial_observations()
     assert initial

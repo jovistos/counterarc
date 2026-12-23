@@ -620,7 +620,7 @@ def test_benchmark_suite_crossplay_and_objectives() -> None:
         seed=4,
         group_space_mode="own",
     )
-    press_presets = suite.load_presets("triad_3p", count=1)
+    press_presets = suite.load_presets("triad_3p_full_press", count=1)
     summary = suite.run_crossplay(
         GEN0_GENOME,
         press_presets,
