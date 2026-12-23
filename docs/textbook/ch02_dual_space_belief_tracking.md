@@ -95,7 +95,7 @@ Drawing on Camerer, Ho, and Chong's (2004) Cognitive Hierarchy framework, `Heter
 
 ### 2.3.1 Quantal-Response Behavioral Likelihood Synthesis (`QuantalLikelihoodSynthesizer`)
 
-Where do clean strategic likelihoods $p_{\text{strat}}(a \mid \ell)$ come from when a plugin knows each hidden type's payoff matrix $u(a, \ell)$ rather than hand-crafted probabilities? CounterArc v2 provides a domain-general **Quantal Best Response (QBR)** utility in `core/qbr.py` (`QuantalLikelihoodSynthesizer`, P2). Given a utility table $u(a, \ell)$ over legal actions $a \in A_{\text{legal}}$ and latent labels $\ell \in \mathcal{L}$, a logit quantal-response agent with rationality precision $\lambda \ge 0$ (default $3.0$) chooses each action with numerically stabilized softmax probability:
+Where do clean strategic likelihoods $p_{\text{strat}}(a \mid \ell)$ come from when a plugin knows each hidden type's payoff matrix $u(a, \ell)$ rather than hand-crafted probabilities? CounterArc provides a domain-general **Quantal Best Response (QBR)** utility in `core/qbr.py` (`QuantalLikelihoodSynthesizer`, P2). Given a utility table $u(a, \ell)$ over legal actions $a \in A_{\text{legal}}$ and latent labels $\ell \in \mathcal{L}$, a logit quantal-response agent with rationality precision $\lambda \ge 0$ (default $3.0$) chooses each action with numerically stabilized softmax probability:
 
 $$
 p_{\text{QBR}}(a \mid \ell) = \frac{\max\!\bigl(\epsilon, \; \exp(\lambda (u(a, \ell) - u^{\ast}_\ell)) / Z_\ell\bigr)}{\sum_{a' \in A_{\text{legal}}} \max\!\bigl(\epsilon, \; \exp(\lambda (u(a', \ell) - u^{\ast}_\ell)) / Z_\ell\bigr)}, \qquad u^{\ast}_\ell = \max_{a' \in A_{\text{legal}}} u(a', \ell).
@@ -107,7 +107,7 @@ Flipping the conditioning on an observed action $a$ yields calibrated, floor-pro
 
 In strategic games with communication, an actor's **actions relative to their own prior promises** carry far stronger evidential signal than the bare action alone: rejecting a team after staying silent is mild evidence, whereas rejecting a team immediately after publicly pledging *"I will support Seat 1"* with no intervening new facts is a glaring tell.
 
-CounterArc v2 tracks incoming opponent commitments automatically inside `WorldMemoryAdapter` (`runtime/memory.py`):
+CounterArc tracks incoming opponent commitments automatically inside `WorldMemoryAdapter` (`runtime/memory.py`):
 1. Whenever any visible `ObservationEvent` carries `utterance_text` or a `CommitmentObservedOp`, `CommitmentParser` extracts explicit `CommitmentRecord`s (`predicate`, `polarity`, `target_ids`, `step`, `channel_scope`) and indexes them in `_active_commitments`.
 2. Whenever a later `ActionLikelihoodOp` from another seat carries typed `commitment_effects` (such as `support`/`deny` on a ballot, `include`/`exclude` on a proposal, or an attack breaking a DMZ pledge), `WorldMemoryAdapter._check_action_effects` checks for polarity reversals (`affirm` $\leftrightarrow$ `deny`, `include` $\leftrightarrow$ `exclude`).
 3. Crucially, it queries `canonarc.tom.find_intervening_episode_ids(...)` between the promise step and the action step: if an intervening episode involving the target justified changing course, no breach is recorded; if **no** justifying episode intervened, an **`OpponentBreachEvent`** is emitted!

@@ -5,7 +5,7 @@
 > 1. Articulate the **Evolutionary Boundary Principle**—why open-ended agent evolution requires an immutable safety core separated from a declarative, bounded cognitive genome.
 > 2. Map each of the **six slots** in `DEFAULT_COGNITIVE_SCHEMA` (`HarnessGenome`) back to the exact runtime subsystem it parameterizes in Chapters 2–4, and explain how `SlotSpec` + `requires_communication` eliminate hardcoded slot-name branches and gate silent games.
 > 3. Explain content-addressed SHA-256 immutability, evolutionary lineage tracking, and Generation-0 inductive priors (`GEN0_GENOME`).
-> 4. Trace CounterArc v2's execution sandbox (`core/sandbox.py`): static AST validation, the six-function pure-math sandbox prelude, generic declarative `validate_runtime(slot_spec, code)`, restricted execution namespaces, and dual-mode wall-clock timeouts.
+> 4. Trace CounterArc's execution sandbox (`core/sandbox.py`): static AST validation, the six-function pure-math sandbox prelude, generic declarative `validate_runtime(slot_spec, code)`, restricted execution namespaces, and dual-mode wall-clock timeouts.
 
 *Welcome to **Part II** of the textbook. Across Chapters 1–4, we designed a principled single-agent reasoning harness—complete with multi-space Bayesian filtering, P1 opponent breach tracking, silent symmetry coordination, two-step signaling lookahead, audience-aware discourse posture, and verified zero-leak speech. Yet even a well-engineered cognitive architecture starts life with generic numerical and rhetorical heuristics: how aggressively should a broken commitment sharpen evidence and decay prior mixture weights? How should risk trade off against confidence on non-terminal branches? How conservative should credal intervals be as entropy shifts? And how tightly should assertiveness and commitment budgets contract when focal and audience beliefs diverge?*
 
@@ -22,7 +22,7 @@ Anyone who has run an automated code-evolution loop on an unrestricted repositor
 
 Frightened by these hazards, many frameworks swing to the opposite extreme: **prompt-only optimization**, freezing $100\%$ of the Python code and letting evolution tweak only a single prompt string. Prompt-only optimization is safe, *but it hits a hard ceiling*: no adjective in a system prompt can alter how numerical tempering weights enter Bayes' rule in Chapter 2, how non-terminal continuation risk is priced in Chapter 3, how credal dominance intervals shrink, or how commitment budgets scale with audience divergence in Chapter 4!
 
-CounterArc v2 threads the needle via the **Evolutionary Boundary Principle**: lock every rule, visibility filter, verification pillar, and security limit inside an **immutable core**, while exposing a **declarative, bounded six-slot cognitive surface** combining four pure symbolic Python functions with two natural-language playbooks.
+CounterArc threads the needle via the **Evolutionary Boundary Principle**: lock every rule, visibility filter, verification pillar, and security limit inside an **immutable core**, while exposing a **declarative, bounded six-slot cognitive surface** combining four pure symbolic Python functions with two natural-language playbooks.
 
 | System Layer | Evolutionary Status | Why This Boundary Must Hold |
 | :--- | :---: | :--- |
@@ -37,7 +37,7 @@ CounterArc v2 threads the needle via the **Evolutionary Boundary Principle**: lo
 
 ## 5.2 Anatomy of the Six-Slot Declarative `HarnessGenome`
 
-In CounterArc v2, the cognitive genome schema lives in Layer 1 (`core/genome_schema.py`, re-exported by `runtime/genome.py`) so `runtime`, `critic`, `archive`, and `optimizers` all share the exact same declarative specification without violating the 5-layer import DAG!
+In CounterArc, the cognitive genome schema lives in Layer 1 (`core/genome_schema.py`, re-exported by `runtime/genome.py`) so `runtime`, `critic`, `archive`, and `optimizers` all share the exact same declarative specification without violating the 5-layer import DAG!
 
 Rather than scattering hardcoded slot-name `if/elif` branches across the validator and proposer, each slot is declared as a frozen **`SlotSpec`** inside **`GenomeSchema`** (`DEFAULT_COGNITIVE_SCHEMA`), specifying its `kind` (`"python"` or `"markdown"`), `requires_communication` flag, `entrypoint`, `return_kind`, `allowed_return_keys`, `scalar_bounds`, `int_bounds`, `map_value_bounds`, `sequence_choices`, `required_sequence_items`, `bool_keys`, `id_collection_keys`, `contract_samples`, `contract_doc`, and `seed_content`:
 

@@ -212,4 +212,4 @@ Chapter 10 grounded CounterArc's theoretical architecture in concrete forensic e
 
 ---
 
-**Previous**: [Chapter 9 — Case Study: The Decrypto Theory-of-Mind and Codebreaking Benchmark](ch09_case_study_decrypto_plugin.md) | **Next**: [Chapter 11 — Understanding the Avalon Benchmark: An Intuitive Guide to Metrics and Final Results](ch11_avalon_benchmark_atlas_and_metrics.md)
+**Previous**: [Chapter 9 — Case Study: The Decrypto Theory-of-Mind and Codebreaking Benchmark](../textbook/ch09_case_study_decrypto_plugin.md) | **Next**: [Chapter 11 — Understanding the Avalon Benchmark: An Intuitive Guide to Metrics and Final Results](ch11_avalon_benchmark_atlas_and_metrics.md)

@@ -4,7 +4,7 @@
 > After reading this chapter, you should be able to:
 > 1. Contrast scalar gradient-based reinforcement learning with structured, weight-free **Reflective Harness Evolution**.
 > 2. Explain how `EpistemicCritic` fuses **online `EpisodeCognitiveTrace` records** with **filtered dual gap-trajectory replay** (`omniscient` vs. `public` and `focal` vs. `public`) and plugin **`DiagnosticRule`s**.
-> 3. Trace CounterArc v2's **six-slot deterministic credit assignment**, including how `gap_closed` cover collapses and commitment-budget contradictions route to `discourse_policy.py` while POV leaks route to `persuasion_framer.md`.
+> 3. Trace CounterArc's **six-slot deterministic credit assignment**, including how `gap_closed` cover collapses and commitment-budget contradictions route to `discourse_policy.py` while POV leaks route to `persuasion_framer.md`.
 > 4. Describe how the immutable Meta-Harness filesystem archive (`TraceArchive`), Pareto-elite diffing tools, `rejected_diffs.jsonl`, and validation-error retry feedback prevent evolutionary amnesia.
 > 5. Explain how `LocalParetoBackend`, single-file isolated `GepaEvolutionBackend`, `EnvironmentPackage`/`PluginRegistry`/`BenchmarkSuite`, and dense `RLVRExporter` close the learning loop without coupling layers.
 
@@ -18,7 +18,7 @@ Consider what happens at the end of a 25-step game of *Avalon*, *Decrypto*, or *
 
 If you train an agent using episodic scalar RL ($R = -1$), every turn receives noisy blame. Conversely, dumping a 400-line raw transcript into an LLM optimizer (*"Rewrite your prompt to win next time"*) causes **cognitive overload**—the optimizer thrashes healthy Python heuristics while missing the single Round-2 speech where Merlin spoke too assertively despite high audience divergence.
 
-CounterArc v2 replaces both extremes with **Reflective Harness Evolution**:
+CounterArc replaces both extremes with **Reflective Harness Evolution**:
 1. **Online Trace Capture (`EpisodeCognitiveTrace`)**: During the match itself, the runtime records every speech preflight attempt (including failing raw drafts and scorecards), every planner frontier decision, every self-contradiction, every observed opponent commitment breach, every per-step `CalibrationPoint`, and every slot runtime error (`runtime/trace.py`).
 2. **Forensic Replay & 6-Slot Triage (`EpistemicCritic`)**: After the match, `EpistemicCritic` combines filtered dual gap-trajectory replay over the seat's private `canonarc.World` with `EpisodeCognitiveTrace` and plugin `DiagnosticRule`s, routing each failure strictly to the **one** responsible slot of the six-slot genome.
 3. **Long-Term Scientific Memory (`TraceArchive` + `MetaHarnessProposer`)**: Every proposed mutation is grounded in an immutable archive of Pareto elites, unified diffs, and rejected-diff signatures, validated immediately via `SandboxValidator.validate_runtime`, and orchestrated by interchangeable `EvolutionBackend`s through the unified `BenchmarkSuite`.
@@ -40,7 +40,7 @@ flowchart LR
 ## 7.2 Online Traces and Filtered Dual Gap Trajectories
 
 ### 7.2.1 Structured Online Traces (`EpisodeCognitiveTrace`)
-In CounterArc v1, post-mortems had to reconstruct failures partially from logs and summary counters. CounterArc v2 captures exact structured diagnostics online inside **`EpisodeCognitiveTrace`** (`runtime/trace.py`), which `drive_match` enriches with per-step `CalibrationPoint`s:
+Rather than reconstructing failures partially from logs and summary counters, CounterArc captures exact structured diagnostics online inside **`EpisodeCognitiveTrace`** (`runtime/trace.py`), which `drive_match` enriches with per-step `CalibrationPoint`s:
 - **`speech_turns: tuple[SpeechTurnTrace, ...]`**: Records `step`, `stage_id`, `channel_id`, `scope`, the full `discourse_posture` dict (including `focal_audience_divergence` and `max_observer_shift`), every `PreflightAttemptTrace` (raw `draft_text`, `passed`, full `scorecard`, `sanitized_to`), `committed_text`, `sanitized`, and `emitted_commitments`.
 - **`planner_turns: tuple[PlannerTurnTrace, ...]`**: Records `candidates_total`, `catastrophic_ids`, `dominated_ids`, `surviving_ids`, `selected_action_id`, `fallback_used`, `selected_risk`, `selected_continuation`, `selected_terminal`, and `selected_priority`.
 - **`self_contradictions`** (detected at `finish_match` via `canonarc.tom.ContradictionDetector`), **`observed_opponent_breaches`** (P1), **`calibration_points`** (step-level Brier & log-loss), and **`slot_errors`**.
@@ -112,7 +112,7 @@ All evolution loops speak the zero-dependency **`EvolutionBackend`** protocol (`
 - **`GepaEvolutionBackend`** (`optimizers/gepa_backend.py`): The **only** file in the entire repository permitted to `import gepa`. Adapts CounterArc cleanly to GEPA's `evaluate`, `make_reflective_dataset`, and `propose_new_texts` hooks while sharing the exact same `TraceArchive`, `MetaHarnessProposer`, `GenomeSchema`, and `SandboxValidator` (redirecting GEPA's logs to a file so CLI JSON stdout stays cleanly parseable).
 
 ### 2. Unified Suite Orchestration (`suite/`: `EnvironmentPackage`, `PluginRegistry`, `BenchmarkSuite`)
-In CounterArc v1, each plugin maintained its own 750-line `experiment.py` harness duplicating cross-play, PSRO, archive, and exploitability glue. CounterArc v2 deletes every per-plugin `experiment.py` and replaces them with three clean Layer-5 components:
+Rather than maintaining a duplicated per-plugin `experiment.py` harness for cross-play, PSRO, archive, and exploitability glue, CounterArc replaces per-plugin harnesses with three clean Layer-5 components:
 - **`EnvironmentPackage`** (`suite/package.py`): A declarative frozen dataclass exposed as `PACKAGE` in each plugin's `package.py`, supplying `env_factory`, `load_presets`, `default_presets`, `opponents: Mapping[str, OpponentSpec]`, `default_opponent`, `psro_anchor_opponents`, `extract_objectives`, `diagnostic_rules: tuple[DiagnosticRule, ...]`, `supports_communication`, and `default_group_space_mode`.
 - **`PluginRegistry`** (`suite/registry.py`): Lazily loads the four built-in packages (`avalon`, `decrypto`, `leduc`, `welfare_diplomacy`) and discovers external plugins automatically via Python's `counterarc.plugins` entry-point group.
 - **`BenchmarkSuite`** (`suite/harness.py`): Single environment-agnostic facade driving `run_crossplay`, `evaluate_batch` (`mode="crossplay"` or `"psro"`), `run_psro_step`, `run_exploitability`, automatic communication-slot gating (`effective_target_slots`), and parallel deal execution (`ParallelMatchExecutor`).
@@ -129,7 +129,7 @@ Chapters 5–7 transformed our single-turn epistemic agent into a **scientifical
 - **Chapter 6** evaluated candidates fairly across arbitrary topologies via rotation designs, three paired statistical tests, Minimax / Max-Entropy CCE meta-solvers, channel-aware anti-cipher gating, generalized unilateral regret, and deterministic parallel execution.
 - **Chapter 7** closed the loop by combining online `EpisodeCognitiveTrace` records with filtered dual gap-trajectory replay (`EpistemicCritic`), deterministic six-slot credit assignment, immutable `TraceArchive` memory, interchangeable Pareto/GEPA backends, and the unified `BenchmarkSuite`.
 
-Now we enter **Part III**—putting CounterArc v2's zero-vocabulary domain-generality to the test on concrete environment packages: **Avalon** (Chapter 8) and **Decrypto** (Chapter 9), alongside a cross-domain synthesis spanning all four built-in environments!
+Now we enter **Part III**—putting CounterArc's zero-vocabulary domain-generality to the test on concrete environment packages: **Avalon** (Chapter 8) and **Decrypto** (Chapter 9), alongside a cross-domain synthesis spanning all four built-in environments!
 
 ---
 

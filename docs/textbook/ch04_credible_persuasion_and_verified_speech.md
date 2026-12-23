@@ -7,7 +7,7 @@
 > 3. Explain how bilateral `group` channels scope both audience plausibility (`audience_space_id`) and listener breach rates strictly to channel recipients, and how `requires_communication` automatically gates communication slots off on silent games.
 > 4. Distinguish the four hard verification pillars inside `VerificationService` and trace every stage of `VerifiedSpeechPipeline` (Best-of-$N$ structured speech-act drafting, unconditional cleanup, read-only preflight audit, deterministic repair, posture-weighted ranking, commitment budgeting, and `SpeechTurnTrace` capture).
 
-*Chapters 1 through 3 completed the silent half of an agent's turn: perceiving scoped events inside an isolated `WorldMemoryAdapter`, updating parallel `public_space`, `focal_space`, and opt-in `group_spaces` posteriors, coordinating silently with coalition partners, and filtering legal actions down to the credal-Pareto frontier. Now our agent faces a communication stage (`stage.channel is not None` or `modality in {"communication", "joint"}`) and must **speak**. Natural language is where standard LLM agents hemorrhage secrets fastest—not only by blurting out forbidden role cards or keywords, but by adopting an overly assertive tone, over-committing to promises they later break, or voicing arguments that outrun what the addressed audience can verify. This chapter closes Part I by showing how CounterArc v2 turns strategic speech into an **audience-calibrated, intent-first, provably leak-free** discipline.*
+*Chapters 1 through 3 completed the silent half of an agent's turn: perceiving scoped events inside an isolated `WorldMemoryAdapter`, updating parallel `public_space`, `focal_space`, and opt-in `group_spaces` posteriors, coordinating silently with coalition partners, and filtering legal actions down to the credal-Pareto frontier. Now our agent faces a communication stage (`stage.channel is not None` or `modality in {"communication", "joint"}`) and must **speak**. Natural language is where standard LLM agents hemorrhage secrets fastest—not only by blurting out forbidden role cards or keywords, but by adopting an overly assertive tone, over-committing to promises they later break, or voicing arguments that outrun what the addressed audience can verify. This chapter closes Part I by showing how CounterArc turns strategic speech into an **audience-calibrated, intent-first, provably leak-free** discipline.*
 
 ---
 
@@ -23,7 +23,7 @@ Consider an informed seer in *Avalon*, an Encoder in *Decrypto*, or a diplomat n
 
 Simple negative prompting (*"Do not mention your secret role"*) never resolves the Persuasion Paradox. Even if the model deletes forbidden keywords, starting from a privately known conclusion and rationalizing backward still betrays presuppositional leaks, inflated commitment loads, or sudden unexplained reversals.
 
-CounterArc v2 **inverts the generation order** across two decoupled collaborators: **`CrediblePersuasionFramer`** (`runtime/persuasion.py`, powered by the evolvable **`discourse_policy.py`** slot) decides *how assertively to speak, what goal is defensible, how many commitments to risk, and which public facts support it* **before** the language model drafts a token; **`VerifiedSpeechPipeline`** (`runtime/speech.py`) then treats every generated draft as untrusted input subject to formal four-pillar verification and deterministic sanitization.
+CounterArc **inverts the generation order** across two decoupled collaborators: **`CrediblePersuasionFramer`** (`runtime/persuasion.py`, powered by the evolvable **`discourse_policy.py`** slot) decides *how assertively to speak, what goal is defensible, how many commitments to risk, and which public facts support it* **before** the language model drafts a token; **`VerifiedSpeechPipeline`** (`runtime/speech.py`) then treats every generated draft as untrusted input subject to formal four-pillar verification and deterministic sanitization.
 
 ---
 
@@ -46,7 +46,7 @@ $$
 **Intuition**: When $D_{\text{aud}} \approx 0$, the speaker and the audience already agree on the world—assertive, concrete arguments carry little risk of leaking hidden knowledge. When $D_{\text{aud}}$ is large (e.g., Merlin on Round 1, or a diplomat holding private intelligence), speaking aggressively risks exposing the very gap $D_{\text{aud}}$!
 
 ### Step 2: Quantitative Rhetorical Posture (`discourse_policy.py`)
-In CounterArc v1, persuasion always used a fixed lexicographic goal tie-breaker and static evidence count. CounterArc v2 introduces a dedicated **4th pure-Python genome slot**—**`discourse_policy.py`** (`appraise_discourse(payload) -> dict`, P4)—so rhetorical caution adapts quantitatively to epistemic asymmetry and listener trustworthiness!
+Rather than relying on a fixed lexicographic goal tie-breaker and static evidence count, CounterArc introduces a dedicated **4th pure-Python genome slot**—**`discourse_policy.py`** (`appraise_discourse(payload) -> dict`, P4)—so rhetorical caution adapts quantitatively to epistemic asymmetry and listener trustworthiness!
 
 Core supplies `appraise_discourse` with:
 - `focal_audience_divergence` ($D_{\text{aud}} \in [0, 1]$), `focal_entropy` ($H_{\text{cap}}(P_{\text{foc}})$), `audience_entropy` ($H_{\text{cap}}(P_{\text{aud}})$),

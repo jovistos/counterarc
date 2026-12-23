@@ -2,13 +2,13 @@
 
 > **Chapter Objectives**
 > After reading this chapter, you should be able to:
-> 1. Explain why **Decrypto** serves as a decisive out-of-family validation of CounterArc v2's hexagonal domain-generality—shifting from hidden-role social deduction to hidden-keyword semantic encryption and codebreaking.
-> 2. Map Decrypto's `team_zero_sum` topology (`factions=("encryptor", "interceptor")`), mandatory public `clue_broadcast` channel, three seats (`encoder`, `decoder`, `interceptor`), four secret keywords, and two-phase round cycle onto CounterArc v2's typed `EpisodeEnv` and behavioral-style `ConstraintSpace`.
+> 1. Explain why **Decrypto** serves as a decisive out-of-family validation of CounterArc's hexagonal domain-generality—shifting from hidden-role social deduction to hidden-keyword semantic encryption and codebreaking.
+> 2. Map Decrypto's `team_zero_sum` topology (`factions=("encryptor", "interceptor")`), mandatory public `clue_broadcast` channel, three seats (`encoder`, `decoder`, `interceptor`), four secret keywords, and two-phase round cycle onto CounterArc's typed `EpisodeEnv` and behavioral-style `ConstraintSpace`.
 > 3. Articulate **POV-strict Interceptor invariance** and explain why `DecryptoEnvPlugin.ground_truth_labels()` returns `{}` while scoring exact 24-code multi-class Brier calibration internally per round.
 > 4. Trace how `group:encoder|decoder` (`kind="own"`) and `group:interceptor` (`kind="projected"`) model three-tier pragmatic Theory of Mind under `--group-spaces {off,own,all}`, and how `DecryptoDraftSanitizer` enforces zero-leak broadcasts.
-> 5. Synthesize side-by-side how the exact same unmodified CounterArc v2 core generalizes across all four built-in `EnvironmentPackage`s (**Avalon**, **Decrypto**, **Leduc Hold'em**, and **Welfare Mini-Diplomacy**).
+> 5. Synthesize side-by-side how the exact same unmodified CounterArc core generalizes across all four built-in `EnvironmentPackage`s (**Avalon**, **Decrypto**, **Leduc Hold'em**, and **Welfare Mini-Diplomacy**).
 
-*In Chapter 8, we watched CounterArc v2 play *Avalon*—a world of hidden loyalties, night visions, committee votes, and terminal assassinations. If we stopped there, a fair scientific question would linger: **"Is CounterArc truly a general epistemic reasoning architecture, or is it secretly a social-deduction engine wearing generic type names?"***
+*In Chapter 8, we watched CounterArc play *Avalon*—a world of hidden loyalties, night visions, committee votes, and terminal assassinations. If we stopped there, a fair scientific question would linger: **"Is CounterArc truly a general epistemic reasoning architecture, or is it secretly a social-deduction engine wearing generic type names?"***
 
 *This chapter answers that question directly by crossing into an entirely different strategic universe: **Decrypto** (adapted from the official `facebookresearch/decrypto` engine and 680-word bank by Lupu, Willi, and Foerster, 2025). In Decrypto, **nobody has a hidden role**—everyone knows from Turn 1 who is on which side! Instead, the secret is a **shared semantic codebook**, and winning requires walking a razor-thin tightrope of pragmatic Theory of Mind.*
 
@@ -112,9 +112,9 @@ Like Avalon, the old `plugins/decrypto/experiment.py` is deleted and replaced by
 
 ## 9.5 Cross-Domain Synthesis: One Epistemic Core, Four Worlds
 
-Before moving to the empirical benchmark chapters, pause and inspect how the **exact same unmodified CounterArc v2 core (Layers 1–4)** manifests across **all four built-in `EnvironmentPackage`s**—including **Avalon**, **Decrypto**, **Leduc Hold'em Poker**, and **Welfare Mini-Diplomacy**:
+Before moving to the empirical benchmark chapters, pause and inspect how the **exact same unmodified CounterArc core (Layers 1–4)** manifests across **all four built-in `EnvironmentPackage`s**—including **Avalon**, **Decrypto**, **Leduc Hold'em Poker**, and **Welfare Mini-Diplomacy**:
 
-| Universal CounterArc v2 Mechanism | **Avalon** (Ch. 8) | **Decrypto** (Ch. 9) | **Leduc Hold'em** | **Welfare Mini-Diplomacy** |
+| Universal CounterArc Mechanism | **Avalon** (Ch. 8) | **Decrypto** (Ch. 9) | **Leduc Hold'em** | **Welfare Mini-Diplomacy** |
 | :--- | :--- | :--- | :--- | :--- |
 | **`GameTopology`** | `team_zero_sum`, `("resistance", "spies")`, `win_share` | `team_zero_sum`, `("encryptor", "interceptor")`, `win_share` | `zero_sum`, `("player_0", "player_1")`, `bb` | `general_sum`, 3–4 sovereign power factions, `welfare_points` |
 | **Channels (`ChannelSpec`) & Slot Gating** | Mandatory public `discussion` (6 slots active) | Mandatory public `clue_broadcast` (6 slots active) | Optional public `table_talk` (4 slots on silent decks; 6 when enabled) | Bilateral `press:<a>-<b>` (`group`) + public `summit` (6 slots; 4 on `no_press`) |
@@ -128,7 +128,7 @@ Before moving to the empirical benchmark chapters, pause and inspect how the **e
 
 We began in the Preface with a simple observation: dropping a raw language model into an asymmetric multi-agent world with a flat rolling transcript asks one unstructured forward pass to juggle private secrets, public plausibility, silent coordination, rhetorical caution, and game-theoretic adaptation all at once.
 
-Across nine chapters, CounterArc v2 showed what happens when we give a language model **typed epistemic structure** inside a **strict 5-layer DAG**:
+Across nine chapters, CounterArc showed what happens when we give a language model **typed epistemic structure** inside a **strict 5-layer DAG**:
 - **Physical world isolation**, **typed epistemic IR**, and **multi-perspective `ConstraintSpace`s** (`public`, `focal`, and opt-in `group`/`projected`) make the gap between private truth and audience plausibility explicit and computable, while P1 opponent breach detection and P2 quantal-response likelihoods keep inference responsive and calibrated.
 - **Group-intersected SHA-256 symmetry coordination**, **two-step speculative lookahead**, **Core credal-interval Pareto shielding**, **audience-divergence-aware `discourse_policy.py`**, and **verified zero-leak speech** let symbolic rigor and neural linguistic judgment each do what they do best.
 - **Declarative six-slot genomes**, **topology-dispatched rotations**, **Minimax and Max-Entropy CCE meta-solvers**, **channel-aware anti-steganography gates**, **generalized unilateral regret**, **deterministic parallel execution**, and **online-trace epistemic post-mortems** allow agents to evolve sharper algorithms and playbooks over generations while keeping every safety boundary provably intact.
@@ -165,4 +165,4 @@ Across nine chapters, CounterArc v2 showed what happens when we give a language 
 
 ---
 
-**Previous**: [Chapter 8 — Case Study: The Avalon Imperfect-Information Benchmark](ch08_case_study_avalon_plugin.md) | **Next**: [Chapter 10 — Empirical Findings, Evolved Genome Forensics, and Diagnostic Lessons](ch10_empirical_findings_and_genome_forensics.md)
+**Previous**: [Chapter 8 — Case Study: The Avalon Imperfect-Information Benchmark](ch08_case_study_avalon_plugin.md) | **Next**: [Chapter 10 — Empirical Findings, Evolved Genome Forensics, and Diagnostic Lessons](../benchmarks/ch10_empirical_findings_and_genome_forensics.md)

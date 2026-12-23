@@ -3,7 +3,7 @@
 > **Chapter Objectives**
 > After reading this chapter, you should be able to:
 > 1. Explain why *The Resistance: Avalon* simultaneously stresses every epistemic, game-theoretic, and communicative layer built in Chapters 1–7.
-> 2. Trace how Avalon maps onto CounterArc v2's **`EpisodeEnv`** (`team_zero_sum` topology with factions `("resistance", "spies")`, mandatory public `discussion` `ChannelSpec`, Night-0 `chain`/`group` scopes, and `EpistemicSeed` pins).
+> 2. Trace how Avalon maps onto CounterArc's **`EpisodeEnv`** (`team_zero_sum` topology with factions `("resistance", "spies")`, mandatory public `discussion` `ChannelSpec`, Night-0 `chain`/`group` scopes, and `EpistemicSeed` pins).
 > 3. Follow a complete round of Avalon across all five stages, seeing how typed `ActionCandidate` lookahead (`ActionLikelihoodOp`, `SubsetThresholdLeafSpec`, `SubsetZeroGuard`, `SubsetProbabilityTarget`, `QuotaCoordinationSpec`, `CommitmentEffectSpec`) and typed `ObservationEvent.epistemic_ops` (`SubsetConstraintOp`, `SubsetCountLikelihoodOp`) drive the unmodified core runtime.
 > 4. Explain how `plugins/avalon/package.py` exposes Avalon declaratively as an **`EnvironmentPackage`**, covering disjoint `train`/`val`/`holdout` splits (including unseen 7-player transfer), external anchors, diagnostic rules, and the five-objective Pareto vector.
 
@@ -54,7 +54,7 @@ Watch how `AvalonEnvPlugin.initial_observations()` and `epistemic_seed(seat_id)`
 
 ## 8.3 A Round in the Life of Five Seats: Typed IR in Motion
 
-Let us trace **one complete round** of Avalon across its five universal stages and see the exact CounterArc v2 typed IR flowing across `EpisodeEnv`:
+Let us trace **one complete round** of Avalon across its five universal stages and see the exact CounterArc typed IR flowing across `EpisodeEnv`:
 
 ```mermaid
 stateDiagram-v2
@@ -88,7 +88,7 @@ stateDiagram-v2
 
 ## 8.4 Declarative `EnvironmentPackage`, Disjoint Splits, Anchors, and Objectives
 
-In CounterArc v2, the old `plugins/avalon/experiment.py` harness is deleted; everything `BenchmarkSuite` and the CLI need is declared cleanly in **`plugins/avalon/package.py`** (`PACKAGE = EnvironmentPackage(...)`):
+In CounterArc, everything `BenchmarkSuite` and the CLI need is declared cleanly in **`plugins/avalon/package.py`** (`PACKAGE = EnvironmentPackage(...)`):
 
 ### 1. Strictly Disjoint Role-Permutation Decks & Zero-Shot 7-Player Transfer
 `plugins/avalon/presets.py` builds non-overlapping `train`, `val`, and `holdout` splits (plus the literature-compatible `crossplay15` deck and on-demand variant generators):
@@ -139,12 +139,12 @@ counterarc inspect-archive --run runs/exp_avalon
 
 ## 8.6 Summary
 
-Chapter 8 demonstrated CounterArc v2's complete stack operating on a multi-faction social-deduction benchmark:
+Chapter 8 demonstrated CounterArc's complete stack operating on a multi-faction social-deduction benchmark:
 - Asymmetric Night-0 visions—including Percival's ambiguous pair, Mordred's cloak, and Oberon's isolation—map cleanly onto universal `public`/`group`/`chain` scopes, `EpistemicSeed` pins, and cloak-gated `GroupSpaceSpec`s with zero Avalon vocabulary in Layers 1–4.
 - Typed `ActionCandidate` lookahead (`SubsetThresholdLeafSpec`, `SubsetZeroGuard`, `QuotaCoordinationSpec` over the public quest roster, `CommitmentEffectSpec`) and typed `epistemic_ops` (`ActionLikelihoodOp`, `SubsetConstraintOp`, `SubsetCountLikelihoodOp`) drive beliefs, P1 breach detection, silent coordination, and `discourse_policy.py` posture seamlessly.
 - `plugins/avalon/package.py` replaces 750+ lines of boilerplate runner code with one declarative `EnvironmentPackage`.
 
-Yet testing on *one* game leaves open whether these abstractions generalize beyond social deduction. We put that claim to the test in **Chapter 9: Decrypto**—and synthesize across all four built-in CounterArc v2 environments!
+Yet testing on *one* game leaves open whether these abstractions generalize beyond social deduction. We put that claim to the test in **Chapter 9: Decrypto**—and synthesize across all four built-in CounterArc environments!
 
 ---
 
