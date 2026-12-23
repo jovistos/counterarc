@@ -22,7 +22,11 @@ from counterarc.core.genome_schema import (
     ReflectiveCase,
     SlotSpec,
 )
-from counterarc.core.sandbox import SandboxValidator
+from counterarc.core.sandbox import (
+    SandboxValidator,
+    extract_slot_params,
+    replace_slot_params,
+)
 
 from .rung0_gate import Rung0BehavioralGate, normalized_python_ast_hash
 from .store import TraceArchive
@@ -74,6 +78,7 @@ class MetaHarnessProposer:
         self.max_case_chars = int(max_case_chars)
         self.max_tokens = max_tokens
         payload_bank = archive.read_payload_bank() if archive is not None else {}
+        self._owns_rung0_gate = rung0_gate is None
         self.rung0_gate = rung0_gate or Rung0BehavioralGate(
             schema=schema, payload_bank=payload_bank
         )
@@ -167,6 +172,18 @@ class MetaHarnessProposer:
                     f"- Turning case {case.get('case_id')}: "
                     f"{_truncate(str(case.get('summary', '')), 220)}"
                 )
+            for row in self.archive.ledger() if self.archive is not None else ():
+                if str(row.get("candidate_id")) != str(current_candidate or top.get("candidate_id")):
+                    continue
+                meta = dict(row.get("metadata") or {})
+                if "llm_selector_invocation_rate" in meta or "mean_frontier_size" in meta:
+                    llm_rate = float(meta.get("llm_selector_invocation_rate", 0.0))
+                    mean_f = float(meta.get("mean_frontier_size", 0.0))
+                    lines.append(
+                        f"- Telemetry: llm_selector_invocation_rate={llm_rate:.3f}, "
+                        f"mean_frontier_size={mean_f:.2f}"
+                    )
+                break
         except (FileNotFoundError, KeyError, ValueError):
             pass
         return "\n".join(lines)
@@ -198,6 +215,8 @@ class MetaHarnessProposer:
             "You are improving an immutable harness genome. Return full replacement",
             "text for each requested component. Do not invent new component names.",
             "Make substantive, causally motivated improvements rather than cosmetic refactors.",
+            "For Python slots that define top-level PARAMS and PARAM_BOUNDS dicts, preserve both dicts "
+            "and keep every PARAMS value strictly within its PARAM_BOUNDS.",
             "Python slots must remain pure, stateless functions (no I/O, system imports, classes, decorators, "
             "getattr/setattr, dunder __ names, or private attribute access like obj._x) with the required function name:",
             ", ".join(
@@ -330,8 +349,39 @@ class MetaHarnessProposer:
                     + f"\n\n- Reflection {int(generation)}: {lesson}\n"
                 )
             else:
-                # Never emit comment-only Python no-ops; perturb a numeric literal
-                # deterministically for offline stub smoke runs when possible.
+                # Never emit comment-only Python no-ops. Prefer bounded quasi-random
+                # (van der Corput / Sobol-style) perturbations over PARAMS when present.
+                extracted = extract_slot_params(current)
+                if extracted is not None:
+                    params, bounds = extracted
+                    gen = max(1, int(generation) + 1)
+
+                    def _vdc(index: int, base: int) -> float:
+                        f = 1.0
+                        r = 0.0
+                        n = index
+                        while n > 0:
+                            f /= float(base)
+                            r += f * float(n % base)
+                            n //= base
+                        return r
+
+                    primes = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53)
+                    updated_params: dict[str, float] = {}
+                    for dim, (key, val) in enumerate(params.items()):
+                        lo, hi = bounds[key]
+                        span = max(0.0, hi - lo)
+                        if span <= 0.0:
+                            updated_params[key] = val
+                            continue
+                        u = _vdc(gen + dim * 7, primes[dim % len(primes)])
+                        step = (u - 0.5) * 0.25 * span
+                        updated_params[key] = max(lo, min(hi, val + step))
+                    candidate = replace_slot_params(current, updated_params)
+                    if candidate != current and normalized_python_ast_hash(candidate) != normalized_python_ast_hash(current):
+                        result[slot] = candidate
+                        continue
+
                 def _bump_float(match: re.Match[str]) -> str:
                     val = float(match.group(0))
                     if val == 0.0:
@@ -433,6 +483,11 @@ class MetaHarnessProposer:
         # Reset archive read budget per propose() invocation so Gen 3+ keeps
         # seeing Pareto elites, diffs, and failure turning points.
         self._archive_reads = 0
+        if self._owns_rung0_gate and self.archive is not None:
+            try:
+                self.rung0_gate.set_payload_bank(self.archive.read_payload_bank())
+            except (OSError, ValueError):
+                pass
         active_genome = (
             genome if isinstance(genome, HarnessGenome) else HarnessGenome.from_dict(genome)
         )

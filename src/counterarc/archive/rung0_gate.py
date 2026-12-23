@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -39,16 +40,39 @@ def normalized_python_ast_hash(source: str) -> str:
     return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
 
 
+def canonical_slot_hash(slot_name: str, source: str) -> str:
+    """Computes a canonical digest for one slot (AST for ``.py``, stripped ws/comments for ``.md``)."""
+    text = str(source)
+    if slot_name.endswith(".py"):
+        return normalized_python_ast_hash(text)
+    stripped = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+    lines = [
+        line
+        for line in stripped.splitlines()
+        if not line.lstrip().startswith("# Reflection")
+    ]
+    normalized = " ".join("\n".join(lines).split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def canonical_changed_slots(
+    candidate: HarnessGenome,
+    baseline: HarnessGenome,
+) -> list[str]:
+    """Returns slot names whose canonical AST / stripped-comment hash differs."""
+    return sorted(
+        slot
+        for slot in (set(candidate.slots) | set(baseline.slots))
+        if canonical_slot_hash(slot, candidate.slots.get(slot, ""))
+        != canonical_slot_hash(slot, baseline.slots.get(slot, ""))
+    )
+
+
 def canonical_genome_hash(genome: HarnessGenome) -> str:
-    """Computes a canonical digest ignoring Python comments/docstrings."""
+    """Computes a canonical digest ignoring Python comments/docstrings and MD comments/ws."""
     hasher = hashlib.sha256()
     for slot_name in sorted(genome.slots):
-        text = str(genome.slots[slot_name])
-        if slot_name.endswith(".py"):
-            digest = normalized_python_ast_hash(text)
-        else:
-            normalized = " ".join(text.split())
-            digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        digest = canonical_slot_hash(slot_name, str(genome.slots[slot_name]))
         hasher.update(f"{slot_name}:{digest}\n".encode())
     return hasher.hexdigest()
 
@@ -103,10 +127,28 @@ class Rung0BehavioralGate:
         self.tol = float(tol)
         self.timeout_s = float(timeout_s)
 
+    def set_payload_bank(
+        self,
+        payload_bank: Mapping[str, Sequence[Mapping[str, Any]]] | None,
+    ) -> None:
+        """Replaces the cached payload bank (supports raw or OPE-wrapped entries)."""
+        self.payload_bank = {
+            str(slot): tuple(dict(p) for p in payloads if isinstance(p, Mapping))
+            for slot, payloads in (payload_bank or {}).items()
+        }
+
     def _payloads_for(self, slot_name: str) -> tuple[Mapping[str, Any], ...]:
         banked = self.payload_bank.get(slot_name)
         if banked:
-            return banked
+            unwrapped: list[Mapping[str, Any]] = []
+            for item in banked:
+                inner = item.get("payload")
+                if isinstance(inner, Mapping):
+                    unwrapped.append(dict(inner))
+                else:
+                    unwrapped.append(dict(item))
+            if unwrapped:
+                return tuple(unwrapped)
         spec = self.schema.slot(slot_name)
         return tuple(dict(sample) for sample in spec.contract_samples)
 
@@ -216,5 +258,7 @@ class Rung0BehavioralGate:
 __all__ = [
     "Rung0BehavioralGate",
     "Rung0Result",
+    "canonical_changed_slots",
     "canonical_genome_hash",
+    "canonical_slot_hash",
 ]

@@ -210,6 +210,8 @@ def evaluate_batch_feasibility(
     meta = dict(result.metadata)
     if require_anti_cipher and meta.get("anti_cipher_passed") is False:
         violations["anti_cipher_failed"] = 1.0
+    if require_anti_cipher and meta.get("anti_cipher_tier_b_passed") is False:
+        violations["anti_cipher_tier_b_failed"] = 1.0
     if any(bool(s.metadata.get("calibration_missing")) for s in result.scenarios):
         violations["calibration_missing"] = 1.0
 

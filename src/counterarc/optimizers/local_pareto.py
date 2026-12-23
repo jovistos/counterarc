@@ -8,8 +8,9 @@ writes every evaluated candidate into the filesystem archive when configured.
 
 from __future__ import annotations
 
+import math
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from counterarc.core.genome_schema import (
@@ -35,7 +36,10 @@ def _objective_vector(record: CandidateRecord, names: Sequence[str]) -> tuple[fl
     values = record.objective_scores
     if not names:
         return (float(record.score),)
-    return tuple(float(values.get(name, record.score)) for name in names)
+    return tuple(
+        float(values[name]) if name in values else float("-inf")
+        for name in names
+    )
 
 
 def _feasibility_of(record: CandidateRecord) -> tuple[bool, float]:
@@ -96,8 +100,83 @@ def pareto_front(
     return tuple(frontier)
 
 
+def _crowding_distances(
+    frontier: Sequence[CandidateRecord],
+    names: Sequence[str],
+) -> list[float]:
+    """Computes normalized NSGA-II crowding distances across ``frontier``."""
+    n = len(frontier)
+    if n <= 2:
+        return [1.0] * n
+    distances = [0.0] * n
+    effective_names = tuple(names) if names else ("__score__",)
+    for name in effective_names:
+        vals = [
+            float(r.score)
+            if name == "__score__"
+            else float(r.objective_scores.get(name, float("-inf")))
+            for r in frontier
+        ]
+        finite_vals = [v for v in vals if math.isfinite(v)]
+        if len(finite_vals) < 2:
+            continue
+        span = max(finite_vals) - min(finite_vals)
+        if span <= 1e-12:
+            continue
+        order = sorted(range(n), key=lambda idx: vals[idx])
+        distances[order[0]] = float("inf")
+        distances[order[-1]] = float("inf")
+        for pos in range(1, n - 1):
+            if math.isinf(distances[order[pos]]):
+                continue
+            lo = vals[order[pos - 1]]
+            hi = vals[order[pos + 1]]
+            if math.isfinite(lo) and math.isfinite(hi):
+                distances[order[pos]] += (hi - lo) / span
+    finite_d = [d for d in distances if math.isfinite(d)]
+    cap = (max(finite_d) + 1.0) if finite_d else 2.0
+    return [min(cap, d) if math.isfinite(d) else cap for d in distances]
+
+
+def _slot_regret_weights(
+    cases: Sequence[ReflectiveCase],
+    slots: Sequence[str],
+) -> dict[str, float]:
+    """Weights each target slot by accumulated hindsight counterfactual regret."""
+    weights = {slot: 0.25 for slot in slots}
+    for case in cases:
+        if case.target_slot not in weights:
+            continue
+        boost = 2.0 if str(case.category).startswith("hindsight_") else 1.0
+        regret = float(case.metrics.get("hindsight_regret", 0.0) or 0.0)
+        weights[case.target_slot] += boost * max(0.2, float(case.severity) + regret)
+    return weights
+
+
+def _select_mutation_mask(
+    slots: Sequence[str],
+    weights: Mapping[str, float],
+    rng: random.Random,
+    *,
+    max_focus_slots: int = 2,
+) -> tuple[str, ...]:
+    """Selects a focused 1–2 slot mutation mask weighted by counterfactual regret."""
+    clean = tuple(slots)
+    if len(clean) <= max_focus_slots:
+        return clean
+    k = 1 if len(clean) == 1 else rng.choice((1, min(max_focus_slots, len(clean))))
+    remaining = list(clean)
+    picked: list[str] = []
+    for _ in range(k):
+        pool_w = [max(1e-6, float(weights.get(s, 0.25))) for s in remaining]
+        choice = rng.choices(remaining, weights=pool_w, k=1)[0]
+        picked.append(choice)
+        remaining.remove(choice)
+    return tuple(picked)
+
+
 class LocalParetoBackend:
-    """Pareto archive plus reflective mutation loop without GEPA."""
+    """Pareto archive plus reflective multi-child evolution without GEPA."""
 
     def __init__(
         self,
@@ -107,6 +186,20 @@ class LocalParetoBackend:
         sandbox: SandboxValidator | None = None,
         schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         max_cases_per_slot: int | None = None,
+        children_per_gen: int = 1,
+        ucb_c: float = 0.35,
+        crossover_prob: float = 0.30,
+        rung0_validator: Callable[[HarnessGenome], bool] | None = None,
+        params_tuner_fn: (
+            Callable[[HarnessGenome, Sequence[str], int], HarnessGenome | None] | None
+        ) = None,
+        race_fn: (
+            Callable[[HarnessGenome, HarnessGenome, Sequence[Any]], Any | None] | None
+        ) = None,
+        on_generation_end: (
+            Callable[[int, tuple[CandidateRecord, ...], tuple[CandidateRecord, ...]], None]
+            | None
+        ) = None,
         seed: int = 0,
     ) -> None:
         self.proposer = proposer
@@ -114,10 +207,18 @@ class LocalParetoBackend:
         self.sandbox = sandbox or SandboxValidator()
         self.schema = schema
         self.max_cases_per_slot = max_cases_per_slot
+        self.children_per_gen = max(1, min(4, int(children_per_gen)))
+        self.ucb_c = float(ucb_c)
+        self.crossover_prob = max(0.0, min(1.0, float(crossover_prob)))
+        self.rung0_validator = rung0_validator
+        self.params_tuner_fn = params_tuner_fn
+        self.race_fn = race_fn
+        self.on_generation_end = on_generation_end
         self.seed = int(seed)
         self._rng = random.Random(self.seed)
         self._index = self._next_archive_index()
         self._evaluations: dict[str, BatchEvalResult] = {}
+        self._parent_counts: dict[str, int] = {}
 
     def _next_archive_index(self) -> int:
         if self.archive is None:
@@ -219,12 +320,78 @@ class LocalParetoBackend:
         self,
         frontier: Sequence[CandidateRecord],
         generation: int,
+        *,
+        objective_names: Sequence[str] = (),
+        exclude_ids: Sequence[str] = (),
     ) -> CandidateRecord:
         if len(frontier) == 1:
             return frontier[0]
-        # Deterministic rotation over score-sorted elites avoids the old
-        # "always mutate the current mean-best" collapse.
-        return frontier[(generation - 1) % len(frontier)]
+        excluded = set(exclude_ids)
+        pool = [r for r in frontier if r.genome.genome_id not in excluded] or list(frontier)
+        if len(pool) == 1:
+            return pool[0]
+        crowding = _crowding_distances(pool, objective_names)
+        scores = [float(r.score) for r in pool]
+        lo, hi = min(scores), max(scores)
+        span = hi - lo
+        total_pulls = max(1, sum(self._parent_counts.values()) + max(1, int(generation)))
+        best_idx = 0
+        best_priority = float("-inf")
+        max_crowd = max(crowding) if crowding else 1.0
+        for idx, rec in enumerate(pool):
+            gid = rec.genome.genome_id
+            pulls = self._parent_counts.get(gid, 0)
+            norm_score = ((scores[idx] - lo) / span) if span > 1e-12 else 0.5
+            ucb = self.ucb_c * math.sqrt(math.log(total_pulls + 1.0) / float(pulls + 1))
+            crowd_bonus = 0.20 * (crowding[idx] / max(1e-9, max_crowd))
+            priority = norm_score + ucb + crowd_bonus
+            if priority > best_priority:
+                best_priority = priority
+                best_idx = idx
+        chosen = pool[best_idx]
+        self._parent_counts[chosen.genome.genome_id] = (
+            self._parent_counts.get(chosen.genome.genome_id, 0) + 1
+        )
+        return chosen
+
+    def _crossover_children(
+        self,
+        parent_a: CandidateRecord,
+        parent_b: CandidateRecord,
+        slots: Sequence[str],
+        *,
+        generation: int,
+    ) -> HarnessGenome | None:
+        """Slot-wise crossover between complementary Pareto elites with Rung-0 check."""
+        diff_slots = [
+            slot
+            for slot in slots
+            if parent_a.genome.slots.get(slot, "") != parent_b.genome.slots.get(slot, "")
+        ]
+        if len(diff_slots) < 2:
+            return None
+        take_from_b = set(self._rng.sample(diff_slots, k=max(1, len(diff_slots) // 2)))
+        raw_updates = {
+            slot: parent_b.genome.slots[slot]
+            for slot in take_from_b
+            if slot in parent_b.genome.slots
+        }
+        valid_updates = self._validate_updates(parent_a.genome, raw_updates, slots)
+        if not valid_updates:
+            return None
+        child = parent_a.genome.with_slots(
+            valid_updates,
+            genome_id=f"{parent_a.genome.genome_id}-x{generation}-c{self._index}",
+            generation=generation,
+            parent_ids=(parent_a.genome.genome_id, parent_b.genome.genome_id),
+        )
+        if self.rung0_validator is not None:
+            try:
+                if not bool(self.rung0_validator(child)):
+                    return None
+            except Exception:  # noqa: BLE001
+                return None
+        return child
 
     def _cases_for(
         self,
@@ -296,58 +463,177 @@ class LocalParetoBackend:
 
         history: list[CandidateRecord] = [initial_record]
         frontier = list(pareto_front(history))
+        race_rejections = 0
+        raw_children = config.metadata.get("children_per_gen")
+        children_per_gen = (
+            max(1, min(4, int(raw_children)))
+            if raw_children is not None
+            else self.children_per_gen
+        )
         for generation in range(1, config.generations + 1):
-            parent = self._select_parent(tuple(frontier), generation)
-            parent_eval = self._evaluations.get(parent.genome.genome_id)
-            cases = (
-                self._cases_for(parent_eval, slots)
-                if parent_eval is not None
-                else ()
+            obj_names = tuple(
+                sorted({k for rec in history for k in rec.objective_scores})
             )
-            try:
-                proposed = self.proposer.propose(
-                    genome=parent.genome,
-                    cases=cases,
-                    target_slots=slots,
-                    generation=generation,
+            for child_slot in range(children_per_gen):
+                parent = self._select_parent(
+                    tuple(frontier), generation, objective_names=obj_names
                 )
-            except Exception:  # noqa: BLE001 - a bad proposal must not abort evolution
-                proposed = {}
-            updates = self._validate_updates(parent.genome, proposed, slots)
-            if not updates:
-                # Persist the rejection signature so the proposer does not
-                # repeatedly offer the same broken update.
-                try:
-                    self.proposer.mark_rejected(  # type: ignore[attr-defined]
-                        parent.genome, dict(proposed), slots
+                child: HarnessGenome | None = None
+                child_origin = "mutation"
+                selected_slots: tuple[str, ...] = slots
+
+                if (
+                    child_slot == children_per_gen - 1
+                    and len(frontier) >= 2
+                    and self._rng.random() < self.crossover_prob
+                ):
+                    mate = self._select_parent(
+                        tuple(frontier),
+                        generation,
+                        objective_names=obj_names,
+                        exclude_ids=(parent.genome.genome_id,),
                     )
+                    crossed = self._crossover_children(
+                        parent, mate, slots, generation=generation
+                    )
+                    if crossed is not None:
+                        child = crossed
+                        child_origin = "crossover"
+                        selected_slots = tuple(
+                            s
+                            for s in slots
+                            if crossed.slots.get(s) != parent.genome.slots.get(s)
+                        )
+
+                if child is None and self.params_tuner_fn is not None and child_slot == 0:
+                    try:
+                        tuned = self.params_tuner_fn(parent.genome, slots, generation)
+                    except Exception:  # noqa: BLE001
+                        tuned = None
+                    if (
+                        tuned is not None
+                        and tuned.content_hash() != parent.genome.content_hash()
+                    ):
+                        if self.rung0_validator is not None:
+                            try:
+                                if not bool(self.rung0_validator(tuned)):
+                                    tuned = None
+                            except Exception:  # noqa: BLE001
+                                tuned = None
+                    else:
+                        tuned = None
+                    if tuned is not None:
+                        child = tuned.with_slots(
+                            {},
+                            genome_id=f"{parent.genome.genome_id}-g{generation}-pt{self._index}",
+                            generation=generation,
+                            parent_ids=(parent.genome.genome_id,),
+                        )
+                        child_origin = "params_tuner"
+                        selected_slots = tuple(
+                            s
+                            for s in slots
+                            if child.slots.get(s) != parent.genome.slots.get(s)
+                        ) or slots
+
+                if child is None:
+                    parent_eval = self._evaluations.get(parent.genome.genome_id)
+                    cases = (
+                        self._cases_for(parent_eval, slots)
+                        if parent_eval is not None
+                        else ()
+                    )
+                    if children_per_gen > 1 and len(slots) > 2:
+                        weights = _slot_regret_weights(cases, slots)
+                        selected_slots = _select_mutation_mask(
+                            slots, weights, self._rng, max_focus_slots=2
+                        )
+                    try:
+                        proposed = self.proposer.propose(
+                            genome=parent.genome,
+                            cases=cases,
+                            target_slots=selected_slots,
+                            generation=generation,
+                        )
+                    except Exception:  # noqa: BLE001 - a bad proposal must not abort evolution
+                        proposed = {}
+                    updates = self._validate_updates(
+                        parent.genome, proposed, selected_slots
+                    )
+                    if not updates:
+                        try:
+                            self.proposer.mark_rejected(  # type: ignore[attr-defined]
+                                parent.genome, dict(proposed), selected_slots
+                            )
+                        except AttributeError:
+                            pass
+                        continue
+                    child = parent.genome.with_slots(
+                        updates,
+                        genome_id=f"{parent.genome.genome_id}-g{generation}-c{self._index}",
+                        generation=generation,
+                        parent_ids=(parent.genome.genome_id,),
+                    )
+
+                race_decision_dict: dict[str, Any] | None = None
+                if self.race_fn is not None and len(config.scenarios) >= 4:
+                    try:
+                        race_decision = self.race_fn(
+                            child, parent.genome, config.scenarios
+                        )
+                    except Exception:  # noqa: BLE001 - racing failure falls back to full eval
+                        race_decision = None
+                    if race_decision is not None:
+                        race_decision_dict = (
+                            race_decision.as_dict()
+                            if hasattr(race_decision, "as_dict")
+                            else dict(race_decision)
+                            if isinstance(race_decision, Mapping)
+                            else {"status": str(race_decision)}
+                        )
+                        if str(race_decision_dict.get("status")) == "reject":
+                            race_rejections += 1
+                            try:
+                                self.proposer.mark_rejected(  # type: ignore[attr-defined]
+                                    parent.genome,
+                                    {
+                                        s: child.slots[s]
+                                        for s in selected_slots
+                                        if s in child.slots
+                                    },
+                                    selected_slots,
+                                )
+                            except AttributeError:
+                                pass
+                            continue
+
+                child_eval = evaluate(child, config.scenarios)
+                child_val = (
+                    evaluate(child, config.val_scenarios) if has_val else None
+                )
+                self._evaluations[child.genome_id] = child_eval
+                child_record = self._record(
+                    child,
+                    child_eval,
+                    generation=generation,
+                    parent_ids=child.parent_ids,
+                    val_evaluation=child_val,
+                    allow_stub_speech_fallback=allow_stub_fb,
+                )
+                extra_meta: dict[str, Any] = {
+                    "origin": child_origin,
+                    "selected_slots": list(selected_slots),
+                }
+                if race_decision_dict is not None:
+                    extra_meta["race_decision"] = race_decision_dict
+                try:
+                    proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]
                 except AttributeError:
-                    pass
-                continue
-            child = parent.genome.with_slots(
-                updates,
-                genome_id=f"{parent.genome.genome_id}-g{generation}-c{self._index}",
-                generation=generation,
-                parent_ids=(parent.genome.genome_id,),
-            )
-            child_eval = evaluate(child, config.scenarios)
-            child_val = (
-                evaluate(child, config.val_scenarios) if has_val else None
-            )
-            self._evaluations[child.genome_id] = child_eval
-            child_record = self._record(
-                child,
-                child_eval,
-                generation=generation,
-                parent_ids=child.parent_ids,
-                val_evaluation=child_val,
-                allow_stub_speech_fallback=allow_stub_fb,
-            )
-            try:
-                proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]
-            except AttributeError:
-                proposer_errors = None
-            if isinstance(proposer_errors, Mapping) and proposer_errors:
+                    proposer_errors = None
+                if isinstance(proposer_errors, Mapping) and proposer_errors:
+                    extra_meta["proposer_validation_errors"] = {
+                        str(k): list(v) for k, v in proposer_errors.items()
+                    }
                 child_record = CandidateRecord(
                     candidate_id=child_record.candidate_id,
                     genome=child_record.genome,
@@ -356,27 +642,24 @@ class LocalParetoBackend:
                     generation=child_record.generation,
                     parent_ids=child_record.parent_ids,
                     archive_ref=child_record.archive_ref,
-                    metadata={
-                        **dict(child_record.metadata),
-                        "proposer_validation_errors": {
-                            str(k): list(v) for k, v in proposer_errors.items()
-                        },
-                    },
+                    metadata={**dict(child_record.metadata), **extra_meta},
                 )
-            child_ref = self._archive_candidate(child_record, child_eval)
-            if child_ref is not None:
-                child_record = CandidateRecord(
-                    candidate_id=child_record.candidate_id,
-                    genome=child_record.genome,
-                    objective_scores=child_record.objective_scores,
-                    score=child_record.score,
-                    generation=child_record.generation,
-                    parent_ids=child_record.parent_ids,
-                    archive_ref=child_ref,
-                    metadata=child_record.metadata,
-                )
-            history.append(child_record)
-            frontier = list(pareto_front(history))
+                child_ref = self._archive_candidate(child_record, child_eval)
+                if child_ref is not None:
+                    child_record = CandidateRecord(
+                        candidate_id=child_record.candidate_id,
+                        genome=child_record.genome,
+                        objective_scores=child_record.objective_scores,
+                        score=child_record.score,
+                        generation=child_record.generation,
+                        parent_ids=child_record.parent_ids,
+                        archive_ref=child_ref,
+                        metadata=child_record.metadata,
+                    )
+                history.append(child_record)
+                frontier = list(pareto_front(history))
+            if self.on_generation_end is not None:
+                self.on_generation_end(generation, tuple(frontier), tuple(history))
 
         return OptimizationResult(
             initial_genome=initial_genome,
@@ -394,6 +677,7 @@ class LocalParetoBackend:
                     }
                 ),
                 "archive_candidates": len(history),
+                "race_rejections": int(race_rejections),
             },
         )
 

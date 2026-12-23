@@ -229,6 +229,9 @@ class TraceArchive:
         world = source
         if isinstance(source, tuple) and len(source) == 2:
             world, timeline_id = source
+        if hasattr(world, "export_sqlite") and callable(world.export_sqlite):
+            world.export_sqlite(target)
+            return
         store = world.store if hasattr(world, "store") else None
         exporter = (
             store.timelines
@@ -308,7 +311,7 @@ class TraceArchive:
         for row in rows:
             raw = dict(row.get("objectives") or {})
             vector = tuple(
-                float(raw[key]) if key in raw else float(row.get("primary_score", 0.0))
+                float(raw[key]) if key in raw else float("-inf")
                 for key in keys
             )
             scored.append((row, vector))
@@ -327,7 +330,7 @@ class TraceArchive:
                 frontier.append((row, vector))
         frontier.sort(
             key=lambda item: (
-                -sum(item[1]),
+                -sum(v for v in item[1] if v > float("-inf")),
                 str(item[0].get("candidate_id", "")),
             )
         )
