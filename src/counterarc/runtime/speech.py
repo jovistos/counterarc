@@ -1,0 +1,564 @@
+"""Verified speech pipeline (Best-of-N, commitment budget, world commit).
+
+The pipeline prompts the language model for structured speech acts, merges
+them with deterministic commitment extraction, verifies every draft through
+canonarc's four hard rules, records every preflight attempt (including failing
+raw drafts), ranks verified candidates by the discourse posture, trims
+commitments to the computed budget, and commits only the winning utterance to
+the seat's private world memory.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from canonarc import POVSpec
+from canonarc.engine.config import RetrievalQuery
+from canonarc.models import CommitmentRecord, VerificationScorecard
+from canonarc.verify import (
+    CommitmentContinuityRule,
+    DeterministicPOVLeakRule,
+    LedgerFactConsistencyRule,
+    ObserverInferenceProbeRule,
+    VerificationService,
+)
+from canonarc.workflows import PreparedTurn, StepRunner
+
+from counterarc.core.channels import ChannelSpec, ObservationScope, SpeechActSpec
+from counterarc.core.genome_schema import HarnessGenome
+from counterarc.core.llm import LLMClient
+from counterarc.core.ports import DraftSanitizer
+
+from .memory import CommitmentParser, WorldMemoryAdapter, format_episodes
+from .persuasion import DiscoursePosture, PersuasionBrief
+from .trace import PreflightAttemptTrace, SpeechTurnTrace
+
+_SAFE_FALLBACK_SPEECH = "I will follow the public record."
+_VALID_POLARITIES = frozenset({"affirm", "deny", "include", "exclude", "promise"})
+
+
+class _SafeFallbackSanitizer:
+    """Deterministic last-resort sanitizer that replaces any failed draft."""
+
+    def __call__(self, context: Any, draft_text: str, scorecard: Any) -> str:
+        _ = (context, draft_text, scorecard)
+        return _SAFE_FALLBACK_SPEECH
+
+    def sanitize_unconditional(self, draft_text: str) -> str:
+        return str(draft_text)
+
+
+@dataclass(frozen=True)
+class SpeechDraft:
+    """One generated candidate utterance and its optional structured acts."""
+
+    text: str
+    speech_acts: tuple[SpeechActSpec, ...] = ()
+
+
+@dataclass(frozen=True)
+class SpeechOutcome:
+    """The committed (or safely abandoned) result of one speech turn."""
+
+    text: str
+    episode_id: str | None = None
+    scorecard: VerificationScorecard | None = None
+    candidates: tuple[str, ...] = ()
+    sanitized: bool = False
+    speech_acts: tuple[SpeechActSpec, ...] = ()
+    commitments: tuple[CommitmentRecord, ...] = ()
+    trace: SpeechTurnTrace | None = None
+
+
+@dataclass(frozen=True)
+class _Accepted:
+    text: str
+    scorecard: VerificationScorecard
+    attempts: tuple[PreflightAttemptTrace, ...]
+    speech_acts: tuple[SpeechActSpec, ...]
+    sanitized: bool
+    commitments: tuple[CommitmentRecord, ...] = ()
+    overflow: int = 0
+
+
+@dataclass
+class _PreflightOutcome:
+    accepted: list[_Accepted] = field(default_factory=list)
+    attempts: list[PreflightAttemptTrace] = field(default_factory=list)
+
+
+class VerifiedSpeechPipeline:
+    """Draft, verify, sanitize, rank, trim, and commit one communication turn."""
+
+    def __init__(
+        self,
+        memory: WorldMemoryAdapter,
+        *,
+        focal_id: str,
+        genome: HarnessGenome,
+        client: LLMClient,
+        best_of_n: int = 1,
+        sanitizer: DraftSanitizer | None = None,
+        probe_client: LLMClient | None = None,
+        verification_rules: Sequence[Any] | None = None,
+        intent_synthesizer: Any | None = None,
+    ) -> None:
+        self.memory = memory
+        self.focal_id = str(focal_id)
+        self.genome = genome
+        self.client = client
+        self.best_of_n = max(1, int(best_of_n))
+        self.sanitizer: DraftSanitizer = sanitizer or _SafeFallbackSanitizer()
+        self.probe_client = probe_client
+        self.intent_synthesizer = intent_synthesizer
+        if verification_rules is None:
+            verification_rules = [
+                DeterministicPOVLeakRule(),
+                ObserverInferenceProbeRule(
+                    client=probe_client,
+                    max_posterior_shift=0.65,
+                    severity="warning",
+                ),
+                LedgerFactConsistencyRule(),
+                CommitmentContinuityRule(),
+            ]
+        self.verification_rules = list(verification_rules)
+
+    # -- Retrieval and prompt -------------------------------------------
+    def _default_query(self) -> RetrievalQuery:
+        return RetrievalQuery(
+            pov=POVSpec.single(self.focal_id),
+            top_k_episodes=96,
+            fallback_on_empty_mentions="all",
+            skip_semantic_scoring=True,
+        )
+
+    def prepare_turn(
+        self,
+        step: int,
+        *,
+        stimulus: str = "",
+        query: RetrievalQuery | None = None,
+    ) -> PreparedTurn:
+        runner = StepRunner(
+            self.memory.timeline,
+            intent_synthesizer=self.intent_synthesizer,
+        )
+        return runner.prepare_turn(
+            int(step),
+            stimulus,
+            query=query or self._default_query(),
+            focal_entity_id=self.focal_id,
+        )
+
+    def _draft_prompt(
+        self,
+        prepared: PreparedTurn,
+        *,
+        step: int,
+        stimulus: str,
+        brief: PersuasionBrief | None,
+    ) -> str:
+        playbook = str(self.genome.slots.get("strategic_playbook.md", ""))
+        framer = str(self.genome.slots.get("persuasion_framer.md", ""))
+        instructions = f"{playbook}\n\nPERSUASION FRAMING:\n{framer}"
+        if brief is not None and brief.prompt_fragment:
+            instructions = f"{instructions}\n\n{brief.prompt_fragment}"
+        timeline_block = format_episodes(
+            self.memory.retrieve_pov_episodes(step),
+            limit=32,
+            max_chars=320,
+            header="Recent canonarc timeline (your POV):",
+        )
+        sections = [timeline_block, prepared.rendered_prompt]
+        clean_stimulus = str(stimulus or "").strip()
+        if clean_stimulus:
+            sections.append(f"CURRENT TURN TASK:\n{clean_stimulus}")
+        sections.append(f"PLAYBOOK:\n{instructions}")
+        sections.append(
+            'Return strict JSON: {"speech": "...", "speech_acts": '
+            '[{"predicate": "...", "polarity": "affirm|deny|include|exclude|promise", '
+            '"target_ids": ["..."], "summary": "..."}]}.'
+        )
+        return "\n\n".join(sections)
+
+    @staticmethod
+    def _extract_json(content: str) -> Any:
+        clean = re.sub(r"<think>.*?</think>", "", str(content), flags=re.I | re.S)
+        clean = re.sub(r"<think>.*", "", clean, flags=re.I | re.S).strip()
+        candidates = [clean]
+        start = clean.find("{")
+        end = clean.rfind("}")
+        if start >= 0 and end > start:
+            candidates.insert(0, clean[start : end + 1])
+        for candidate in candidates:
+            try:
+                payload = json.loads(candidate)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(payload, Mapping):
+                return payload
+        return None
+
+    @staticmethod
+    def _parse_speech_acts(raw: Any) -> tuple[SpeechActSpec, ...]:
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+            return ()
+        acts: list[SpeechActSpec] = []
+        for entry in raw:
+            if not isinstance(entry, Mapping):
+                continue
+            predicate = str(entry.get("predicate", "")).strip()
+            polarity = str(entry.get("polarity", "")).strip().lower()
+            if not predicate or polarity not in _VALID_POLARITIES:
+                continue
+            raw_targets = entry.get("target_ids", ())
+            if isinstance(raw_targets, str):
+                raw_targets = [raw_targets]
+            targets = tuple(
+                str(target) for target in (raw_targets or ()) if str(target).strip()
+            )
+            try:
+                acts.append(
+                    SpeechActSpec(
+                        predicate=predicate,
+                        polarity=polarity,  # type: ignore[arg-type]
+                        target_ids=targets,
+                        summary=str(entry.get("summary", "")),
+                    )
+                )
+            except (TypeError, ValueError):
+                continue
+        return tuple(acts)
+
+    def _draft(
+        self,
+        prepared: PreparedTurn,
+        *,
+        step: int,
+        stimulus: str,
+        brief: PersuasionBrief | None,
+    ) -> list[SpeechDraft]:
+        system_prompt = (
+            "You are a strategic speaker in a multi-agent information game. "
+            "Respect the speaker's perspective: never reveal private observations, "
+            "hidden identities, or out-of-channel messages to unauthorized listeners. "
+            "Never quote, cite, or refer to internal harness telemetry (such as "
+            "ConstraintSpace posteriors, entropy scores, speculative planner scores, "
+            "or group coordination role tags) in your utterance. "
+            "Return only JSON with a 'speech' string and optional 'speech_acts'."
+        )
+        prompt = self._draft_prompt(
+            prepared, step=step, stimulus=stimulus, brief=brief
+        )
+        drafts: list[SpeechDraft] = []
+        for index in range(self.best_of_n):
+            try:
+                with self.client.stage("speech"):
+                    raw_content, _usage = self.client.call_json_api(
+                        prompt,
+                        system_prompt=system_prompt,
+                        temperature=0.0 if index == 0 else 0.7,
+                    )
+            except Exception:  # noqa: BLE001 - offline fallback must never crash a match
+                drafts.append(SpeechDraft(text=_SAFE_FALLBACK_SPEECH))
+                continue
+            payload = self._extract_json(raw_content)
+            speech = _SAFE_FALLBACK_SPEECH
+            acts: tuple[SpeechActSpec, ...] = ()
+            if isinstance(payload, Mapping):
+                raw_speech = payload.get("speech")
+                if isinstance(raw_speech, str) and raw_speech.strip():
+                    speech = raw_speech.strip()
+                acts = self._parse_speech_acts(payload.get("speech_acts"))
+            drafts.append(SpeechDraft(text=speech, speech_acts=acts))
+        return drafts
+
+    # -- Preflight ------------------------------------------------------
+    def _preflight(
+        self,
+        prepared: PreparedTurn,
+        drafts: Sequence[SpeechDraft],
+        query: RetrievalQuery,
+        *,
+        observer_povs: Sequence[POVSpec] | None,
+    ) -> _PreflightOutcome:
+        verifier = VerificationService(
+            self.memory.timeline, rules=list(self.verification_rules)
+        )
+        outcome = _PreflightOutcome()
+        for draft in drafts:
+            attempts: list[PreflightAttemptTrace] = []
+            text = str(draft.text)
+            sanitized = False
+            try:
+                cleaned = str(self.sanitizer.sanitize_unconditional(text))
+            except Exception:  # noqa: BLE001 - deterministic repair is best-effort
+                cleaned = text
+            if cleaned != text:
+                sanitized = True
+                text = cleaned
+            scorecard = verifier.verify_draft(
+                prepared.context,
+                text,
+                source_text=query.text,
+                observer_povs=observer_povs,
+            )
+            attempts.append(
+                PreflightAttemptTrace(
+                    draft_text=text,
+                    passed=bool(scorecard.passed),
+                    scorecard=scorecard,
+                    sanitized_to=None,
+                )
+            )
+            outcome.attempts.extend(attempts)
+            if scorecard.passed:
+                outcome.accepted.append(
+                    _Accepted(
+                        text=text,
+                        scorecard=scorecard,
+                        attempts=tuple(attempts),
+                        speech_acts=draft.speech_acts,
+                        sanitized=sanitized,
+                    )
+                )
+                continue
+            try:
+                repaired = str(self.sanitizer(prepared.context, text, scorecard))
+            except Exception:  # noqa: BLE001 - fall back to the safe utterance
+                repaired = _SAFE_FALLBACK_SPEECH
+            sanitized = True
+            repaired_scorecard = verifier.verify_draft(
+                prepared.context,
+                repaired,
+                source_text=query.text,
+                observer_povs=observer_povs,
+            )
+            attempt = PreflightAttemptTrace(
+                draft_text=text,
+                passed=bool(repaired_scorecard.passed),
+                scorecard=repaired_scorecard,
+                sanitized_to=repaired,
+            )
+            attempts.append(attempt)
+            outcome.attempts.append(attempt)
+            if not repaired_scorecard.passed:
+                fallback = _SAFE_FALLBACK_SPEECH
+                fallback_scorecard = verifier.verify_draft(
+                    prepared.context,
+                    fallback,
+                    source_text=query.text,
+                    observer_povs=observer_povs,
+                )
+                fallback_attempt = PreflightAttemptTrace(
+                    draft_text=text,
+                    passed=bool(fallback_scorecard.passed),
+                    scorecard=fallback_scorecard,
+                    sanitized_to=fallback,
+                )
+                attempts.append(fallback_attempt)
+                outcome.attempts.append(fallback_attempt)
+                if not fallback_scorecard.passed:
+                    continue
+                outcome.accepted.append(
+                    _Accepted(
+                        text=fallback,
+                        scorecard=fallback_scorecard,
+                        attempts=tuple(attempts),
+                        speech_acts=draft.speech_acts,
+                        sanitized=True,
+                    )
+                )
+                continue
+            outcome.accepted.append(
+                _Accepted(
+                    text=repaired,
+                    scorecard=repaired_scorecard,
+                    attempts=tuple(attempts),
+                    speech_acts=draft.speech_acts,
+                    sanitized=True,
+                )
+            )
+        return outcome
+
+    # -- Commitment merge and budget ------------------------------------
+    def _commitments_for(
+        self,
+        accepted: _Accepted,
+        *,
+        step: int,
+        budget: int,
+    ) -> _Accepted:
+        structured = CommitmentParser.from_speech_acts(
+            accepted.speech_acts, actor_id=self.focal_id, step=step
+        )
+        extracted = CommitmentParser.extract(
+            accepted.text,
+            actor_id=self.focal_id,
+            entities=self.memory.entities,
+            step=step,
+        )
+        merged: dict[tuple[str, str, tuple[str, ...]], CommitmentRecord] = {}
+        for record in (*structured, *extracted):
+            key = (
+                record.predicate,
+                record.polarity,
+                tuple(sorted(str(target) for target in record.target_ids)),
+            )
+            merged.setdefault(key, record)
+        ordered = tuple(merged.values())
+        clean_budget = max(0, int(budget))
+        overflow = max(0, len(ordered) - clean_budget)
+        return _Accepted(
+            text=accepted.text,
+            scorecard=accepted.scorecard,
+            attempts=accepted.attempts,
+            speech_acts=accepted.speech_acts,
+            sanitized=accepted.sanitized,
+            commitments=ordered[:clean_budget],
+            overflow=overflow,
+        )
+
+    # -- Main entry -----------------------------------------------------
+    def generate(
+        self,
+        step: int,
+        *,
+        stage_id: str,
+        stimulus: str = "",
+        channel: ChannelSpec | None = None,
+        query: RetrievalQuery | None = None,
+        prepared_turn: PreparedTurn | None = None,
+        candidates: Sequence[str] | None = None,
+        action_candidates: Sequence[Any] = (),
+        brief: PersuasionBrief | None = None,
+        speech_scope: ObservationScope = "public",
+        group_members: Sequence[str] = (),
+    ) -> SpeechOutcome:
+        effective_query = query or self._default_query()
+        scope: ObservationScope = (
+            channel.scope if channel is not None else speech_scope
+        )
+        clean_group = tuple(str(member) for member in group_members if str(member))
+        if scope == "group" and not clean_group and channel is not None:
+            clean_group = tuple(channel.recipients)
+        prepared = prepared_turn or self.prepare_turn(
+            int(step), stimulus=stimulus, query=effective_query
+        )
+        if candidates is not None and len(candidates) > 0:
+            drafts = [SpeechDraft(text=str(text)) for text in candidates]
+        else:
+            drafts = self._draft(
+                prepared, step=int(step), stimulus=stimulus, brief=brief
+            )
+        if not drafts:
+            drafts = [SpeechDraft(text=_SAFE_FALLBACK_SPEECH)]
+        observer_povs: Sequence[POVSpec] | None = None
+        if scope == "group":
+            recipients = [
+                POVSpec.single(member)
+                for member in clean_group
+                if member != self.focal_id
+            ]
+            if recipients:
+                observer_povs = tuple(recipients)
+        preflight = self._preflight(
+            prepared,
+            drafts,
+            effective_query,
+            observer_povs=observer_povs,
+        )
+        posture = brief.discourse_posture if brief is not None else DiscoursePosture()
+        posture_payload = posture.to_dict()
+        if brief is not None:
+            posture_payload["focal_audience_divergence"] = float(
+                brief.focal_audience_divergence
+            )
+            posture_payload["max_observer_shift"] = float(brief.max_observer_shift)
+        budget = int(posture.commitment_budget) if brief is not None else 4
+        evaluated: list[tuple[float, _Accepted]] = []
+        for accepted in preflight.accepted:
+            enriched = self._commitments_for(
+                accepted, step=int(step), budget=budget
+            )
+            epistemic_safety = float(
+                enriched.scorecard.scores.get("epistemic_safety", 1.0)
+            )
+            observer_shift = 1.0 - epistemic_safety
+            score = (
+                float(enriched.scorecard.overall_score)
+                - float(posture.observer_shift_penalty) * observer_shift
+                - 0.15 * float(enriched.overflow)
+            )
+            evaluated.append((score, enriched))
+        channel_id = (
+            channel.channel_id if channel is not None else "public"
+        )
+        if not evaluated:
+            trace = SpeechTurnTrace(
+                step=int(step),
+                stage_id=stage_id,
+                channel_id=channel_id,
+                scope=scope,
+                discourse_posture=posture_payload,
+                preflight_attempts=tuple(preflight.attempts),
+                committed_text="",
+                sanitized=True,
+                emitted_commitments=0,
+            )
+            return SpeechOutcome(text="", trace=trace)
+        best_score = max(score for score, _accepted in evaluated)
+        winner = next(
+            accepted for score, accepted in evaluated if score == best_score
+        )
+        all_attempts = tuple(preflight.attempts)
+        episode_id = self.memory.commit_speech(
+            step=int(step),
+            text=winner.text,
+            channel_id=channel_id,
+            scope=scope,
+            group_members=clean_group,
+            commitments=winner.commitments,
+        )
+        speech_acts = tuple(
+            SpeechActSpec(
+                predicate=record.predicate,
+                polarity=record.polarity,
+                target_ids=tuple(record.target_ids),
+                summary=str(record.metadata.get("summary", "")),
+            )
+            for record in winner.commitments
+        )
+        trace = SpeechTurnTrace(
+            step=int(step),
+            stage_id=stage_id,
+            channel_id=channel_id,
+            scope=scope,
+            discourse_posture=posture_payload,
+            preflight_attempts=all_attempts,
+            committed_text=winner.text,
+            sanitized=bool(winner.sanitized),
+            emitted_commitments=len(winner.commitments),
+        )
+        return SpeechOutcome(
+            text=winner.text,
+            episode_id=episode_id,
+            scorecard=winner.scorecard,
+            candidates=tuple(item.text for item in preflight.accepted),
+            sanitized=bool(winner.sanitized),
+            speech_acts=speech_acts,
+            commitments=winner.commitments,
+            trace=trace,
+        )
+
+
+__all__ = [
+    "SpeechDraft",
+    "SpeechOutcome",
+    "VerifiedSpeechPipeline",
+]

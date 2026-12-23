@@ -13,14 +13,15 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from counterarc.core.sandbox import DEFAULT_EXPECTED_FUNCTIONS, SandboxValidator
-from counterarc.optimizers.protocol import ReflectiveCase
-from counterarc.runtime.genome import (
-    GENOME_SLOT_CONTRACTS,
-    GENOME_SLOT_NAMES,
+from counterarc.core.genome_schema import (
+    DEFAULT_COGNITIVE_SCHEMA,
     HARNESS_ARCHITECTURE_OVERVIEW,
+    GenomeSchema,
     HarnessGenome,
+    ReflectiveCase,
+    SlotSpec,
 )
+from counterarc.core.sandbox import SandboxValidator
 
 from .store import TraceArchive
 
@@ -51,6 +52,7 @@ class MetaHarnessProposer:
         *,
         archive: TraceArchive | None = None,
         sandbox: SandboxValidator | None = None,
+        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         domain_brief: str | None = None,
         max_attempts: int = 2,
         max_archive_reads: int = 6,
@@ -61,6 +63,7 @@ class MetaHarnessProposer:
         self.client = client
         self.archive = archive
         self.sandbox = sandbox or SandboxValidator()
+        self.schema = schema
         self.domain_brief = str(domain_brief).strip() if domain_brief else None
         self.max_attempts = max(1, int(max_attempts))
         self.max_archive_reads = max(0, int(max_archive_reads))
@@ -191,9 +194,9 @@ class MetaHarnessProposer:
             "Python slots must remain pure, stateless functions (no I/O, system imports, classes, decorators, "
             "getattr/setattr, dunder __ names, or private attribute access like obj._x) with the required function name:",
             ", ".join(
-                f"{slot} -> {DEFAULT_EXPECTED_FUNCTIONS[slot]}"
+                f"{slot} -> {self.schema.slot(slot).entrypoint}"
                 for slot in target_slots
-                if slot in DEFAULT_EXPECTED_FUNCTIONS
+                if slot in self.schema.slots and self.schema.slot(slot).entrypoint
             )
             or "(markdown components only)",
             "",
@@ -210,10 +213,11 @@ class MetaHarnessProposer:
             )
         sections.extend(["", "COMPONENT CONTRACTS:"])
         for slot in target_slots:
-            contract = GENOME_SLOT_CONTRACTS.get(slot)
-            if contract:
-                sections.append(f"--- contract for {slot} ---")
-                sections.append(contract)
+            if slot in self.schema.slots:
+                spec = self.schema.slot(slot)
+                if spec.contract_doc:
+                    sections.append(f"--- contract for {slot} ---")
+                    sections.append(spec.contract_doc)
         sections.extend(["", "CURRENT COMPONENTS:"])
         for slot in target_slots:
             sections.append(f"--- {slot} ---")
@@ -331,11 +335,12 @@ class MetaHarnessProposer:
         return result
 
     def _validate_slot(self, slot: str, text: str) -> tuple[bool, tuple[str, ...]]:
-        if not slot.endswith(".py"):
+        spec: SlotSpec = self.schema.slot(slot)
+        if spec.kind == "markdown":
             if text.strip():
                 return True, ()
             return False, ("markdown slot must be non-empty",)
-        validation = self.sandbox.validate_runtime(slot, text)
+        validation = self.sandbox.validate_runtime(spec, text)
         return bool(validation.ok), tuple(validation.errors)
 
     def _validate(self, slot: str, text: str) -> bool:
@@ -375,7 +380,7 @@ class MetaHarnessProposer:
         self,
         genome: HarnessGenome | Mapping[str, Any],
         cases: Sequence[ReflectiveCase | Mapping[str, Any]] = (),
-        target_slots: Sequence[str] = GENOME_SLOT_NAMES,
+        target_slots: Sequence[str] | None = None,
         generation: int = 0,
         metadata: Mapping[str, Any] | None = None,
         archive_reader: Any | None = None,
@@ -383,9 +388,10 @@ class MetaHarnessProposer:
         previous_archive = self.archive
         if archive_reader is not None:
             self.archive = archive_reader
-            rejected = getattr(archive_reader, "rejected_signatures", None)
-            if callable(rejected):
-                self._rejected.update(str(item) for item in rejected())
+            if isinstance(archive_reader, TraceArchive):
+                self._rejected.update(
+                    str(item) for item in archive_reader.rejected_signatures()
+                )
         try:
             return self._propose_impl(
                 genome=genome,
@@ -402,14 +408,14 @@ class MetaHarnessProposer:
         *,
         genome: HarnessGenome | Mapping[str, Any],
         cases: Sequence[ReflectiveCase | Mapping[str, Any]] = (),
-        target_slots: Sequence[str] = GENOME_SLOT_NAMES,
+        target_slots: Sequence[str] | None = None,
         generation: int = 0,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, str]:
         active_genome = (
             genome if isinstance(genome, HarnessGenome) else HarnessGenome.from_dict(genome)
         )
-        active_slots = tuple(str(slot) for slot in target_slots) or GENOME_SLOT_NAMES
+        active_slots = tuple(str(slot) for slot in (target_slots or ())) or self.schema.slot_names()
         clean_cases = tuple(
             case if isinstance(case, ReflectiveCase) else ReflectiveCase.from_dict(case)
             for case in cases

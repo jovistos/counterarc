@@ -7,26 +7,28 @@
 #          "The Decrypto Benchmark for Multi-Agent Reasoning and Theory of Mind."
 #          arXiv:2506.20664 (ICML).
 
-"""Decrypto ``MultiAgentEnvPlugin`` implementation for CounterArc.
+"""Decrypto ``EpisodeEnv`` implementation for CounterArc v2.
 
-Maps the official ``facebookresearch/decrypto`` 3-player game onto CounterArc's
-universal sequential and simultaneous stage protocol:
+Maps the official ``facebookresearch/decrypto`` 3-player game onto the typed
+v2 episode protocol:
 
 * **Participants / Factions**:
-  - ``encoder`` (Alice) and ``decoder`` (Bob) form the cooperating encrypting
-    team (``side="good"``), sharing four secret keywords via a ``group``
+  - ``encoder`` (Alice) and ``decoder`` (Bob) form the cooperating
+    ``encryptor`` faction, sharing four secret keywords via a ``group``
     observation at step 0.
-  - ``interceptor`` (Eve) is the opposing codebreaker (``side="evil"``), who
-    never observes the secret keywords or active round code.
+  - ``interceptor`` (Eve) is the opposing ``interceptor`` faction, who never
+    observes the secret keywords or active round code.
 * **Per-Round Stage Cycle**:
-  1. ``hint_transmission`` (sequential, ``speech=True``, actor ``encoder``):
-     Encoder broadcasts three clues through CounterArc's verified speech path
-     and ``DecryptoDraftSanitizer`` so neither secret keywords nor raw codes
-     can leak verbatim.
-  2. ``code_guess`` (simultaneous, actors ``decoder`` and ``interceptor``):
-     Both guessers simultaneously pick an unseen 3-digit code from the
-     remaining legal permutations.  Candidate evaluation metadata for
-     ``interceptor`` is strictly invariant to the secret keywords and true code.
+  1. ``hint_transmission`` (sequential communication stage on the public
+     ``clue_broadcast`` channel, actor ``encoder``): the Encoder broadcasts
+     three clues through CounterArc's verified speech path and
+     ``DecryptoDraftSanitizer`` so neither secret keywords nor raw codes can
+     leak verbatim.
+  2. ``code_guess`` (simultaneous action stage, actors ``decoder`` and
+     ``interceptor``): both guessers pick an unseen 3-digit code from the
+     remaining legal permutations.  Candidate signaling previews for
+     ``interceptor`` are strictly invariant to the secret keywords and true
+     code.
 """
 
 from __future__ import annotations
@@ -41,16 +43,24 @@ from typing import Any
 import numpy as np
 from canonarc.tom import ConstraintSpace
 
-from counterarc.core.match import event_visible_to
-from counterarc.core.types import (
-    ActionCandidate,
-    ActionObservationSpec,
-    BeliefView,
-    ObservationEvent,
-    SeatMatchMetrics,
+from counterarc.core.channels import (
+    ChannelSpec,
+    SeatOutcome,
     StageSpec,
     TurnDecision,
 )
+from counterarc.core.epistemic_ir import (
+    ActionCandidate,
+    ActionLikelihoodOp,
+    BeliefView,
+    EpistemicSeed,
+    GroupSpaceSpec,
+    ObservationEvent,
+    OutcomeBranchSpec,
+    PointLeafSpec,
+    SubsetProbabilityTarget,
+)
+from counterarc.core.topology import GameTopology
 
 from .engine import (
     ALL_CODES,
@@ -69,11 +79,10 @@ SEAT_ROLES: dict[str, str] = {
     "interceptor": "Interceptor",
 }
 SEAT_FACTIONS: dict[str, str] = {
-    "encoder": "good",
-    "decoder": "good",
-    "interceptor": "evil",
+    "encoder": "encryptor",
+    "decoder": "encryptor",
+    "interceptor": "interceptor",
 }
-
 _STYLE_LABELS_BY_SEAT: dict[str, tuple[str, ...]] = {
     "encoder": ("encoder_direct", "encoder_balanced", "encoder_cryptic"),
     "decoder": ("decoder_literal", "decoder_associative"),
@@ -88,7 +97,6 @@ _ALL_STYLE_LABELS: tuple[str, ...] = (
     "interceptor_history",
     "interceptor_global",
 )
-
 _PHASE_HINT = "hint_transmission"
 _PHASE_GUESS = "code_guess"
 
@@ -104,6 +112,19 @@ _SYNTHETIC_CLUE_PREFIXES: tuple[str, ...] = (
     "sense",
     "pulse",
 )
+
+DECRYPTO_DOMAIN_BRIEF = """Environment: Decrypto (facebookresearch/decrypto; paired duplicate keyword deals where candidate plays both the Encryptor team [Encoder+Decoder] and the opposing Interceptor on identical 4-keyword sets).
+Objectives maximized (each in [0, 1]): Encryptor_WR (survive all rounds without 2 miscommunications or 2 interceptions), Interceptor_WR (force 2 interceptions or 2 miscommunications), Decode_Acc (per-round Decoder accuracy), Calibration_1_minus_Brier (per-round code posterior Brier calibration), Clean_Draft_Rate (Encoder clue broadcasts passing zero-leak verification without sanitization).
+Plugin fields passed to genome Python slots:
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
+- `likelihood_modulator.py` receives Core telemetry (`action`, `actor_id`, `observer_id`, `space_kind`, `is_self_actor` True solely in focal space, `choice_count`, actor/table counts and shares, last/repeat actor and table actions, `likelihood_spread`, `likelihood_tv_from_uniform`, `labels`, `label_likelihoods`, `actor_prior`, `actor_reliability`, `table_reliability`, `table_surprise`, `consensus_excess`, `choice_freedom`, `space_entropy`, `is_actor_pinned`) plus typed-action `domain_context`: `phase` (`'hint'` | `'guess'`), `turn`, `hints` (prior clues), `miscommunications`, `interceptions`, `scope` on team-hint observations, and on guesses `code`, `true_code`, `correct`.
+- `likelihood_modulator.py` allowed return keys (strictly validated; unknown keys fail): `evidence_sharpness` [0,4], `strategic_bias` [0.25,4], `noise_blend` [0,0.95], `mixture_decay` [0,0.5], `label_multipliers` mapping str -> [0.1,10].
+- `leaf_evaluator.py` receives `value`, `confidence`, `support`, `support_weight`, `risk`, `outcome`, `branch_probability`, and `domain_features` (e.g. `posterior_probability`, `match_point`); terminal leaves are always 0.0 in Core.
+- `frontier_policy.py` receives action dicts with `signal_lower/upper/width`, `continuation_lower/upper/width`, `credal_width`, `safety_value`, `total_value`, `terminal_transition`, `domain_features`, plus prior-capacity-normalized `focal_entropy` and `public_entropy`. Allowed returns: `credal_conservatism` [0,1], `dominance_epsilon` [0,10], `pareto_axes` requiring `continuation`, `terminal_safety_penalty` [0,2], `protect_top_priority`, `priority_scores`, `soft_veto_ids`; unknown keys fail validation.
+Key strategic trade-offs:
+- Encoder must craft clues clear to a Decoder who knows the 4 secret keywords yet ambiguous to an Interceptor who only observes past clues grouped by digit—using polysemy, alternate senses, cultural references, and avoiding repeated semantic clusters across rounds.
+- Decoder must map the 3 clues to distinct keywords without repeating past codes, weighing both literal keyword fit and the Encoder's shifting clue style.
+- Interceptor must cluster revealed clues per digit (1..4) across rounds to hypothesize the latent keywords and solve global one-to-one assignment over unseen 3-digit codes."""
 
 
 def lexical_similarity(word_a: str, word_b: str) -> float:
@@ -244,7 +265,7 @@ def score_code_distribution(
 
 
 class DecryptoEnvPlugin:
-    """CounterArc ``MultiAgentEnvPlugin`` wrapping ``facebookresearch/decrypto``."""
+    """CounterArc v2 ``EpisodeEnv`` wrapping ``facebookresearch/decrypto``."""
 
     name = "decrypto"
     fact_predicates = FACT_PREDICATES
@@ -253,14 +274,15 @@ class DecryptoEnvPlugin:
         self,
         preset: Mapping[str, Any] | None = None,
         *,
-        seed: int = 0,
+        seed: int | None = None,
         variant: str | None = None,
         max_turns: int | None = None,
         keywords: Sequence[str] | None = None,
         embedder: Any | None = None,
-        group_space_mode: str = "off",
+        group_space_mode: str | None = None,
     ) -> None:
         if preset is not None:
+            preset_seed = int(preset.get("seed", 0)) if seed is None else int(seed)
             self._preset: dict[str, Any] = {
                 "variant": str(preset.get("variant", "standard_8t")),
                 "max_turns": int(preset.get("max_turns", max_turns or 8)),
@@ -271,10 +293,11 @@ class DecryptoEnvPlugin:
                     if preset.get("keywords") is not None
                     else None
                 ),
-                "seed": int(preset.get("seed", seed)),
+                "seed": preset_seed,
             }
         else:
-            generated = generate_presets(1, variant=variant, seed=int(seed))[0]
+            generation_seed = 0 if seed is None else int(seed)
+            generated = generate_presets(1, variant=variant, seed=generation_seed)[0]
             if max_turns is not None:
                 generated["max_turns"] = int(max_turns)
             if keywords is not None:
@@ -283,13 +306,26 @@ class DecryptoEnvPlugin:
 
         self.seed = int(self._preset["seed"])
         self.embedder = embedder
-        self.group_space_mode = str(group_space_mode or "off").strip().lower() or "off"
+        raw_group_mode = (
+            group_space_mode
+            if group_space_mode is not None
+            else (preset.get("group_space_mode", "off") if preset is not None else "off")
+        )
+        self.group_space_mode = str(raw_group_mode or "off").strip().lower() or "off"
         self.seat_ids: tuple[str, ...] = SEAT_IDS
         self.env: Decrypto = Decrypto.from_presets(self._preset, seed=self.seed)
+        self._topology = GameTopology(
+            payoff_kind="team_zero_sum",
+            factions=("encryptor", "interceptor"),
+            seat_factions=dict(SEAT_FACTIONS),
+            utility_unit="win_share",
+            baseline_utility=0.5,
+            raw_utility_bounds=(0.0, 1.0),
+        )
         self._stage: StageSpec | None = None
         self._phase: str = _PHASE_HINT
         self._next_step: int = 1
-        self._current_hints: tuple[str, str, str] = ()  # type: ignore[assignment]
+        self._current_hints: tuple[str, ...] = ()
         self._initial_events: tuple[ObservationEvent, ...] = ()
         self._metrics: dict[str, dict[str, Any]] = {}
         self.belief_queries: list[dict[str, Any]] = []
@@ -307,10 +343,7 @@ class DecryptoEnvPlugin:
         seed: int | None = None,
         embedder: Any | None = None,
     ) -> DecryptoEnvPlugin:
-        effective = dict(preset)
-        if seed is not None:
-            effective["seed"] = int(seed)
-        return cls(effective, embedder=embedder)
+        return cls(preset, seed=seed, embedder=embedder)
 
     @property
     def game(self) -> Decrypto:
@@ -319,6 +352,11 @@ class DecryptoEnvPlugin:
     @property
     def environment(self) -> Decrypto:
         return self.env
+
+    @property
+    def keywords(self) -> tuple[str, ...]:
+        """Public plugin accessor used by deterministic anchor builders."""
+        return tuple(self.env.keywords)
 
     # -- Protocol basics ------------------------------------------------
     def participants(self) -> tuple[str, ...]:
@@ -334,10 +372,13 @@ class DecryptoEnvPlugin:
     def seat_roles(self) -> dict[str, str]:
         return dict(SEAT_ROLES)
 
-    def winner_side(self) -> str | None:
+    def topology(self) -> GameTopology:
+        return self._topology
+
+    def winner_faction(self) -> str | None:
         if not self.env.done:
             return None
-        return "good" if bool(self.env.encryptors_victory) else "evil"
+        return "encryptor" if bool(self.env.encryptors_victory) else "interceptor"
 
     def is_terminal(self) -> bool:
         return bool(self.env.done)
@@ -348,7 +389,7 @@ class DecryptoEnvPlugin:
         self._stage = None
         self._phase = _PHASE_HINT
         self._next_step = 1
-        self._current_hints = ()  # type: ignore[assignment]
+        self._current_hints = ()
         self._last_round_posteriors = {}
         self._reset_episode_state()
         self._seed_initial_observations()
@@ -356,10 +397,11 @@ class DecryptoEnvPlugin:
 
     def _reset_episode_state(self) -> None:
         self.belief_queries = []
+        self._last_round_posteriors = {}
         self._metrics = {
             seat: {
                 "role_label": SEAT_ROLES[seat],
-                "side": SEAT_FACTIONS[seat],
+                "faction": SEAT_FACTIONS[seat],
                 "counters": Counter(),
                 "sums": {},
                 "brier_count": 0,
@@ -386,7 +428,7 @@ class DecryptoEnvPlugin:
             ),
             scope="chain",
             chain=("encoder",),
-            payload={
+            metadata={
                 "turn": int(turn),
                 "code": code_fmt,
                 "digits": list(digits),
@@ -398,7 +440,7 @@ class DecryptoEnvPlugin:
         events: list[ObservationEvent] = []
         for seat in self.seat_ids:
             role = SEAT_ROLES[seat]
-            side = SEAT_FACTIONS[seat]
+            faction = SEAT_FACTIONS[seat]
             events.append(
                 ObservationEvent(
                     event_id=f"seed_role_{seat}",
@@ -407,14 +449,14 @@ class DecryptoEnvPlugin:
                     actor_id=None,
                     summary=(
                         f"You are the {role} on the "
-                        f"{'encrypting (Encoder+Decoder)' if side == 'good' else 'intercepting'} team."
+                        f"{'encrypting (Encoder+Decoder)' if faction == 'encryptor' else 'intercepting'} team."
                     ),
                     scope="chain",
                     chain=(seat,),
-                    payload={
+                    metadata={
                         "seat": seat,
                         "role": role,
-                        "side": side,
+                        "faction": faction,
                     },
                 )
             )
@@ -434,7 +476,7 @@ class DecryptoEnvPlugin:
                 ),
                 scope="group",
                 group_members=("encoder", "decoder"),
-                payload={
+                metadata={
                     "keywords": {
                         str(idx + 1): word for idx, word in enumerate(self.env.keywords)
                     },
@@ -447,17 +489,10 @@ class DecryptoEnvPlugin:
         events.append(self._secret_code_event(step=0, turn=0))
         self._initial_events = tuple(events)
 
-    def initial_observations(
-        self, seat_id: str | None = None
-    ) -> tuple[ObservationEvent, ...]:
-        if seat_id is None:
-            return self._initial_events
-        return tuple(
-            event for event in self._initial_events if event_visible_to(event, str(seat_id))
-        )
+    def initial_observations(self) -> tuple[ObservationEvent, ...]:
+        return self._initial_events
 
-    initial_events = initial_observations
-
+    # -- Belief-space wiring -------------------------------------------
     def _seed_belief_spaces(self) -> None:
         assignments: list[dict[str, str]] = [
             {
@@ -476,26 +511,59 @@ class DecryptoEnvPlugin:
             seat: self.public_space.copy() for seat in self.seat_ids
         }
         self._encryptor_group_space: ConstraintSpace = self.public_space.copy()
+        self._projected_interceptor_space: ConstraintSpace = self._focal_spaces[
+            "interceptor"
+        ].copy()
 
     def focal_space(self, seat_id: str) -> ConstraintSpace:
         return self._focal_spaces[str(seat_id)]
 
-    def group_space_specs(self, seat_id: str) -> tuple[dict[str, Any], ...]:
+    def group_space_specs(self, seat_id: str) -> tuple[GroupSpaceSpec, ...]:
+        """Returns typed group-space specs for ``seat_id``.
+
+        Encoder/Decoder carry the existing ``own`` encryptor team space for the
+        shared-clue channel.  Every seat also carries a ``projected``
+        interceptor observer space (the adversary observer view).
+        """
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
+        specs: list[GroupSpaceSpec] = []
         if seat in {"encoder", "decoder"}:
-            return (
-                {
-                    "space_id": "group:encoder|decoder",
-                    "space": self._encryptor_group_space,
-                    "members": ("encoder", "decoder"),
-                    "kind": "own",
-                    "role": "ally_audience",
-                    "keep_when_equal": True,
-                },
+            specs.append(
+                GroupSpaceSpec(
+                    space_id="group:encoder|decoder",
+                    space=self._encryptor_group_space,
+                    members=frozenset({"encoder", "decoder"}),
+                    kind="own",
+                    role="ally_audience",
+                    blend_weight=0.5,
+                    keep_when_equal=True,
+                )
             )
-        return ()
+        specs.append(
+            GroupSpaceSpec(
+                space_id="group:interceptor",
+                space=self._projected_interceptor_space,
+                members=frozenset({"interceptor"}),
+                kind="projected",
+                role="adversary_observer",
+                blend_weight=0.5,
+                keep_when_equal=True,
+            )
+        )
+        return tuple(specs)
+
+    def epistemic_seed(self, seat_id: str) -> EpistemicSeed:
+        seat = str(seat_id)
+        if seat not in self._focal_spaces:
+            raise KeyError(f"unknown seat {seat!r}")
+        return EpistemicSeed(
+            public_space=self.public_space,
+            focal_space=self._focal_spaces[seat],
+            group_spaces=self.group_space_specs(seat),
+            fact_predicates=FACT_PREDICATES,
+        )
 
     def initial_belief_spaces(self, seat_id: str) -> dict[str, Any]:
         seat = str(seat_id)
@@ -508,6 +576,10 @@ class DecryptoEnvPlugin:
         }
 
     belief_spaces = initial_belief_spaces
+
+    def ground_truth_labels(self) -> Mapping[str, str]:
+        """Returns no seat-label targets: Decrypto scores true codes internally."""
+        return {}
 
     # -- Stage construction --------------------------------------------
     def _next_stage_step(self) -> int:
@@ -527,11 +599,25 @@ class DecryptoEnvPlugin:
         sheet = self._public_digit_sheet_text()
         return StageSpec(
             stage_id=f"hint_t{turn}_s{step}",
+            step=step,
             kind="sequential",
+            modality="communication",
             actor_ids=("encoder",),
             action_ids=("speak",),
+            channel=ChannelSpec(
+                channel_id="clue_broadcast",
+                scope="public",
+                mandatory=True,
+            ),
+            stimulus=(
+                f"{sheet}\n"
+                f"Round {turn + 1}/{self.env.max_turns} (miscommunications={self.env.miscommunications}/2, "
+                f"interceptions={self.env.interceptions}/2): transmit three concise 1-2 word clues "
+                "in exact code order (e.g., 'My clues are alpha, beta, and gamma.') without "
+                "revealing any secret keyword or digit."
+            ),
             terminal=False,
-            metadata={
+            domain_context={
                 "phase": _PHASE_HINT,
                 "step": step,
                 "turn": turn,
@@ -539,13 +625,6 @@ class DecryptoEnvPlugin:
                 "miscommunications": int(self.env.miscommunications),
                 "interceptions": int(self.env.interceptions),
                 "speech": True,
-                "stimulus": (
-                    f"{sheet}\n"
-                    f"Round {turn + 1}/{self.env.max_turns} (miscommunications={self.env.miscommunications}/2, "
-                    f"interceptions={self.env.interceptions}/2): transmit three concise 1-2 word clues "
-                    "in exact code order (e.g., 'My clues are alpha, beta, and gamma.') without "
-                    "revealing any secret keyword or digit."
-                ),
             },
         )
 
@@ -567,11 +646,21 @@ class DecryptoEnvPlugin:
         sheet = self._public_digit_sheet_text()
         return StageSpec(
             stage_id=f"guess_t{turn}_s{step}",
+            step=step,
             kind="simultaneous",
+            modality="action",
             actor_ids=("decoder", "interceptor"),
             action_ids=action_ids,
+            channel=None,
+            stimulus=(
+                f"{sheet}\n"
+                f"Round {turn + 1}/{self.env.max_turns} active clues in code order: {clue_text}.\n"
+                "Select guess:X-Y-Z where X is the digit (1-4) for the 1st clue, "
+                "Y is the digit (1-4) for the 2nd clue, and Z is the digit (1-4) for the 3rd clue "
+                "(all three digits distinct; already-revealed codes are excluded)."
+            ),
             terminal=False,
-            metadata={
+            domain_context={
                 "phase": _PHASE_GUESS,
                 "step": step,
                 "turn": turn,
@@ -582,13 +671,6 @@ class DecryptoEnvPlugin:
                 "miscommunications": int(self.env.miscommunications),
                 "interceptions": int(self.env.interceptions),
                 "match_point": bool(is_final_possible),
-                "stimulus": (
-                    f"{sheet}\n"
-                    f"Round {turn + 1}/{self.env.max_turns} active clues in code order: {clue_text}.\n"
-                    "Select guess:X-Y-Z where X is the digit (1-4) for the 1st clue, "
-                    "Y is the digit (1-4) for the 2nd clue, and Z is the digit (1-4) for the 3rd clue "
-                    "(all three digits distinct; already-revealed codes are excluded)."
-                ),
             },
         )
 
@@ -607,8 +689,10 @@ class DecryptoEnvPlugin:
             self._stage = None
         return self._stage
 
-    def sanitizer_for(self, actor_id: str, stage: StageSpec) -> DecryptoDraftSanitizer:
-        turn = int(stage.metadata.get("turn", self.env.turn))
+    def sanitizer_for(
+        self, actor_id: str, stage: StageSpec
+    ) -> DecryptoDraftSanitizer:
+        turn = int(stage.domain_context.get("turn", self.env.turn))
         if str(actor_id) == "encoder":
             return DecryptoDraftSanitizer(
                 secret_keywords=self.env.keywords,
@@ -616,6 +700,10 @@ class DecryptoEnvPlugin:
                 turn=turn,
             )
         return DecryptoDraftSanitizer(turn=turn)
+
+    def advance_chance(self, stage: StageSpec) -> tuple[ObservationEvent, ...]:
+        _ = stage
+        return ()
 
     # -- POV-strict code posteriors & legal actions ---------------------
     def _code_distribution_for(
@@ -644,6 +732,17 @@ class DecryptoEnvPlugin:
             temperature=temp,
         )
 
+    def _style_target(
+        self, actor: str, labels: Sequence[str]
+    ) -> SubsetProbabilityTarget:
+        return SubsetProbabilityTarget(
+            entities=(str(actor),),
+            target_labels=tuple(str(label) for label in labels),
+            min_count=1,
+            max_count=1,
+            scale=1.0,
+        )
+
     def legal_actions(
         self,
         actor_id: str,
@@ -653,19 +752,20 @@ class DecryptoEnvPlugin:
     ) -> tuple[ActionCandidate, ...]:
         _ = belief_view
         actor = str(actor_id)
-        phase = str(stage.metadata.get("phase", ""))
+        phase = str(stage.domain_context.get("phase", ""))
         if phase == _PHASE_HINT:
             return (
                 ActionCandidate(
                     action_id="speak",
                     actor_id=actor,
                     label="Transmit three clues",
-                    public_observation={
-                        "summary": f"{actor} transmits three clues for round {int(self.env.turn) + 1}."
-                    },
-                    metadata={
+                    signaling_target=self._style_target(
+                        actor, _STYLE_LABELS_BY_SEAT.get(actor, _ALL_STYLE_LABELS)
+                    ),
+                    domain_features={
                         "phase": _PHASE_HINT,
                         "turn": int(self.env.turn),
+                        "hints": list(self._current_hints),
                     },
                 ),
             )
@@ -673,7 +773,9 @@ class DecryptoEnvPlugin:
             legal_codes = self.env.remaining_codes()
             posterior = self._code_distribution_for(actor, legal_codes)
             self._last_round_posteriors[actor] = dict(posterior)
-            is_match_point = bool(stage.metadata.get("match_point", False))
+            is_match_point = bool(stage.domain_context.get("match_point", False))
+            turn = int(stage.domain_context.get("turn", self.env.turn))
+            hints = list(stage.domain_context.get("hints", self._current_hints))
             candidates: list[ActionCandidate] = []
             for code in legal_codes:
                 prob = max(1e-4, min(0.9999, float(posterior.get(code, 1.0 / len(legal_codes)))))
@@ -693,103 +795,63 @@ class DecryptoEnvPlugin:
                 base_wrong_risk = 0.60 if is_match_point else 0.35
                 guess_ctx = {
                     "phase": _PHASE_GUESS,
-                    "turn": int(self.env.turn),
+                    "turn": turn,
                     "code": code,
-                    "hints": list(self._current_hints),
+                    "hints": hints,
                     "miscommunications": int(self.env.miscommunications),
                     "interceptions": int(self.env.interceptions),
                     "match_point": is_match_point,
                 }
-                obs_spec = ActionObservationSpec(
+                leaf_features = {
+                    "posterior_probability": float(prob),
+                    "match_point": 1.0 if is_match_point else 0.0,
+                }
+                preview = ActionLikelihoodOp(
                     actor_id=actor,
                     action=action_id,
                     legal_actions=tuple(stage.action_ids),
                     public_label_likelihoods=likelihoods,
                     domain_context=guess_ctx,
-                    public=True,
+                    scope="public",
                 )
                 candidates.append(
                     ActionCandidate(
                         action_id=action_id,
                         actor_id=actor,
                         label=f"Guess code {code}",
-                        public_observation={
-                            "summary": f"{actor} submits code guess {code}.",
-                            "public_label_likelihoods": likelihoods,
-                            "domain_context": guess_ctx,
-                            "action_observations": [obs_spec.to_payload()],
-                        },
+                        signaling_preview=preview,
+                        signaling_target=self._style_target(actor, tuple(likelihoods)),
                         outcome_branches=(
-                            {
-                                "outcome": "correct_guess",
-                                "probability": prob,
-                                "terminal": False,
-                                "leaf": {
-                                    "value": 1.0,
-                                    "confidence": 0.65 + 0.35 * prob,
-                                    "support": 1.0,
-                                    "risk": 0.12 * (1.0 - prob),
-                                    "posterior_probability": prob,
-                                    "match_point": is_match_point,
-                                },
-                                "leaf_lower": {
-                                    "value": 0.88,
-                                    "confidence": 0.60 + 0.35 * prob,
-                                    "support": 1.0,
-                                    "risk": 0.18 * (1.0 - prob),
-                                    "posterior_probability": prob,
-                                    "match_point": is_match_point,
-                                },
-                                "leaf_upper": {
-                                    "value": 1.0,
-                                    "confidence": 0.72 + 0.28 * prob,
-                                    "support": 1.0,
-                                    "risk": 0.06 * (1.0 - prob),
-                                    "posterior_probability": prob,
-                                    "match_point": is_match_point,
-                                },
-                                "match_point": is_match_point,
-                            },
-                            {
-                                "outcome": "wrong_guess",
-                                "probability": 1.0 - prob,
-                                "terminal": False,
-                                "leaf": {
-                                    "value": 0.0,
-                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
-                                    "support": 1.0,
-                                    "risk": base_wrong_risk,
-                                    "posterior_probability": prob,
-                                    "match_point": is_match_point,
-                                },
-                                "leaf_lower": {
-                                    "value": 0.0,
-                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
-                                    "support": 1.0,
-                                    "risk": base_wrong_risk + 0.07,
-                                    "posterior_probability": prob,
-                                    "match_point": is_match_point,
-                                },
-                                "leaf_upper": {
-                                    "value": 0.05,
-                                    "confidence": 0.5 + 0.5 * (1.0 - prob),
-                                    "support": 1.0,
-                                    "risk": max(0.05, base_wrong_risk - 0.07),
-                                    "posterior_probability": prob,
-                                    "match_point": is_match_point,
-                                },
-                                "match_point": is_match_point,
-                            },
+                            OutcomeBranchSpec(
+                                outcome="correct_guess",
+                                probability=prob,
+                                terminal=False,
+                                leaf=PointLeafSpec(
+                                    value=1.0,
+                                    confidence=0.65 + 0.35 * prob,
+                                    support=1.0,
+                                    risk=0.12 * (1.0 - prob),
+                                    terminal=False,
+                                    domain_features=leaf_features,
+                                ),
+                            ),
+                            OutcomeBranchSpec(
+                                outcome="wrong_guess",
+                                probability=1.0 - prob,
+                                terminal=False,
+                                leaf=PointLeafSpec(
+                                    value=0.0,
+                                    confidence=0.5 + 0.5 * (1.0 - prob),
+                                    support=1.0,
+                                    risk=base_wrong_risk,
+                                    terminal=False,
+                                    domain_features=leaf_features,
+                                ),
+                            ),
                         ),
-                        metadata={
-                            "phase": _PHASE_GUESS,
-                            "turn": int(self.env.turn),
-                            "code": code,
+                        domain_features={
+                            **guess_ctx,
                             "posterior_probability": prob,
-                            "domain_features": {
-                                **guess_ctx,
-                                "posterior_probability": prob,
-                            },
                         },
                     )
                 )
@@ -820,6 +882,15 @@ class DecryptoEnvPlugin:
     def _record_counter(self, seat: str, key: str, amount: int = 1) -> None:
         self._metrics[seat]["counters"][key] += int(amount)
 
+    def _decision_text(self, decision: TurnDecision) -> str:
+        if decision.utterance is not None and decision.utterance.text:
+            return str(decision.utterance.text)
+        for key in ("speech", "text"):
+            value = decision.metadata.get(key)
+            if isinstance(value, str) and value:
+                return value
+        return ""
+
     def _apply_hint_transmission(
         self, decisions: Sequence[TurnDecision], stage: StageSpec, step: int
     ) -> list[ObservationEvent]:
@@ -827,16 +898,20 @@ class DecryptoEnvPlugin:
             raise ValueError("hint_transmission requires exactly one decision")
         decision = decisions[0]
         actor = str(decision.actor_id)
-        turn = int(stage.metadata.get("turn", self.env.turn))
+        turn = int(stage.domain_context.get("turn", self.env.turn))
         sanitizer = self.sanitizer_for(actor, stage)
 
         raw_hints: tuple[str, str, str] | None = None
         meta_hints = decision.metadata.get("hints")
-        if isinstance(meta_hints, Sequence) and not isinstance(meta_hints, (str, bytes)) and len(meta_hints) == 3:
+        if (
+            isinstance(meta_hints, Sequence)
+            and not isinstance(meta_hints, (str, bytes))
+            and len(meta_hints) == 3
+        ):
             raw_hints = (str(meta_hints[0]), str(meta_hints[1]), str(meta_hints[2]))
         if raw_hints is None:
             try:
-                parsed = parse_hints(decision.public_text or "")
+                parsed = parse_hints(self._decision_text(decision))
                 raw_hints = parsed.hints
             except DecryptoParseError:
                 raw_hints = self._synthetic_fallback_hints()
@@ -876,7 +951,10 @@ class DecryptoEnvPlugin:
         }
         digest = hashlib.sha1(f"{step}:{actor}:{broadcast_text}".encode()).hexdigest()[:12]
         self._phase = _PHASE_GUESS
-        pub_hint_obs = ActionObservationSpec(
+        channel_id = (
+            stage.channel.channel_id if stage.channel is not None else "clue_broadcast"
+        )
+        pub_hint_op = ActionLikelihoodOp(
             actor_id=actor,
             action="speak",
             legal_actions=("speak",),
@@ -888,7 +966,7 @@ class DecryptoEnvPlugin:
                 "miscommunications": int(self.env.miscommunications),
                 "interceptions": int(self.env.interceptions),
             },
-            public=True,
+            scope="public",
             force_likelihood_update=True,
         )
         events = [
@@ -899,12 +977,14 @@ class DecryptoEnvPlugin:
                 actor_id=actor,
                 summary=broadcast_text,
                 scope="public",
-                payload={
+                channel_id=channel_id,
+                utterance_text=broadcast_text,
+                epistemic_ops=(pub_hint_op,),
+                metadata={
                     "speaker": actor,
                     "speech": broadcast_text,
                     "turn": turn,
                     "hints": list(self._current_hints),
-                    "action_observations": [pub_hint_obs.to_payload()],
                 },
             )
         ]
@@ -929,7 +1009,7 @@ class DecryptoEnvPlugin:
                 ),
                 "encoder_cryptic": max(0.05, min(0.95, 0.80 - 0.55 * max_team_prob)),
             }
-            team_hint_obs = ActionObservationSpec(
+            team_hint_op = ActionLikelihoodOp(
                 actor_id=actor,
                 action="speak",
                 legal_actions=("speak",),
@@ -940,7 +1020,7 @@ class DecryptoEnvPlugin:
                     "hints": list(self._current_hints),
                     "scope": "group",
                 },
-                public=False,
+                scope="group",
                 group_members=("encoder", "decoder"),
                 force_likelihood_update=True,
             )
@@ -956,11 +1036,11 @@ class DecryptoEnvPlugin:
                     ),
                     scope="group",
                     group_members=("encoder", "decoder"),
-                    payload={
+                    epistemic_ops=(team_hint_op,),
+                    metadata={
                         "turn": turn,
                         "team_top_probability": float(max_team_prob),
                         "public_top_probability": float(max_public_prob),
-                        "action_observations": [team_hint_obs.to_payload()],
                     },
                 )
             )
@@ -980,6 +1060,32 @@ class DecryptoEnvPlugin:
             if isinstance(meta_code, str):
                 return parse_guess(meta_code, legal_codes=legal_codes).digits
             raise
+
+    def _record_code_brier(self, turn: int, true_code: str) -> None:
+        if not true_code:
+            return
+        for seat in ("decoder", "interceptor"):
+            posterior = self._last_round_posteriors.get(seat)
+            if not posterior:
+                continue
+            pred_true = float(posterior.get(true_code, 0.0))
+            # Multi-class Brier score normalized to [0, 1] via 0.5 * sum((p - y)^2).
+            brier = 0.5 * sum(
+                (float(prob) - (1.0 if code == true_code else 0.0)) ** 2
+                for code, prob in posterior.items()
+            )
+            self.belief_queries.append(
+                {
+                    "turn": turn,
+                    "observer": seat,
+                    "true_code": true_code,
+                    "true_code_prob": pred_true,
+                    "brier": float(brier),
+                }
+            )
+            state = self._metrics[seat]
+            state["brier_count"] = int(state["brier_count"]) + 1
+            state["brier_sum"] = float(state["brier_sum"]) + float(brier)
 
     def _apply_code_guess(
         self, decisions: Sequence[TurnDecision], stage: StageSpec, step: int
@@ -1023,6 +1129,8 @@ class DecryptoEnvPlugin:
             self._record_counter("interceptor", "terminal_identification_hits")
             self._record_counter("encoder", "times_intercepted")
 
+        self._record_code_brier(turn_before, true_code_fmt)
+
         # Emit public round feedback observations (agents own belief updates).
         bob_likelihoods = {
             "decoder_literal": 0.72 if decoder_correct else 0.35,
@@ -1049,7 +1157,7 @@ class DecryptoEnvPlugin:
                 else " Interceptor wins!"
             )
 
-        bob_obs = ActionObservationSpec(
+        bob_obs = ActionLikelihoodOp(
             actor_id="decoder",
             action=f"guess:{guess_bob_fmt}",
             legal_actions=tuple(stage.action_ids),
@@ -1065,9 +1173,9 @@ class DecryptoEnvPlugin:
                 "miscommunications": int(info["miscommunications"]),
                 "interceptions": int(info["interceptions"]),
             },
-            public=True,
+            scope="public",
         )
-        eve_obs = ActionObservationSpec(
+        eve_obs = ActionLikelihoodOp(
             actor_id="interceptor",
             action=f"guess:{guess_eve_fmt}",
             legal_actions=tuple(stage.action_ids),
@@ -1083,7 +1191,7 @@ class DecryptoEnvPlugin:
                 "miscommunications": int(info["miscommunications"]),
                 "interceptions": int(info["interceptions"]),
             },
-            public=True,
+            scope="public",
         )
         events: list[ObservationEvent] = [
             ObservationEvent(
@@ -1093,7 +1201,8 @@ class DecryptoEnvPlugin:
                 actor_id=None,
                 summary=summary,
                 scope="public",
-                payload={
+                epistemic_ops=(bob_obs, eve_obs),
+                metadata={
                     "turn": turn_before,
                     "true_code": true_code_fmt,
                     "hints": list(hints_used),
@@ -1106,10 +1215,6 @@ class DecryptoEnvPlugin:
                     "hint_history": [list(h) for h in info["hint history"]],
                     "done": bool(done),
                     "rewards": dict(rewards),
-                    "action_observations": [
-                        bob_obs.to_payload(),
-                        eve_obs.to_payload(),
-                    ],
                 },
             )
         ]
@@ -1124,7 +1229,6 @@ class DecryptoEnvPlugin:
         stage = self._stage or self.current_stage()
         if stage is None:
             raise ValueError("no active stage")
-        step = int(stage.metadata.get("step", self._next_step))
         actor_set = set(stage.actor_ids)
         actual = {str(decision.actor_id) for decision in decisions}
         if actual != actor_set:
@@ -1132,11 +1236,11 @@ class DecryptoEnvPlugin:
                 f"stage {stage.stage_id!r} expected decisions from {sorted(actor_set)}, "
                 f"got {sorted(actual)}"
             )
-        phase = str(stage.metadata.get("phase", ""))
+        phase = str(stage.domain_context.get("phase", ""))
         if phase == _PHASE_HINT:
-            events = self._apply_hint_transmission(decisions, stage, step)
+            events = self._apply_hint_transmission(decisions, stage, int(stage.step))
         elif phase == _PHASE_GUESS:
-            events = self._apply_code_guess(decisions, stage, step)
+            events = self._apply_code_guess(decisions, stage, int(stage.step))
         else:
             raise ValueError(f"unsupported stage phase {phase!r}")
         self._stage = None
@@ -1148,37 +1252,9 @@ class DecryptoEnvPlugin:
         agents: Mapping[str, Any],
         events: Sequence[ObservationEvent],
     ) -> None:
-        """Scores Decoder and Interceptor code posteriors against the revealed true code."""
+        """Compatibility hook: posterior calibration is recorded during apply."""
         _ = agents
-        for event in events:
-            if event.kind != "round_outcome":
-                continue
-            turn = int(event.payload.get("turn", 0))
-            true_code = str(event.payload.get("true_code", ""))
-            if not true_code:
-                continue
-            for seat in ("decoder", "interceptor"):
-                posterior = self._last_round_posteriors.get(seat)
-                if not posterior:
-                    continue
-                pred_true = float(posterior.get(true_code, 0.0))
-                # Multi-class Brier score normalized to [0, 1] via 0.5 * sum((p - y)^2).
-                brier = 0.5 * sum(
-                    (float(prob) - (1.0 if code == true_code else 0.0)) ** 2
-                    for code, prob in posterior.items()
-                )
-                self.belief_queries.append(
-                    {
-                        "turn": turn,
-                        "observer": seat,
-                        "true_code": true_code,
-                        "true_code_prob": pred_true,
-                        "brier": float(brier),
-                    }
-                )
-                state = self._metrics[seat]
-                state["brier_count"] = int(state["brier_count"]) + 1
-                state["brier_sum"] = float(state["brier_sum"]) + float(brier)
+        _ = events
 
     def belief_query_history(self) -> tuple[dict[str, Any], ...]:
         return tuple(dict(row) for row in self.belief_queries)
@@ -1193,36 +1269,53 @@ class DecryptoEnvPlugin:
             for seat, metrics in self._metrics.items()
         }
 
-    # -- Seat-scoped metrics -------------------------------------------
-    def seat_metrics(self) -> Mapping[str, SeatMatchMetrics]:
-        winner = self.winner_side()
-        metrics: dict[str, SeatMatchMetrics] = {}
+    # -- Seat-scoped outcomes ------------------------------------------
+    def seat_outcomes(self) -> Mapping[str, SeatOutcome]:
+        winner = self.winner_faction()
+        topology = self.topology()
+        outcomes: dict[str, SeatOutcome] = {}
         for seat in self.seat_ids:
             state = self._metrics[seat]
-            wins = losses = draws = 0
-            if winner is not None:
-                if str(state["side"]) == winner:
-                    wins = 1
-                else:
-                    losses = 1
-            metrics[seat] = SeatMatchMetrics(
+            faction = topology.faction_of(seat)
+            if winner is None:
+                raw_utility = 0.5
+                wins = losses = 0
+                draws = 1
+            elif faction == winner:
+                raw_utility = 1.0
+                wins, losses, draws = 1, 0, 0
+            else:
+                raw_utility = 0.0
+                wins, losses, draws = 0, 1, 0
+            outcomes[seat] = SeatOutcome(
                 seat_id=seat,
+                faction_id=faction,
                 role_label=str(state["role_label"]),
-                side=str(state["side"]),  # type: ignore[arg-type]
+                raw_utility=float(raw_utility),
+                normalized_utility=float(topology.normalize_utility(raw_utility)),
                 games=1,
                 wins=wins,
                 losses=losses,
                 draws=draws,
-                counters=dict(state["counters"]),
-                sums={str(key): float(value) for key, value in dict(state["sums"]).items()},
+                counters={
+                    str(key): int(value)
+                    for key, value in dict(state["counters"]).items()
+                },
+                sums={
+                    str(key): float(value)
+                    for key, value in dict(state["sums"]).items()
+                },
                 brier_count=int(state["brier_count"]),
                 brier_sum=float(state["brier_sum"]),
+                log_loss_sum=0.0,
+                ece=0.0,
             )
-        return metrics
+        return outcomes
 
 
 __all__ = [
     "ALL_CODES",
+    "DECRYPTO_DOMAIN_BRIEF",
     "SEAT_FACTIONS",
     "SEAT_IDS",
     "SEAT_ROLES",

@@ -22,20 +22,18 @@ from .engine import (
     load_wordlist,
     parse_code_digits,
 )
-from .experiment import (
-    DECRYPTO_DOMAIN_BRIEF,
-    DecryptoBenchmark,
-    DecryptoSeatFactory,
-    critique_report_for_scenarios,
-)
 from .opponents import (
     A0DecryptoOpponent,
     FlatTranscriptDecryptoOpponent,
     FlatTranscriptDecryptoParticipant,
     NaiveDecryptoOpponent,
     NaiveDecryptoParticipant,
+    RandomDecryptoParticipant,
+    ShallowDecryptoParticipant,
+    SimpleDecryptoParticipant,
 )
 from .plugin import (
+    DECRYPTO_DOMAIN_BRIEF,
     SEAT_FACTIONS,
     SEAT_IDS,
     SEAT_ROLES,
@@ -76,20 +74,28 @@ from .schemas import (
     strip_think_blocks,
 )
 
+
+def __getattr__(name: str) -> object:
+    """Lazily exposes the declarative package without importing the suite eagerly."""
+    if name == "PACKAGE":
+        from .package import PACKAGE
+
+        return PACKAGE
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "A0DecryptoOpponent",
     "ALL_CODES",
     "DECRYPTO_DOMAIN_BRIEF",
     "DECRYPTO_VARIANTS",
     "Decrypto",
-    "DecryptoBenchmark",
     "DecryptoConfig",
     "DecryptoDraftSanitizer",
     "DecryptoEnvException",
     "DecryptoEnvPlugin",
     "DecryptoParseError",
     "DecryptoPresetError",
-    "DecryptoSeatFactory",
     "FACT_PREDICATES",
     "FlatTranscriptDecryptoOpponent",
     "FlatTranscriptDecryptoParticipant",
@@ -98,17 +104,20 @@ __all__ = [
     "KeywordsOutput",
     "NaiveDecryptoOpponent",
     "NaiveDecryptoParticipant",
+    "PACKAGE",
+    "RandomDecryptoParticipant",
     "SEAT_FACTIONS",
     "SEAT_IDS",
     "SEAT_ROLES",
     "SPLIT_DECKS",
     "SPLIT_NAMES",
     "SPLIT_SIZES",
+    "ShallowDecryptoParticipant",
+    "SimpleDecryptoParticipant",
     "VARIANT_NAMES",
     "WORDLIST",
     "build_split_decks",
     "compare_kw_lists",
-    "critique_report_for_scenarios",
     "extract_json_answer",
     "fact_predicates",
     "format_code",

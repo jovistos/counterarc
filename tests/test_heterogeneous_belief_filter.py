@@ -1,9 +1,19 @@
+"""Tests for the heterogeneous public/focal belief filter and typed op dispatch."""
+
 from __future__ import annotations
 
 import pytest
 from canonarc import World
-from canonarc.tom import ConstraintSpace
+from canonarc.tom import ConstraintSpace, SubsetCountConstraint
 
+from counterarc.core.channels import SpeechActSpec
+from counterarc.core.epistemic_ir import (
+    ActionLikelihoodOp,
+    CommitmentObservedOp,
+    MarkovTransitionOp,
+    SubsetConstraintOp,
+    SubsetCountLikelihoodOp,
+)
 from counterarc.core.sandbox import SandboxedSlotRunner
 from counterarc.runtime.belief_tracker import (
     ActionObservation,
@@ -56,7 +66,10 @@ def test_public_observation_updates_both_spaces_and_actor_posteriors() -> None:
     )
     before_public_evil = tracker.public_space.prob_entity_label("seat_1", {"evil"})
     state = tracker.observe_public(observation)
-    assert tracker.public_space.prob_entity_label("seat_1", {"evil"}) > before_public_evil
+    assert (
+        tracker.public_space.prob_entity_label("seat_1", {"evil"})
+        > before_public_evil
+    )
     assert tracker.focal_space.prob_entity_label("seat_1", {"evil"}) > 0.0
     assert sum(state.mixture_weights) == pytest.approx(1.0)
     assert state.approval_successes == 1
@@ -64,8 +77,6 @@ def test_public_observation_updates_both_spaces_and_actor_posteriors() -> None:
 
 
 def test_hard_private_constraint_never_touches_public_space() -> None:
-    from canonarc.tom import SubsetCountConstraint
-
     tracker = _tracker(pin_focal=False)
     before = tracker.public_space.marginals()
     applied = tracker.observe_private_constraint(
@@ -79,7 +90,9 @@ def test_hard_private_constraint_never_touches_public_space() -> None:
     )
     assert applied
     assert tracker.public_space.marginals() == before
-    assert tracker.focal_space.prob_entity_label("seat_1", {"evil"}) == pytest.approx(0.0)
+    assert tracker.focal_space.prob_entity_label("seat_1", {"evil"}) == (
+        pytest.approx(0.0)
+    )
 
 
 def test_public_vote_bloc_repetition_does_not_distinguish_informed_good_actor() -> None:
@@ -148,3 +161,83 @@ def test_calibrated_credences_write_back_through_public_canonarc_api() -> None:
         )
     finally:
         world.close()
+
+
+def test_apply_op_dispatches_typed_belief_ops_across_scopes() -> None:
+    tracker = _tracker()
+    public_before = tracker.public_space.marginals()
+    focal_before = tracker.focal_space.marginals()
+
+    assert tracker.apply_op(
+        ActionLikelihoodOp(
+            actor_id="seat_1",
+            action="approve",
+            legal_actions=("approve", "reject"),
+            public_label_likelihoods={"evil": 0.9, "good": 0.1},
+        ),
+        event_scope="public",
+    )
+    assert tracker.public_space.marginals() != public_before
+    assert tracker.focal_space.marginals() != focal_before
+
+    # Non-public scoped action ops update focal (and matching groups) only.
+    public_mid = tracker.public_space.marginals()
+    assert tracker.apply_op(
+        ActionLikelihoodOp(
+            actor_id="seat_2",
+            action="whisper",
+            legal_actions=("whisper", "silent"),
+            public_label_likelihoods={"evil": 0.9, "good": 0.1},
+        ),
+        event_scope="chain",
+    )
+    assert tracker.public_space.marginals() == public_mid
+
+    assert tracker.apply_op(
+        SubsetConstraintOp(
+            entities=("seat_1",),
+            target_labels=("evil",),
+            min_count=0,
+            max_count=0,
+        ),
+        event_scope="focal",
+    )
+    assert tracker.focal_space.prob_entity_label("seat_1", {"evil"}) == (
+        pytest.approx(0.0)
+    )
+
+    public_before_likelihood = tracker.public_space.marginals()
+    assert tracker.apply_op(
+        SubsetCountLikelihoodOp(
+            entities=("seat_1",),
+            target_labels=("evil",),
+            observed_count=0,
+            event_rate=0.75,
+        ),
+        event_scope="public",
+    )
+    assert tracker.public_space.marginals() != public_before_likelihood
+
+    public_before_markov = tracker.public_space.marginals()
+    assert tracker.apply_op(
+        MarkovTransitionOp(drift_rate=0.5),
+        event_scope="public",
+    )
+    assert tracker.public_space.marginals() != public_before_markov
+
+    assert (
+        tracker.apply_op(
+            CommitmentObservedOp(
+                actor_id="seat_1",
+                commitments=(
+                    SpeechActSpec(
+                        predicate="support",
+                        polarity="affirm",
+                        target_ids=("seat_2",),
+                    ),
+                ),
+            ),
+            event_scope="public",
+        )
+        is False
+    )

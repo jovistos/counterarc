@@ -5,7 +5,7 @@ import json
 import pytest
 from canonarc.extractors import JsonCompletionClient, TokenUsage
 
-from counterarc.core.llm_client import CachedEmbedder, LLMClient, build_embedder, build_llm_client
+from counterarc.core.llm import CachedEmbedder, LLMClient, build_embedder, build_llm_client
 
 
 def test_stub_client_conforms_and_tracks_usage_per_stage() -> None:

@@ -1,22 +1,24 @@
-"""Epistemic post-mortem critic and optional reward exporters."""
+"""Epistemic post-mortem critic and optional dense reward exporters."""
 
 from __future__ import annotations
 
-from counterarc.optimizers.protocol import ReflectiveCase
+from counterarc.core.genome_schema import ReflectiveCase
 
-from ._routing import slot_for_issue as _slot_for_issue
-from ._routing import slot_for_turning_point as _slot_for_turning_point
 from .postmortem import (
     DEFAULT_BRIER_ERROR_THRESHOLD,
+    DEFAULT_LOG_LOSS_THRESHOLD,
+    CognitiveTraceLike,
     CritiqueReport,
+    DiagnosticRuleLike,
     EpistemicCritic,
 )
 
 __all__ = [
-    "DEFAULT_BRIER_ERROR_THRESHOLD",
+    "CognitiveTraceLike",
     "CritiqueReport",
+    "DEFAULT_BRIER_ERROR_THRESHOLD",
+    "DEFAULT_LOG_LOSS_THRESHOLD",
+    "DiagnosticRuleLike",
     "EpistemicCritic",
     "ReflectiveCase",
-    "_slot_for_issue",
-    "_slot_for_turning_point",
 ]

@@ -1,0 +1,224 @@
+"""Topology-aware seat/faction rotation designs.
+
+A rotation assigns candidate and opponent ownership to seats while preserving
+the faction layout.  Two-faction games swap which faction the candidate
+controls; N-faction games run one rotation per focal faction with the candidate
+on that faction and the opponent on all others.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol, runtime_checkable
+
+from counterarc.core.topology import GameTopology
+
+Owner = Literal["candidate", "opponent"]
+
+
+@dataclass(frozen=True)
+class SeatRoleAssignment:
+    """One seat's ownership inside a rotation."""
+
+    seat_id: str
+    faction_id: str
+    owner: Owner
+    policy_id: str
+
+
+@runtime_checkable
+class RotationDesign(Protocol):
+    """Produces the complete set of rotations for one topology."""
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]: ...
+
+
+def _rotation_for_faction(
+    topology: GameTopology,
+    candidate_faction: str,
+    *,
+    candidate_policy_id: str,
+    opponent_policy_id: str,
+) -> tuple[SeatRoleAssignment, ...]:
+    assignments: list[SeatRoleAssignment] = []
+    for seat_id in topology.seat_factions:
+        faction_id = topology.faction_of(seat_id)
+        owner: Owner = "candidate" if faction_id == candidate_faction else "opponent"
+        assignments.append(
+            SeatRoleAssignment(
+                seat_id=str(seat_id),
+                faction_id=faction_id,
+                owner=owner,
+                policy_id=(
+                    candidate_policy_id if owner == "candidate" else opponent_policy_id
+                ),
+            )
+        )
+    return tuple(assignments)
+
+
+class FactionSwapDesign:
+    """Two-faction rotation: candidate controls each faction in turn."""
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        if len(topology.factions) != 2:
+            raise ValueError(
+                "FactionSwapDesign requires exactly two factions, "
+                f"got {len(topology.factions)}"
+            )
+        return tuple(
+            _rotation_for_faction(
+                topology,
+                faction,
+                candidate_policy_id=candidate_policy_id,
+                opponent_policy_id=opponent_policy_id,
+            )
+            for faction in topology.factions
+        )
+
+
+class FocalFactionRotationDesign:
+    """N-faction rotation: candidate is focal on each faction in turn."""
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        if len(topology.factions) < 2:
+            raise ValueError("FocalFactionRotationDesign requires at least two factions")
+        return tuple(
+            _rotation_for_faction(
+                topology,
+                faction,
+                candidate_policy_id=candidate_policy_id,
+                opponent_policy_id=opponent_policy_id,
+            )
+            for faction in topology.factions
+        )
+
+
+class ProfileTableDesign:
+    """Evaluates explicit N-policy profiles, one rotation row per profile.
+
+    A profile maps either seat ids or faction ids to policy ids.  Unlike the
+    two-policy swap designs, every seat may run a different opponent policy in
+    the same rotation.  The seat whose policy id equals ``candidate_policy_id``
+    is owned by the candidate; all other seats are opponents and retain their
+    assigned policy ids for the participant builder to resolve.
+    """
+
+    def __init__(
+        self, profiles: Mapping[str, str] | Sequence[Mapping[str, str]]
+    ) -> None:
+        if isinstance(profiles, Mapping):
+            rows: tuple[Mapping[str, str], ...] = (dict(profiles),)
+        else:
+            rows = tuple(dict(profile) for profile in profiles)
+        if not rows:
+            raise ValueError("ProfileTableDesign requires at least one profile")
+        if any(not row for row in rows):
+            raise ValueError("ProfileTableDesign profiles must not be empty")
+        self._profiles = tuple(
+            {str(key): str(value) for key, value in row.items()} for row in rows
+        )
+
+    @property
+    def profiles(self) -> tuple[Mapping[str, str], ...]:
+        return tuple(dict(profile) for profile in self._profiles)
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        del opponent_policy_id
+        rotations: list[tuple[SeatRoleAssignment, ...]] = []
+        for profile in self._profiles:
+            assignments: list[SeatRoleAssignment] = []
+            for seat_id, faction_id in topology.seat_factions.items():
+                seat = str(seat_id)
+                faction = str(faction_id)
+                policy_id = profile.get(seat, profile.get(faction))
+                if policy_id is None:
+                    raise ValueError(
+                        f"profile does not assign policy for seat {seat!r} "
+                        f"(faction {faction!r})"
+                    )
+                owner: Owner = (
+                    "candidate"
+                    if str(policy_id) == str(candidate_policy_id)
+                    else "opponent"
+                )
+                assignments.append(
+                    SeatRoleAssignment(
+                        seat_id=seat,
+                        faction_id=faction,
+                        owner=owner,
+                        policy_id=str(policy_id),
+                    )
+                )
+            if not any(assignment.owner == "candidate" for assignment in assignments):
+                raise ValueError(
+                    "ProfileTableDesign profile has no seat assigned to "
+                    f"candidate policy {candidate_policy_id!r}"
+                )
+            rotations.append(tuple(assignments))
+        return tuple(rotations)
+
+
+def auto_rotation_design(topology: GameTopology) -> RotationDesign:
+    """Selects FactionSwap for two factions, FocalFactionRotation otherwise."""
+    if len(topology.factions) == 2:
+        return FactionSwapDesign()
+    return FocalFactionRotationDesign()
+
+
+def candidate_faction(rotation: Sequence[SeatRoleAssignment]) -> str:
+    for assignment in rotation:
+        if assignment.owner == "candidate":
+            return assignment.faction_id
+    return ""
+
+
+def candidate_seats(rotation: Sequence[SeatRoleAssignment]) -> tuple[str, ...]:
+    return tuple(
+        assignment.seat_id for assignment in rotation if assignment.owner == "candidate"
+    )
+
+
+def opponent_seats(rotation: Sequence[SeatRoleAssignment]) -> tuple[str, ...]:
+    return tuple(
+        assignment.seat_id for assignment in rotation if assignment.owner == "opponent"
+    )
+
+
+__all__ = [
+    "FactionSwapDesign",
+    "FocalFactionRotationDesign",
+    "Owner",
+    "ProfileTableDesign",
+    "RotationDesign",
+    "SeatRoleAssignment",
+    "auto_rotation_design",
+    "candidate_faction",
+    "candidate_seats",
+    "opponent_seats",
+]

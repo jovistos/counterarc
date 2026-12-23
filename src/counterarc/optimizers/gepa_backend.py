@@ -15,6 +15,13 @@ from typing import Any
 
 from counterarc.archive.proposer import MetaHarnessProposer
 from counterarc.archive.store import TraceArchive
+from counterarc.core.genome_schema import (
+    DEFAULT_COGNITIVE_SCHEMA,
+    GENOME_SLOT_NAMES,
+    GenomeSchema,
+    HarnessGenome,
+    SlotSpec,
+)
 from counterarc.core.sandbox import SandboxValidator
 from counterarc.optimizers.local_pareto import pareto_front
 from counterarc.optimizers.protocol import (
@@ -26,7 +33,6 @@ from counterarc.optimizers.protocol import (
     ReflectiveCase,
     ScenarioResult,
 )
-from counterarc.runtime.genome import GENOME_SLOT_NAMES, HarnessGenome
 
 
 class _FileLogger:
@@ -115,12 +121,14 @@ class GepaEvolutionBackend:
         archive: TraceArchive | None = None,
         evaluate: EvaluationFn | None = None,
         sandbox: SandboxValidator | None = None,
+        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         max_metric_calls: int | None = None,
     ) -> None:
         self.proposer = proposer
         self.archive = archive
         self.evaluate_fn = evaluate
         self.sandbox = sandbox or SandboxValidator()
+        self.schema = schema
         self.max_metric_calls = max_metric_calls
         self._config: OptimizationConfig | None = None
         self._base_slots: Mapping[str, str] = {}
@@ -161,7 +169,10 @@ class GepaEvolutionBackend:
             slot_name = str(slot)
             if not slot_name.endswith(".py"):
                 continue
-            validation = self.sandbox.validate_runtime(slot_name, str(text))
+            if slot_name not in self.schema.slots:
+                continue
+            spec: SlotSpec = self.schema.slot(slot_name)
+            validation = self.sandbox.validate_runtime(spec, str(text))
             if not validation.ok:
                 errors.extend(f"{slot_name}: {error}" for error in validation.errors)
         return errors
@@ -241,7 +252,7 @@ class GepaEvolutionBackend:
                 index=self._archive_index,
                 objectives=objectives,
                 primary_score=float(evaluated.primary_score),
-                metrics_by_seat=evaluated.metrics_by_seat,
+                metrics_by_faction=evaluated.metrics_by_faction,
                 postmortems=evaluated.reflective_cases,
                 worlds=evaluated.worlds,
                 metadata={"backend": "gepa", **dict(evaluated.metadata)},
@@ -260,7 +271,7 @@ class GepaEvolutionBackend:
     ) -> Mapping[str, Sequence[Mapping[str, Any]]]:
         grouped: dict[str, list[dict[str, Any]]] = {}
         all_cases: list[dict[str, Any]] = []
-        trajectories = getattr(eval_batch, "trajectories", None) or []
+        trajectories = eval_batch.trajectories if hasattr(eval_batch, "trajectories") else []
         for trajectory in trajectories:
             if not isinstance(trajectory, Mapping):
                 continue
@@ -384,7 +395,9 @@ class GepaEvolutionBackend:
             len(train) * 2,
         )
         active_slots = tuple(
-            slot for slot in (config.target_slots or GENOME_SLOT_NAMES) if slot in initial_genome.slots
+            slot
+            for slot in (config.target_slots or self.schema.slot_names())
+            if slot in initial_genome.slots
         ) or tuple(initial_genome.slots.keys())
         seed_candidate = {slot: initial_genome.slots[slot] for slot in active_slots}
         optimize_kwargs: dict[str, Any] = {
@@ -419,7 +432,11 @@ class GepaEvolutionBackend:
             archive_root=str(self.archive.root) if self.archive is not None else None,
             metadata={
                 "backend": "gepa",
-                "total_metric_calls": getattr(result, "total_metric_calls", None),
+                "total_metric_calls": (
+                    result.total_metric_calls
+                    if hasattr(result, "total_metric_calls")
+                    else None
+                ),
                 "num_candidates": len(records),
             },
         )
@@ -430,12 +447,23 @@ class GepaEvolutionBackend:
         initial_genome: HarnessGenome,
         config: OptimizationConfig,
     ) -> list[CandidateRecord]:
-        candidates = list(getattr(result, "candidates", ()) or ())
+        candidates = list(
+            (result.candidates if hasattr(result, "candidates") else ()) or ()
+        )
         if not candidates:
             return []
-        scores = list(getattr(result, "val_aggregate_scores", ()) or ())
-        parents = list(getattr(result, "parents", ()) or ())
-        subscores = getattr(result, "val_aggregate_subscores", None)
+        scores = list(
+            (result.val_aggregate_scores if hasattr(result, "val_aggregate_scores") else ())
+            or ()
+        )
+        parents = list(
+            (result.parents if hasattr(result, "parents") else ()) or ()
+        )
+        subscores = (
+            result.val_aggregate_subscores
+            if hasattr(result, "val_aggregate_subscores")
+            else None
+        )
         records: list[CandidateRecord] = []
         for index, candidate in enumerate(candidates):
             genome = _genome_from_candidate(

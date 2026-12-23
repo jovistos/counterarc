@@ -11,58 +11,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from counterarc.runtime.genome import GENOME_SLOT_NAMES, HarnessGenome
-
-
-@dataclass(frozen=True)
-class ReflectiveCase:
-    """Compact, slot-targeted post-mortem case produced by the critic."""
-
-    case_id: str
-    target_slot: str
-    category: str
-    summary: str
-    step: int = 0
-    severity: float = 0.5
-    evidence: tuple[str, ...] = ()
-    metrics: Mapping[str, float] = field(default_factory=dict)
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "evidence", tuple(str(item) for item in self.evidence))
-        object.__setattr__(
-            self,
-            "metrics",
-            {str(key): float(value) for key, value in dict(self.metrics).items()},
-        )
-        object.__setattr__(self, "metadata", dict(self.metadata))
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "case_id": self.case_id,
-            "target_slot": self.target_slot,
-            "category": self.category,
-            "step": int(self.step),
-            "severity": float(self.severity),
-            "summary": self.summary,
-            "evidence": list(self.evidence),
-            "metrics": dict(self.metrics),
-            "metadata": dict(self.metadata),
-        }
-
-    @classmethod
-    def from_dict(cls, payload: Mapping[str, Any]) -> ReflectiveCase:
-        return cls(
-            case_id=str(payload.get("case_id", "case")),
-            target_slot=str(payload.get("target_slot", GENOME_SLOT_NAMES[0])),
-            category=str(payload.get("category", "general")),
-            summary=str(payload.get("summary", "")),
-            step=int(payload.get("step", 0)),
-            severity=float(payload.get("severity", 0.5)),
-            evidence=tuple(str(item) for item in payload.get("evidence", ()) or ()),
-            metrics={str(key): float(value) for key, value in dict(payload.get("metrics", {})).items()},
-            metadata=dict(payload.get("metadata", {})),
-        )
+from counterarc.core.genome_schema import (
+    DEFAULT_COGNITIVE_SCHEMA,
+    HarnessGenome,
+    ReflectiveCase,
+)
 
 
 @dataclass(frozen=True)
@@ -104,9 +57,10 @@ class BatchEvalResult:
     scenarios: tuple[ScenarioResult, ...]
     aggregate_objectives: Mapping[str, float] = field(default_factory=dict)
     primary_score: float = 0.0
-    metrics_by_seat: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    metrics_by_faction: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     worlds: Mapping[str, Any] = field(default_factory=dict)
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    compute_usage: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "scenarios", tuple(self.scenarios))
@@ -117,11 +71,12 @@ class BatchEvalResult:
         )
         object.__setattr__(
             self,
-            "metrics_by_seat",
-            {str(key): dict(value) for key, value in dict(self.metrics_by_seat).items()},
+            "metrics_by_faction",
+            {str(key): dict(value) for key, value in dict(self.metrics_by_faction).items()},
         )
         object.__setattr__(self, "worlds", dict(self.worlds))
         object.__setattr__(self, "metadata", dict(self.metadata))
+        object.__setattr__(self, "compute_usage", dict(self.compute_usage))
 
     @classmethod
     def from_scenarios(
@@ -129,9 +84,10 @@ class BatchEvalResult:
         genome_id: str,
         scenarios: Sequence[ScenarioResult],
         *,
-        metrics_by_seat: Mapping[str, Mapping[str, Any]] | None = None,
+        metrics_by_faction: Mapping[str, Mapping[str, Any]] | None = None,
         worlds: Mapping[str, Any] | None = None,
         metadata: Mapping[str, Any] | None = None,
+        compute_usage: Mapping[str, Any] | None = None,
     ) -> BatchEvalResult:
         clean = tuple(scenarios)
         if not clean:
@@ -148,9 +104,10 @@ class BatchEvalResult:
             scenarios=clean,
             aggregate_objectives=aggregate,
             primary_score=sum(float(scenario.score) for scenario in clean) / len(clean),
-            metrics_by_seat=dict(metrics_by_seat or {}),
+            metrics_by_faction=dict(metrics_by_faction or {}),
             worlds=dict(worlds or {}),
             metadata=dict(metadata or {}),
+            compute_usage=dict(compute_usage or {}),
         )
 
     @property
@@ -173,10 +130,11 @@ class BatchEvalResult:
             "primary_score": float(self.primary_score),
             "aggregate_objectives": dict(self.aggregate_objectives),
             "scenarios": [scenario.to_dict() for scenario in self.scenarios],
-            "metrics_by_seat": {
-                key: dict(value) for key, value in self.metrics_by_seat.items()
+            "metrics_by_faction": {
+                key: dict(value) for key, value in self.metrics_by_faction.items()
             },
             "metadata": dict(self.metadata),
+            "compute_usage": dict(self.compute_usage),
         }
 
 
@@ -220,13 +178,14 @@ class OptimizationConfig:
     generations: int = 1
     scenarios: tuple[Any, ...] = ()
     val_scenarios: tuple[Any, ...] = ()
-    target_slots: tuple[str, ...] = GENOME_SLOT_NAMES
+    target_slots: tuple[str, ...] = DEFAULT_COGNITIVE_SCHEMA.slot_names()
     seed: int = 0
     archive_root: str | None = None
     run_id: str = "run"
     max_metric_calls: int | None = None
     reflection_batch_size: int = 2
     max_cases_per_slot: int = 4
+    concurrency: int = 1
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -237,6 +196,9 @@ class OptimizationConfig:
         object.__setattr__(self, "metadata", dict(self.metadata))
         if self.generations < 0:
             raise ValueError("generations must be >= 0")
+        if int(self.concurrency) < 1:
+            raise ValueError("concurrency must be >= 1")
+        object.__setattr__(self, "concurrency", int(self.concurrency))
         if self.max_metric_calls is not None and self.max_metric_calls < 1:
             raise ValueError("max_metric_calls must be >= 1")
 

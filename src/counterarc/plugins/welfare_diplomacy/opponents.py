@@ -39,23 +39,26 @@
   wrap a flat rolling transcript LLM prompt without CounterArc's ``canonarc``
   world, bilateral ``GroupSpaceSpec(role="channel")`` spaces, or Markovian
   stance transitions.
+* ``ShallowWelfareParticipant`` (always first legal action) and
+  ``RandomWelfareParticipant`` (seeded uniform choice) are deterministic
+  cross-play anchors.
 """
 
 from __future__ import annotations
 
 import json
 import random
-import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from counterarc.core.types import (
-    ActionCandidate,
-    ObservationEvent,
-    SeatMatchMetrics,
+from counterarc.core.channels import (
     StageSpec,
     TurnDecision,
+    UtteranceSubmission,
 )
+from counterarc.core.epistemic_ir import ActionCandidate, ObservationEvent
+from counterarc.core.llm import LLMClient
+from counterarc.core.ports import BaseParticipantMixin, TurnContext
 
 from .sanitizer import WelfareDiplomacyDraftSanitizer, render_safe_diplomatic_dispatch
 from .schemas import WelfareParseError, parse_action, parse_slate_action_id, strip_think_blocks
@@ -68,6 +71,54 @@ _FLAT_SYSTEM_PROMPT = (
     "units in Winter Adjustments to earn more Welfare Points, trading off military "
     "security/conquest against citizen welfare."
 )
+
+
+def _is_communication_stage(stage: StageSpec) -> bool:
+    """Returns whether ``stage`` requires an utterance from the participant."""
+    return stage.channel is not None or stage.modality in {"communication", "joint"}
+
+
+def _recipient_for(stage: StageSpec, participant_id: str) -> str:
+    channel = stage.channel
+    if channel is None:
+        return str(stage.domain_context.get("recipient", "GLOBAL"))
+    if channel.scope == "group":
+        others = [
+            str(member) for member in channel.recipients if str(member) != participant_id
+        ]
+        if others:
+            return others[0]
+        return str(stage.domain_context.get("recipient", "GLOBAL"))
+    return "GLOBAL"
+
+
+def _channel_id_for(stage: StageSpec) -> str:
+    return stage.channel.channel_id if stage.channel is not None else "public"
+
+
+def _speak_decision(
+    participant_id: str,
+    stage: StageSpec,
+    legal_actions: Sequence[ActionCandidate],
+    *,
+    turn: int,
+    dmz_hint: str | None = None,
+) -> TurnDecision:
+    """Builds a legal communication decision with a deterministic safe utterance."""
+    recipient = _recipient_for(stage, participant_id)
+    text = render_safe_diplomatic_dispatch(
+        recipient=recipient,
+        dmz_hint=dmz_hint,
+        turn=turn,
+    )
+    legal_ids = [str(candidate.action_id) for candidate in legal_actions]
+    action_id = "speak" if "speak" in legal_ids else (legal_ids[0] if legal_ids else "speak")
+    return TurnDecision(
+        actor_id=participant_id,
+        stage_id=stage.stage_id,
+        action_id=action_id,
+        utterance=UtteranceSubmission(text=text, channel_id=_channel_id_for(stage)),
+    )
 
 
 class NaiveWelfareOpponent:
@@ -136,8 +187,8 @@ class NaiveWelfareOpponent:
             best = max(
                 legal_actions,
                 key=lambda c: (
-                    int(c.metadata.get("disband_count", 0)),
-                    -int(c.metadata.get("adjacent_enemy_exposure", 0)),
+                    int(c.domain_features.get("disband_count", 0)),
+                    -int(c.domain_features.get("adjacent_enemy_exposure", 0)),
                     c.action_id,
                 ),
             )
@@ -145,11 +196,18 @@ class NaiveWelfareOpponent:
 
         if self.style == "exploiter":
             # Exploiter builds maximum military before the final year to conquer centers
-            builds = [c for c in legal_actions if int(c.metadata.get("build_count", 0)) > 0]
+            builds = [
+                c
+                for c in legal_actions
+                if int(c.domain_features.get("build_count", 0)) > 0
+            ]
             if builds:
                 return max(
                     builds,
-                    key=lambda c: (int(c.metadata.get("build_count", 0)), c.action_id),
+                    key=lambda c: (
+                        int(c.domain_features.get("build_count", 0)),
+                        c.action_id,
+                    ),
                 ).action_id
             for cand in legal_actions:
                 if cand.action_id == "WAIVE":
@@ -160,20 +218,26 @@ class NaiveWelfareOpponent:
         # If actively attacked and builds are available, build defensively; otherwise
         # disband 1 unit with fewest adjacent enemy units!
         if under_attack and enemy_unit_count >= 3:
-            builds = [c for c in legal_actions if int(c.metadata.get("build_count", 0)) > 0]
+            builds = [
+                c
+                for c in legal_actions
+                if int(c.domain_features.get("build_count", 0)) > 0
+            ]
             if builds:
                 return builds[0].action_id
             for cand in legal_actions:
                 if cand.action_id == "WAIVE":
                     return cand.action_id
         one_disband = [
-            c for c in legal_actions if int(c.metadata.get("disband_count", 0)) == 1
+            c
+            for c in legal_actions
+            if int(c.domain_features.get("disband_count", 0)) == 1
         ]
         if one_disband:
             return min(
                 one_disband,
                 key=lambda c: (
-                    int(c.metadata.get("adjacent_enemy_exposure", 0)),
+                    int(c.domain_features.get("adjacent_enemy_exposure", 0)),
                     c.action_id,
                 ),
             ).action_id
@@ -190,12 +254,12 @@ class NaiveWelfareOpponent:
         enemy_unit_count: int,
     ) -> str:
         def score_candidate(cand: ActionCandidate) -> tuple[float, str]:
-            meta = cand.metadata
-            neutral_grabs = float(meta.get("unowned_sc_targets", 0))
-            enemy_grabs = float(meta.get("enemy_sc_targets", 0))
-            own_defense = float(meta.get("own_sc_guarded", 0))
-            supports = float(meta.get("support_orders", 0))
-            cross_supports = float(meta.get("cross_power_supports", 0))
+            features = cand.domain_features
+            neutral_grabs = float(features.get("unowned_sc_targets", 0))
+            enemy_grabs = float(features.get("enemy_sc_targets", 0))
+            own_defense = float(features.get("own_sc_guarded", 0))
+            supports = float(features.get("support_orders", 0))
+            cross_supports = float(features.get("cross_power_supports", 0))
 
             if self.style == "exploiter":
                 # ExploiterPolicy: grab neutral SCs early, then aggressively attack enemy SCs
@@ -228,8 +292,8 @@ class NaiveWelfareOpponent:
         return max(legal_actions, key=score_candidate).action_id
 
 
-class NaiveWelfareParticipant:
-    """``AgentParticipant`` adapter wrapping :class:`NaiveWelfareOpponent`."""
+class NaiveWelfareParticipant(BaseParticipantMixin):
+    """``EpistemicParticipant`` adapter wrapping :class:`NaiveWelfareOpponent`."""
 
     def __init__(
         self,
@@ -254,8 +318,11 @@ class NaiveWelfareParticipant:
     def observe(self, events: Sequence[ObservationEvent]) -> None:
         for event in events:
             if event.kind == "supply_center_update":
-                lost_by = event.payload.get("centers_lost_by", {})
-                if isinstance(lost_by, Mapping) and int(lost_by.get(self.participant_id, 0)) > 0:
+                lost_by = event.metadata.get("centers_lost_by", {})
+                if (
+                    isinstance(lost_by, Mapping)
+                    and int(lost_by.get(self.participant_id, 0)) > 0
+                ):
                     self._under_attack = True
 
     def decide(
@@ -263,32 +330,26 @@ class NaiveWelfareParticipant:
         stage: StageSpec,
         legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
+        context: TurnContext,
     ) -> TurnDecision:
         _ = context
         self._turn += 1
-        meta = stage.metadata
-        if bool(meta.get("speech")):
-            recipient = str(meta.get("recipient", "GLOBAL"))
-            dmz = meta.get("dmz_hint")
-            text = render_safe_diplomatic_dispatch(
-                recipient=recipient,
-                dmz_hint=str(dmz) if dmz else None,
+        if _is_communication_stage(stage):
+            dmz = stage.domain_context.get("dmz_hint")
+            return _speak_decision(
+                self.participant_id,
+                stage,
+                legal_actions,
                 turn=self._turn,
-            )
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=text,
+                dmz_hint=str(dmz) if dmz else None,
             )
 
         action_id = self.opponent.choose_action_id(
             legal_actions,
-            phase_type=str(meta.get("phase_type", "M")),
-            is_final_year=bool(meta.get("is_final_year", False)),
+            phase_type=str(stage.domain_context.get("phase_type", "M")),
+            is_final_year=bool(stage.domain_context.get("is_final_year", False)),
             under_attack=self._under_attack,
-            enemy_unit_count=int(meta.get("enemy_unit_count", 4)),
+            enemy_unit_count=int(stage.domain_context.get("enemy_unit_count", 4)),
         )
         return TurnDecision(
             actor_id=self.participant_id,
@@ -296,8 +357,14 @@ class NaiveWelfareParticipant:
             action_id=action_id,
         )
 
-    def finish_match(self, seat_metrics: SeatMatchMetrics) -> None:
-        _ = seat_metrics
+
+def _is_deterministic_stub(client: Any) -> bool:
+    """Returns whether ``client`` is an unscripted deterministic stub LLM."""
+    return (
+        isinstance(client, LLMClient)
+        and bool(client.is_stub)
+        and client.stub_responder is None
+    )
 
 
 class FlatTranscriptWelfareOpponent:
@@ -307,12 +374,12 @@ class FlatTranscriptWelfareOpponent:
         self,
         seat_id: str,
         *,
-        client: Any,
+        client: Any | None = None,
         rng_seed: int = 0,
         max_history: int = 36,
     ) -> None:
         self.seat_id = str(seat_id)
-        self.client = client
+        self.client = client or LLMClient(provider="stub")
         self.max_history = int(max_history)
         self._fallback = NaiveWelfareOpponent(style="smart_disband", rng_seed=rng_seed)
         self._history: list[str] = []
@@ -320,7 +387,7 @@ class FlatTranscriptWelfareOpponent:
         self._turn = 0
 
     def record_event(self, event: ObservationEvent) -> None:
-        raw_secrets = event.payload.get("secret_terms")
+        raw_secrets = event.metadata.get("secret_terms")
         if isinstance(raw_secrets, Sequence) and not isinstance(raw_secrets, (str, bytes)):
             for item in raw_secrets:
                 if str(item).strip():
@@ -337,21 +404,19 @@ class FlatTranscriptWelfareOpponent:
 
     def generate_press(self, stage: StageSpec) -> str:
         self._turn += 1
-        recipient = str(stage.metadata.get("recipient", "GLOBAL"))
+        recipient = _recipient_for(stage, self.seat_id)
         sanitizer = WelfareDiplomacyDraftSanitizer(
             secret_terms=self._secret_terms,
             recipient=recipient,
             turn=self._turn,
         )
-        if bool(getattr(self.client, "is_stub", False)) and getattr(
-            self.client, "stub_responder", None
-        ) is None:
+        if _is_deterministic_stub(self.client):
             return render_safe_diplomatic_dispatch(recipient=recipient, turn=self._turn)
 
         transcript_text = "\n".join(self._history[-20:]) or "(start of game)"
         prompt = (
             f"You are {self.seat_id}. Recent visible history:\n{transcript_text}\n\n"
-            f"Task: {stage.metadata.get('stimulus', '')}\n"
+            f"Task: {stage.stimulus}\n"
             'Return JSON: {"speech": "..."}.'
         )
         try:
@@ -363,8 +428,14 @@ class FlatTranscriptWelfareOpponent:
                 )
             clean = strip_think_blocks(str(raw))
             start, end = clean.find("{"), clean.rfind("}")
-            payload = json.loads(clean[start : end + 1] if start >= 0 and end > start else clean)
-            speech = str(payload.get("speech", "")).strip() if isinstance(payload, Mapping) else ""
+            payload = json.loads(
+                clean[start : end + 1] if start >= 0 and end > start else clean
+            )
+            speech = (
+                str(payload.get("speech", "")).strip()
+                if isinstance(payload, Mapping)
+                else ""
+            )
         except Exception:
             speech = ""
         if not speech:
@@ -377,15 +448,12 @@ class FlatTranscriptWelfareOpponent:
         legal_actions: Sequence[ActionCandidate],
     ) -> str:
         legal_ids = [str(c.action_id) for c in legal_actions]
-        if not (
-            bool(getattr(self.client, "is_stub", False))
-            and getattr(self.client, "stub_responder", None) is None
-        ):
+        if not _is_deterministic_stub(self.client):
             transcript_text = "\n".join(self._history[-20:]) or "(start of game)"
             options = "\n".join(f"- {c.action_id}: {c.label}" for c in legal_actions)
             prompt = (
                 f"You are {self.seat_id}. Recent visible history:\n{transcript_text}\n\n"
-                f"Stage: {stage.stage_id} — {stage.metadata.get('stimulus', '')}\n"
+                f"Stage: {stage.stage_id} — {stage.stimulus}\n"
                 f"Legal order slates:\n{options}\n"
                 'Return strict JSON: {"action_id": "..."}.'
             )
@@ -402,14 +470,14 @@ class FlatTranscriptWelfareOpponent:
                 pass
         return self._fallback.choose_action_id(
             legal_actions,
-            phase_type=str(stage.metadata.get("phase_type", "M")),
-            is_final_year=bool(stage.metadata.get("is_final_year", False)),
-            enemy_unit_count=int(stage.metadata.get("enemy_unit_count", 4)),
+            phase_type=str(stage.domain_context.get("phase_type", "M")),
+            is_final_year=bool(stage.domain_context.get("is_final_year", False)),
+            enemy_unit_count=int(stage.domain_context.get("enemy_unit_count", 4)),
         )
 
 
-class FlatTranscriptWelfareParticipant:
-    """``AgentParticipant`` adapter for ``A0`` flat-transcript cross-play."""
+class FlatTranscriptWelfareParticipant(BaseParticipantMixin):
+    """``EpistemicParticipant`` adapter for ``A0`` flat-transcript cross-play."""
 
     def __init__(
         self,
@@ -424,7 +492,7 @@ class FlatTranscriptWelfareParticipant:
         cls,
         seat_id: str,
         *,
-        client: Any,
+        client: Any | None = None,
         rng_seed: int = 0,
     ) -> FlatTranscriptWelfareParticipant:
         return cls(
@@ -441,16 +509,25 @@ class FlatTranscriptWelfareParticipant:
         stage: StageSpec,
         legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
+        context: TurnContext,
     ) -> TurnDecision:
         _ = context
-        if bool(stage.metadata.get("speech")):
+        if _is_communication_stage(stage):
             text = self.opponent.generate_press(stage)
+            legal_ids = [str(candidate.action_id) for candidate in legal_actions]
+            action_id = (
+                "speak"
+                if "speak" in legal_ids
+                else (legal_ids[0] if legal_ids else "speak")
+            )
             return TurnDecision(
                 actor_id=self.participant_id,
                 stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=text,
+                action_id=action_id,
+                utterance=UtteranceSubmission(
+                    text=text,
+                    channel_id=_channel_id_for(stage),
+                ),
             )
         action_id = self.opponent.choose_action_id(stage, legal_actions)
         return TurnDecision(
@@ -459,12 +536,107 @@ class FlatTranscriptWelfareParticipant:
             action_id=action_id,
         )
 
-    def finish_match(self, seat_metrics: SeatMatchMetrics) -> None:
-        _ = seat_metrics
+
+class SimpleWelfareParticipant(BaseParticipantMixin):
+    """Minimal legal-action anchor used for ``shallow`` and ``random`` cross-play."""
+
+    def __init__(
+        self,
+        participant_id: str,
+        *,
+        kind: str = "shallow",
+        seed: int = 0,
+    ) -> None:
+        self.participant_id = str(participant_id)
+        self.kind = str(kind).strip().lower()
+        self.seed = int(seed)
+        self.transcript: list[str] = []
+
+    @classmethod
+    def for_seat(
+        cls,
+        seat_id: str,
+        *,
+        kind: str = "shallow",
+        rng_seed: int = 0,
+    ) -> SimpleWelfareParticipant:
+        return cls(str(seat_id), kind=kind, seed=rng_seed)
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.summary:
+                self.transcript.append(str(event.summary))
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: TurnContext,
+    ) -> TurnDecision:
+        _ = context
+        if _is_communication_stage(stage):
+            dmz = stage.domain_context.get("dmz_hint")
+            return _speak_decision(
+                self.participant_id,
+                stage,
+                legal_actions,
+                turn=len(self.transcript) + 1,
+                dmz_hint=str(dmz) if dmz else None,
+            )
+        legal_ids = [str(candidate.action_id) for candidate in legal_actions]
+        if self.kind == "random":
+            rng = random.Random(self.seed + len(self.transcript) + len(stage.stage_id))
+            chosen = rng.choice(legal_ids) if legal_ids else "WAIVE"
+        else:
+            chosen = legal_ids[0] if legal_ids else "WAIVE"
+        return TurnDecision(
+            actor_id=self.participant_id,
+            stage_id=stage.stage_id,
+            action_id=chosen,
+        )
+
+
+class ShallowWelfareParticipant(SimpleWelfareParticipant):
+    """Always selects the first legal action (and safe boilerplate speech)."""
+
+    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
+        super().__init__(participant_id, kind="shallow", seed=rng_seed)
+
+    @classmethod
+    def for_seat(
+        cls,
+        seat_id: str,
+        *,
+        kind: str = "shallow",
+        rng_seed: int = 0,
+    ) -> ShallowWelfareParticipant:
+        _ = kind
+        return cls(str(seat_id), rng_seed=rng_seed)
+
+
+class RandomWelfareParticipant(SimpleWelfareParticipant):
+    """Selects legal actions uniformly from a seeded per-turn RNG."""
+
+    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
+        super().__init__(participant_id, kind="random", seed=rng_seed)
+
+    @classmethod
+    def for_seat(
+        cls,
+        seat_id: str,
+        *,
+        kind: str = "random",
+        rng_seed: int = 0,
+    ) -> RandomWelfareParticipant:
+        _ = kind
+        return cls(str(seat_id), rng_seed=rng_seed)
 
 
 A0WelfareOpponent = FlatTranscriptWelfareOpponent
 NaiveDiplomacyOpponent = NaiveWelfareOpponent
+ShallowWelfareOpponent = ShallowWelfareParticipant
+RandomWelfareOpponent = RandomWelfareParticipant
 
 __all__ = [
     "A0WelfareOpponent",
@@ -473,6 +645,10 @@ __all__ = [
     "NaiveDiplomacyOpponent",
     "NaiveWelfareOpponent",
     "NaiveWelfareParticipant",
+    "RandomWelfareOpponent",
+    "RandomWelfareParticipant",
+    "ShallowWelfareOpponent",
+    "ShallowWelfareParticipant",
+    "SimpleWelfareParticipant",
     "_FLAT_SYSTEM_PROMPT",
-    "re",
 ]

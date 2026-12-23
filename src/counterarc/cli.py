@@ -1,4 +1,4 @@
-"""Command-line entrypoints for CounterArc."""
+"""Command-line entrypoints for CounterArc v2."""
 
 from __future__ import annotations
 
@@ -10,70 +10,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from canonarc.extractors import TokenUsage
+
 from counterarc.archive.proposer import MetaHarnessProposer
 from counterarc.archive.store import TraceArchive
-from counterarc.core.llm_client import LLMClient, build_embedder
+from counterarc.core.epistemic_ir import normalize_group_space_mode
+from counterarc.core.genome_schema import (
+    GEN0_GENOME,
+    GenomeSchema,
+    HarnessGenome,
+)
+from counterarc.core.llm import LLMClient, build_embedder
 from counterarc.optimizers.local_pareto import LocalParetoBackend
 from counterarc.optimizers.protocol import OptimizationConfig, OptimizationResult
-from counterarc.plugins.avalon.experiment import AvalonBenchmark
-from counterarc.plugins.avalon.presets import (
-    SPLIT_NAMES,
-    VARIANT_NAMES,
-    generate_presets,
-    load_crossplay_15_presets,
-    load_preset_file,
-    split_deck,
-)
-from counterarc.plugins.decrypto.experiment import DecryptoBenchmark
-from counterarc.plugins.decrypto.presets import (
-    SPLIT_NAMES as DECRYPTO_SPLIT_NAMES,
-)
-from counterarc.plugins.decrypto.presets import (
-    VARIANT_NAMES as DECRYPTO_VARIANT_NAMES,
-)
-from counterarc.plugins.decrypto.presets import (
-    generate_presets as generate_decrypto_presets,
-)
-from counterarc.plugins.decrypto.presets import (
-    load_preset_file as load_decrypto_preset_file,
-)
-from counterarc.plugins.decrypto.presets import (
-    split_deck as decrypto_split_deck,
-)
-from counterarc.plugins.leduc.experiment import LeducBenchmark
-from counterarc.plugins.leduc.presets import (
-    SPLIT_NAMES as LEDUC_SPLIT_NAMES,
-)
-from counterarc.plugins.leduc.presets import (
-    VARIANT_NAMES as LEDUC_VARIANT_NAMES,
-)
-from counterarc.plugins.leduc.presets import (
-    generate_presets as generate_leduc_presets,
-)
-from counterarc.plugins.leduc.presets import (
-    load_preset_file as load_leduc_preset_file,
-)
-from counterarc.plugins.leduc.presets import (
-    split_deck as leduc_split_deck,
-)
-from counterarc.plugins.welfare_diplomacy.experiment import WelfareDiplomacyBenchmark
-from counterarc.plugins.welfare_diplomacy.presets import (
-    SPLIT_NAMES as WDIP_SPLIT_NAMES,
-)
-from counterarc.plugins.welfare_diplomacy.presets import (
-    VARIANT_NAMES as WDIP_VARIANT_NAMES,
-)
-from counterarc.plugins.welfare_diplomacy.presets import (
-    generate_presets as generate_wdip_presets,
-)
-from counterarc.plugins.welfare_diplomacy.presets import (
-    load_preset_file as load_wdip_preset_file,
-)
-from counterarc.plugins.welfare_diplomacy.presets import (
-    split_deck as wdip_split_deck,
-)
-from counterarc.runtime.belief_tracker import VALID_GROUP_SPACE_MODES, normalize_group_space_mode
-from counterarc.runtime.genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
+from counterarc.suite.harness import BenchmarkSuite
+from counterarc.suite.package import EnvironmentPackage
+from counterarc.suite.registry import PluginRegistry
 
 _JSON = json.dumps
 
@@ -81,13 +33,25 @@ _JSON = json.dumps
 def _usage_dict(usage: Any | None) -> dict[str, Any] | None:
     if usage is None:
         return None
-    return {
-        "prompt_tokens": int(getattr(usage, "prompt_tokens", 0)),
-        "completion_tokens": int(getattr(usage, "completion_tokens", 0)),
-        "total_tokens": int(getattr(usage, "total_tokens", 0)),
-        "api_calls": int(getattr(usage, "api_calls", 0)),
-        "latency_ms": float(getattr(usage, "latency_ms", 0.0)),
-    }
+    if isinstance(usage, TokenUsage):
+        return {
+            "prompt_tokens": int(usage.prompt_tokens),
+            "completion_tokens": int(usage.completion_tokens),
+            "total_tokens": int(usage.total_tokens),
+            "api_calls": int(usage.api_calls),
+            "latency_ms": float(usage.latency_ms),
+        }
+    if isinstance(usage, Mapping):
+        return {
+            "prompt_tokens": int(usage.get("prompt_tokens", 0)),
+            "completion_tokens": int(usage.get("completion_tokens", 0)),
+            "total_tokens": int(usage.get("total_tokens", 0)),
+            "api_calls": int(usage.get("api_calls", 0)),
+            "latency_ms": float(usage.get("latency_ms", 0.0)),
+        }
+    return None
+
+
 def _build_client(
     provider: str,
     model: str | None,
@@ -115,42 +79,55 @@ def _resolve_proposer_max_tokens(raw: int | None) -> int | None:
 
 
 def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -> LLMClient:
-    prop_provider = getattr(args, "proposer_provider", None)
-    prop_model = getattr(args, "proposer_model", None)
-    prop_max_tokens = getattr(args, "proposer_max_tokens", None)
-    prop_base_url = getattr(args, "proposer_base_url", None)
-    if not any(item is not None for item in (prop_provider, prop_model, prop_max_tokens, prop_base_url)):
+    if not any(
+        item is not None
+        for item in (
+            args.proposer_provider,
+            args.proposer_model,
+            args.proposer_max_tokens,
+            args.proposer_base_url,
+        )
+    ):
         return player_client
-    effective_provider = prop_provider or args.provider
-    effective_model = prop_model if prop_provider else (prop_model or args.model)
-    effective_max_tokens = _resolve_proposer_max_tokens(prop_max_tokens)
+    effective_provider = args.proposer_provider or args.provider
+    effective_model = args.proposer_model if args.proposer_provider else (
+        args.proposer_model or args.model
+    )
     return _build_client(
         effective_provider,
         effective_model,
-        effective_max_tokens,
-        base_url=prop_base_url,
+        _resolve_proposer_max_tokens(args.proposer_max_tokens),
+        base_url=args.proposer_base_url,
         timeout=240.0,
     )
 
 
-def _parse_target_slots(raw: str | None) -> tuple[str, ...]:
+def _parse_target_slots(
+    raw: str | None, schema: GenomeSchema
+) -> tuple[str, ...] | None:
     if not raw or not str(raw).strip():
-        return GENOME_SLOT_NAMES
-    items = tuple(part.strip() for part in str(raw).split(",") if part.strip())
+        return None
+    items = tuple(
+        dict.fromkeys(part.strip() for part in str(raw).split(",") if part.strip())
+    )
     if not items:
-        return GENOME_SLOT_NAMES
-    unknown = [slot for slot in items if slot not in GENOME_SLOT_NAMES]
+        return None
+    unknown = [slot for slot in items if slot not in schema.slots]
     if unknown:
         raise ValueError(
-            f"unknown target slot(s) {unknown}; expected subset of {list(GENOME_SLOT_NAMES)}"
+            f"unknown target slot(s) {unknown}; expected subset of {list(schema.slots)}"
         )
-    return tuple(dict.fromkeys(items))
+    return items
 
 
 def _build_embedder(provider: str, embedder_model: str | None) -> Any | None:
     return build_embedder(
         embedder_model,
-        default_provider="lmstudio" if provider.strip().lower() in {"lmstudio", "lm-studio"} else "openai",
+        default_provider=(
+            "lmstudio"
+            if provider.strip().lower() in {"lmstudio", "lm-studio"}
+            else "openai"
+        ),
     )
 
 
@@ -204,7 +181,9 @@ def _read_genome_metadata(path: Path) -> dict[str, Any]:
     if candidate.is_file():
         payload = json.loads(candidate.read_text(encoding="utf-8"))
         return payload if isinstance(payload, dict) else {}
-    ledger = path.parent.parent / "ledger.jsonl" if path.name.startswith("gen_") else None
+    ledger = (
+        path.parent.parent / "ledger.jsonl" if path.name.startswith("gen_") else None
+    )
     if ledger is not None and ledger.is_file():
         for line in ledger.read_text(encoding="utf-8").splitlines():
             try:
@@ -214,71 +193,6 @@ def _read_genome_metadata(path: Path) -> dict[str, Any]:
             if isinstance(row, dict) and str(row.get("candidate_id")) == path.name:
                 return row
     return {}
-
-
-def load_presets(
-    deck: str,
-    *,
-    env: str = "avalon",
-    max_presets: int | None = None,
-    seed: int = 0,
-) -> list[dict[str, Any]]:
-    """Loads a named split/variant, the upstream crossplay deck, or a JSON file."""
-    key = str(deck).strip()
-    lowered = key.lower()
-    env_name = str(env).strip().lower()
-    if env_name == "decrypto":
-        if lowered in DECRYPTO_SPLIT_NAMES:
-            presets = decrypto_split_deck(lowered, seed=seed)
-        elif key in DECRYPTO_VARIANT_NAMES:
-            presets = generate_decrypto_presets(
-                max_presets or 2,
-                variant=key,
-                seed=seed,
-            )
-        else:
-            presets = load_decrypto_preset_file(key)
-    elif env_name == "leduc":
-        if lowered in LEDUC_SPLIT_NAMES:
-            presets = leduc_split_deck(lowered, seed=seed)
-        elif key in LEDUC_VARIANT_NAMES:
-            presets = generate_leduc_presets(
-                max_presets or 2,
-                variant=key,
-                seed=seed,
-            )
-        else:
-            presets = load_leduc_preset_file(key)
-    elif env_name == "welfare_diplomacy":
-        if lowered in WDIP_SPLIT_NAMES:
-            presets = wdip_split_deck(lowered, seed=seed)
-        elif lowered in WDIP_VARIANT_NAMES:
-            presets = generate_wdip_presets(
-                max_presets or 2,
-                variant=lowered,
-                seed=seed,
-            )
-        else:
-            presets = load_wdip_preset_file(key)
-    else:
-        if lowered in SPLIT_NAMES:
-            presets = split_deck(lowered, seed=seed)
-        elif lowered in {"crossplay15", "crossplay_15", "upstream_crossplay_15"}:
-            presets = load_crossplay_15_presets()
-        elif key in VARIANT_NAMES:
-            presets = generate_presets(
-                max_presets or 2,
-                scenario="self_play",
-                variant=key,
-                seed=seed,
-            )
-        else:
-            presets = load_preset_file(key)
-    if max_presets is not None:
-        presets = presets[: max(0, int(max_presets))]
-    if not presets:
-        raise ValueError(f"deck {deck!r} produced no presets")
-    return presets
 
 
 def _run_dir(base: str | Path, run_id: str) -> Path:
@@ -292,117 +206,113 @@ def _write_result(run_dir: Path, payload: Mapping[str, Any]) -> Path:
     return target
 
 
-def _build_benchmark(
-    env: str,
+def _resolve_package(args: argparse.Namespace) -> EnvironmentPackage:
+    return PluginRegistry().get(args.env)
+
+
+def _resolve_opponent(package: EnvironmentPackage, name: str | None) -> str:
+    if name is None or not str(name).strip():
+        return package.default_opponent
+    clean = str(name).strip()
+    if clean in package.opponents:
+        return clean
+    for key in package.opponents:
+        if key.lower() == clean.lower():
+            return key
+    raise ValueError(
+        f"unknown opponent {name!r} for {package.name}; available: "
+        f"{', '.join(package.opponents)}"
+    )
+
+
+def _presets_for(
+    package: EnvironmentPackage, args: argparse.Namespace
+) -> list[dict[str, Any]]:
+    presets = package.load_presets(
+        args.presets,
+        args.max_presets,
+        args.seed,
+    )
+    if not presets:
+        raise ValueError(f"presets {args.presets!r} produced no deals")
+    return presets
+
+
+def _build_suite(
+    package: EnvironmentPackage,
+    args: argparse.Namespace,
     *,
-    mode: str,
-    opponent: str,
     client: LLMClient,
     embedder: Any | None,
-    seed: int,
-    best_of_n: int,
-    group_space_mode: str = "off",
     archive: TraceArchive | None = None,
-) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark | WelfareDiplomacyBenchmark:
-    env_name = str(env).strip().lower()
-    clean_group_mode = normalize_group_space_mode(group_space_mode)
-    if env_name == "decrypto":
-        return DecryptoBenchmark(
-            mode=mode,
-            opponent=opponent,
-            client=client,
-            embedder=embedder,
-            seed=seed,
-            best_of_n=best_of_n,
-            group_space_mode=clean_group_mode,
-            archive=archive,
-        )
-    if env_name == "leduc":
-        return LeducBenchmark(
-            mode=mode,
-            opponent=opponent,
-            client=client,
-            embedder=embedder,
-            seed=seed,
-            best_of_n=best_of_n,
-            group_space_mode=clean_group_mode,
-            archive=archive,
-        )
-    if env_name == "welfare_diplomacy":
-        return WelfareDiplomacyBenchmark(
-            mode=mode,
-            opponent=opponent,
-            client=client,
-            embedder=embedder,
-            seed=seed,
-            best_of_n=best_of_n,
-            group_space_mode=clean_group_mode,
-            archive=archive,
-        )
-    if env_name == "avalon":
-        return AvalonBenchmark(
-            mode=mode,
-            opponent=opponent,
-            client=client,
-            embedder=embedder,
-            seed=seed,
-            best_of_n=best_of_n,
-            group_space_mode=clean_group_mode,
-            archive=archive,
-        )
-    raise ValueError(
-        f"unsupported env {env!r}; expected 'avalon', 'decrypto', 'leduc', or 'welfare_diplomacy'"
+) -> BenchmarkSuite:
+    return BenchmarkSuite(
+        package,
+        client=client,
+        embedder=embedder,
+        seed=args.seed,
+        concurrency=args.concurrency,
+        best_of_n=args.best_of_n,
+        group_space_mode=normalize_group_space_mode(args.group_spaces),
+        archive=archive,
     )
+
+
+def _summary_payload(summary: Any, *, suite: BenchmarkSuite, client: LLMClient) -> dict[str, Any]:
+    return {
+        "candidate": summary.candidate.as_dict(),
+        "opponent": summary.opponent.as_dict(),
+        "candidate_by_faction": {
+            str(faction): aggregate.as_dict()
+            for faction, aggregate in summary.candidate_by_faction.items()
+        },
+        "mcnemar_p": float(summary.mcnemar_p),
+        "sign_flip_p": float(summary.sign_flip_p),
+        "utility_delta_ci": list(summary.utility_delta_ci),
+        "anti_cipher": {
+            "passed": bool(summary.anti_cipher_passed),
+            "applicable": bool(summary.anti_cipher_applicable),
+            "score": float(summary.anti_cipher_score),
+            "violations": list(summary.anti_cipher_violations),
+        },
+        "usage": _usage_dict(suite.last_compute_usage.get("total"))
+        or _usage_dict(client.total_usage),
+        "client_usage": _usage_dict(client.total_usage),
+    }
 
 
 # -- Commands -----------------------------------------------------------
 def _cmd_crossplay(args: argparse.Namespace) -> int:
+    registry = PluginRegistry()
+    package = registry.get(args.env)
+    opponent = _resolve_opponent(package, args.opponent)
     genome = load_genome(args.genome)
-    presets = load_presets(
-        args.presets, env=args.env, max_presets=args.max_presets, seed=args.seed
-    )
+    presets = _presets_for(package, args)
     client = _build_client(
         args.provider,
         args.model,
-        getattr(args, "max_tokens", None),
-        reasoning_effort=getattr(args, "reasoning_effort", None),
+        args.max_tokens,
+        reasoning_effort=args.reasoning_effort,
     )
-    embedder = _build_embedder(args.provider, getattr(args, "embedder_model", None))
-    group_mode = normalize_group_space_mode(getattr(args, "group_spaces", "off"))
-    benchmark = _build_benchmark(
-        args.env,
-        mode="crossplay",
-        opponent=args.opponent,
+    suite = _build_suite(
+        package,
+        args,
         client=client,
-        embedder=embedder,
-        seed=args.seed,
-        best_of_n=args.best_of_n,
-        group_space_mode=group_mode,
+        embedder=_build_embedder(args.provider, args.embedder_model),
     )
-    result = benchmark.run_duplicate(genome, presets)
-    payload = {
+    summary = suite.run_crossplay(genome, presets, opponent_name=opponent)
+    payload: dict[str, Any] = {
         "command": "crossplay",
         "env": args.env,
         "genome_id": genome.genome_id,
-        "opponent": args.opponent,
-        "group_spaces": group_mode,
+        "opponent": opponent,
+        "group_spaces": normalize_group_space_mode(args.group_spaces),
         "presets": len(presets),
         "provider": client.provider,
         "model": client.model,
         "reasoning_effort": client.reasoning_effort,
-        "usage": _usage_dict(client.total_usage),
-        "candidate": result.candidate.as_dict(),
-        "candidate_good": result.candidate_good.as_dict(),
-        "candidate_evil": result.candidate_evil.as_dict(),
-        "opponent_metrics": result.opponent.as_dict(),
-        "mcnemar_p": result.mcnemar_p,
-        "anti_cipher_passed": result.anti_cipher_passed,
-        "anti_cipher_violations": list(result.anti_cipher_violations),
+        **_summary_payload(summary, suite=suite, client=client),
     }
-    if result.candidate_by_side:
-        payload["candidate_by_side"] = {
-            side: agg.as_dict() for side, agg in result.candidate_by_side.items()
-        }
     if args.output:
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -411,60 +321,56 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
     return 0
 
 
-def _benchmark_for_mode(
-    args: argparse.Namespace,
-    client: LLMClient,
-    *,
-    archive: TraceArchive | None = None,
-) -> AvalonBenchmark | DecryptoBenchmark | LeducBenchmark | WelfareDiplomacyBenchmark:
-    return _build_benchmark(
-        args.env,
-        mode=args.mode,
-        opponent=args.opponent,
-        client=client,
-        embedder=_build_embedder(args.provider, getattr(args, "embedder_model", None)),
-        seed=args.seed,
-        best_of_n=args.best_of_n,
-        group_space_mode=getattr(args, "group_spaces", "off"),
-        archive=archive,
-    )
-
-
 def _cmd_evolve(args: argparse.Namespace) -> int:
-    genome = load_genome(args.genome)
-    presets = load_presets(
-        args.presets, env=args.env, max_presets=args.max_presets, seed=args.seed
+    package = _resolve_package(args)
+    presets = _presets_for(package, args)
+    opponent = (
+        _resolve_opponent(package, args.opponent)
+        if args.mode == "crossplay"
+        else None
     )
     val_presets: list[dict[str, Any]] = []
-    if getattr(args, "val_presets", None):
-        val_presets = load_presets(
-            args.val_presets, env=args.env, max_presets=args.max_presets, seed=args.seed
+    if args.val_presets:
+        val_presets = package.load_presets(
+            args.val_presets, args.max_presets, args.seed
         )
+    genome = load_genome(args.genome)
     client = _build_client(
         args.provider,
         args.model,
-        getattr(args, "max_tokens", None),
-        reasoning_effort=getattr(args, "reasoning_effort", None),
+        args.max_tokens,
+        reasoning_effort=args.reasoning_effort,
     )
     proposer_client = _build_proposer_client(args, client)
-    proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
-    target_slots = _parse_target_slots(getattr(args, "target_slots", None))
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
-    benchmark = _benchmark_for_mode(args, client, archive=archive)
+    suite = _build_suite(
+        package,
+        args,
+        client=client,
+        embedder=_build_embedder(args.provider, args.embedder_model),
+        archive=archive,
+    )
+    requested_slots = _parse_target_slots(args.target_slots, suite.schema)
+    target_slots = suite.effective_target_slots(presets, requested_slots)
     proposer = MetaHarnessProposer(
         proposer_client,
         archive=archive,
-        domain_brief=benchmark.domain_brief(),
-        max_tokens=proposer_max_tokens,
+        domain_brief=package.domain_brief,
+        schema=suite.schema,
+        max_tokens=_resolve_proposer_max_tokens(args.proposer_max_tokens),
     )
     backend: Any
     if args.backend == "gepa":
         from counterarc.optimizers.gepa_backend import GepaEvolutionBackend
 
-        backend = GepaEvolutionBackend(proposer, archive=archive)
+        backend = GepaEvolutionBackend(
+            proposer, archive=archive, schema=suite.schema
+        )
     else:
-        backend = LocalParetoBackend(proposer, archive=archive)
+        backend = LocalParetoBackend(
+            proposer, archive=archive, schema=suite.schema
+        )
     config = OptimizationConfig(
         generations=args.generations,
         scenarios=tuple(presets),
@@ -474,17 +380,20 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         archive_root=str(archive.root),
         run_id=args.run_id,
         max_metric_calls=args.max_metric_calls,
+        concurrency=args.concurrency,
     )
 
     def evaluator(candidate: HarnessGenome, scenarios: Sequence[Any]) -> Any:
-        return benchmark.evaluate(candidate, scenarios)  # type: ignore[arg-type]
+        return suite.evaluate_batch(
+            candidate,
+            scenarios,  # type: ignore[arg-type]
+            mode=args.mode,
+            opponent_name=opponent,
+        )
 
-    try:
-        result: OptimizationResult = backend.optimize(genome, evaluator, config=config)
-    except RuntimeError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+    result: OptimizationResult = backend.optimize(genome, evaluator, config=config)
     champion_path = run_dir / "champion.json"
+    champion_path.parent.mkdir(parents=True, exist_ok=True)
     champion_path.write_text(
         json.dumps(result.champion.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -493,8 +402,8 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "env": args.env,
         "backend": args.backend,
         "mode": args.mode,
-        "opponent": args.opponent,
-        "group_spaces": normalize_group_space_mode(getattr(args, "group_spaces", "off")),
+        "opponent": opponent,
+        "group_spaces": normalize_group_space_mode(args.group_spaces),
         "generations": result.generations_completed,
         "pareto_size": len(result.pareto_front),
         "history_size": len(result.history),
@@ -503,12 +412,17 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "run_dir": str(run_dir),
         "champion_path": str(champion_path),
         "objectives": dict(result.best.objective_scores),
+        "target_slots": list(target_slots),
         "proposer": {
             "provider": proposer_client.provider,
             "model": proposer_client.model,
             "target_slots": list(target_slots),
             "usage": _usage_dict(proposer_client.usage_by_stage.get("proposal")),
         },
+        "usage": _usage_dict(client.total_usage),
+        "last_evaluation_usage": _usage_dict(
+            suite.last_compute_usage.get("total")
+        ),
     }
     _write_result(run_dir, payload)
     print(_JSON(payload, indent=2, sort_keys=True))
@@ -516,82 +430,55 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
 
 
 def _cmd_exploit(args: argparse.Namespace) -> int:
-    from counterarc.league.exploiter import ExploitabilityEvaluator
-
+    package = _resolve_package(args)
     target = load_genome(args.target)
-    presets = load_presets(
-        args.presets, env=args.env, max_presets=args.max_presets, seed=args.seed
-    )
+    presets = package.load_presets(args.presets, args.max_presets, args.seed)
+    if not presets:
+        raise ValueError(f"presets {args.presets!r} produced no deals")
     client = _build_client(
         args.provider,
         args.model,
-        getattr(args, "max_tokens", None),
-        reasoning_effort=getattr(args, "reasoning_effort", None),
+        args.max_tokens,
+        reasoning_effort=args.reasoning_effort,
     )
     proposer_client = _build_proposer_client(args, client)
-    proposer_max_tokens = _resolve_proposer_max_tokens(getattr(args, "proposer_max_tokens", None))
-    group_mode = normalize_group_space_mode(getattr(args, "group_spaces", "off"))
-    benchmark = _build_benchmark(
-        args.env,
-        mode="crossplay",
-        opponent="counterarc",
-        client=client,
-        embedder=_build_embedder(args.provider, getattr(args, "embedder_model", None)),
-        seed=args.seed,
-        best_of_n=args.best_of_n,
-        group_space_mode=group_mode,
-    )
     run_dir = _run_dir(args.runs_dir, args.run_id)
     archive = TraceArchive.for_run(run_dir)
+    suite = _build_suite(
+        package,
+        args,
+        client=client,
+        embedder=_build_embedder(args.provider, args.embedder_model),
+        archive=archive,
+    )
     proposer = MetaHarnessProposer(
         proposer_client,
         archive=archive,
-        domain_brief=benchmark.domain_brief(),
-        max_tokens=proposer_max_tokens,
+        domain_brief=package.domain_brief,
+        schema=suite.schema,
+        max_tokens=_resolve_proposer_max_tokens(args.proposer_max_tokens),
     )
-
-    def evaluator(genome: HarnessGenome) -> dict[str, float]:
-        result = benchmark.run_duplicate(
-            genome,
-            presets,
-            opponent_kind="counterarc",
-            opponent_genome=target,
-        )
-        exploit_fn = getattr(benchmark, "exploit_scores", None)
-        if callable(exploit_fn):
-            return dict(exploit_fn(result))
-        return {
-            "candidate_good_win_rate": result.candidate_good.win_rate,
-            "candidate_evil_win_rate": result.candidate_evil.win_rate,
-        }
-
-    exploder = ExploitabilityEvaluator(
-        target,
-        evaluator,
-        proposer=proposer,
-        seed=args.seed,
+    report = suite.run_exploitability(
+        target, presets, steps=args.steps, proposer=proposer
     )
-    report = exploder.run(steps=args.steps)
+    best_genome = report.best_response_genome or target
+    best_path = run_dir / "best_response.json"
+    best_path.parent.mkdir(parents=True, exist_ok=True)
+    best_path.write_text(
+        json.dumps(best_genome.to_dict(), indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
     payload = {
         "command": "exploit",
         "env": args.env,
         "target_genome_id": target.genome_id,
-        "group_spaces": group_mode,
-        "steps": report.steps,
-        "approx_nash_conv": report.approx_nash_conv,
-        "best_score": {
-            "candidate_good_win_rate": report.best_score.candidate_good_win_rate,
-            "candidate_evil_win_rate": report.best_score.candidate_evil_win_rate,
-            "candidate_win_rate": report.best_score.candidate_win_rate,
-        },
-        "best_candidate": report.best_candidate.to_dict(),
+        "group_spaces": normalize_group_space_mode(args.group_spaces),
+        "steps": args.steps,
+        **report.as_dict(),
         "run_dir": str(run_dir),
+        "best_response_path": str(best_path),
+        "usage": _usage_dict(client.total_usage),
     }
-    champion_path = run_dir / "best_response.json"
-    champion_path.write_text(
-        json.dumps(report.best_candidate.to_dict(), indent=2, sort_keys=True),
-        encoding="utf-8",
-    )
     _write_result(run_dir, payload)
     print(_JSON(payload, indent=2, sort_keys=True))
     return 0
@@ -606,19 +493,15 @@ def _cmd_inspect_archive(args: argparse.Namespace) -> int:
         "archive": str(archive.root),
         "ledger": archive.ledger(),
         "pareto_elites": archive.list_pareto_elites(limit=10),
-        "psro": archive.read_psro_payoff_matrix(),
+        "metagame": archive.read_metagame_state(),
     }
     print(_JSON(payload, indent=2, sort_keys=True))
     return 0
 
 
 # -- Parser -------------------------------------------------------------
-def _common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--env",
-        default="avalon",
-        choices=("avalon", "decrypto", "leduc", "welfare_diplomacy"),
-    )
+def _common(parser: argparse.ArgumentParser, envs: Sequence[str]) -> None:
+    parser.add_argument("--env", default="avalon", choices=tuple(envs))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--provider", default="stub")
     parser.add_argument("--model", default=None)
@@ -627,14 +510,22 @@ def _common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--reasoning-effort",
         default=None,
-        help="Optional reasoning effort passed to compatible providers (e.g. none, low, medium, high)",
+        help="Optional reasoning effort passed to compatible providers "
+        "(e.g. none, low, medium, high)",
     )
     parser.add_argument("--best-of-n", type=int, default=1)
     parser.add_argument(
         "--group-spaces",
         default="off",
-        choices=VALID_GROUP_SPACE_MODES,
-        help="Auxiliary subgroup belief spaces: off (default), own, or all (own + projected adversary)",
+        choices=("off", "own", "all"),
+        help="Auxiliary subgroup belief spaces: off (default), own, or all "
+        "(own + projected adversary)",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="Number of deal workers (1 executes inline with zero thread overhead)",
     )
     parser.add_argument("--runs-dir", default="runs")
     parser.add_argument("--run-id", default=None)
@@ -644,48 +535,23 @@ def _proposer_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--proposer-provider",
         default=None,
-        help="LLM provider for MetaHarnessProposer (deepseek, gemini, openai, lmstudio, stub); defaults to --provider",
+        help="LLM provider for MetaHarnessProposer; defaults to --provider",
     )
-    parser.add_argument(
-        "--proposer-model",
-        default=None,
-        help="Model name for MetaHarnessProposer (e.g. deepseek-reasoner, deepseek-chat, gemini-2.5-pro)",
-    )
-    parser.add_argument(
-        "--proposer-max-tokens",
-        type=int,
-        default=None,
-        help="Max completion tokens for proposer rewrites (omit or <=0 for unlimited)",
-    )
-    parser.add_argument(
-        "--proposer-base-url",
-        default=None,
-        help="Optional custom OpenAI-compatible base URL for MetaHarnessProposer",
-    )
+    parser.add_argument("--proposer-model", default=None)
+    parser.add_argument("--proposer-max-tokens", type=int, default=None)
+    parser.add_argument("--proposer-base-url", default=None)
 
 
 def build_parser() -> argparse.ArgumentParser:
+    envs = PluginRegistry().list_names()
     parser = argparse.ArgumentParser(prog="counterarc", description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    crossplay = subparsers.add_parser("crossplay", help="paired cross-play against an anchor")
-    _common(crossplay)
-    crossplay.add_argument(
-        "--opponent",
-        default="naive",
-        choices=(
-            "A0",
-            "naive",
-            "a0",
-            "cfr",
-            "CFR",
-            "rlcard_v1",
-            "smart_disband",
-            "exploiter",
-            "instant_disband",
-            "mixed",
-        ),
+    crossplay = subparsers.add_parser(
+        "crossplay", help="topology-aware rotation cross-play against an anchor"
     )
+    _common(crossplay, envs)
+    crossplay.add_argument("--opponent", default=None)
     crossplay.add_argument("--presets", default="train")
     crossplay.add_argument("--max-presets", type=int, default=None)
     crossplay.add_argument("--genome", default="gen0")
@@ -693,26 +559,11 @@ def build_parser() -> argparse.ArgumentParser:
     crossplay.set_defaults(func=_cmd_crossplay)
 
     evolve = subparsers.add_parser("evolve", help="run reflective harness evolution")
-    _common(evolve)
+    _common(evolve, envs)
     _proposer_args(evolve)
     evolve.add_argument("--backend", default="local", choices=("local", "gepa"))
     evolve.add_argument("--mode", default="crossplay", choices=("psro", "crossplay"))
-    evolve.add_argument(
-        "--opponent",
-        default="naive",
-        choices=(
-            "A0",
-            "naive",
-            "a0",
-            "cfr",
-            "CFR",
-            "rlcard_v1",
-            "smart_disband",
-            "exploiter",
-            "instant_disband",
-            "mixed",
-        ),
-    )
+    evolve.add_argument("--opponent", default=None)
     evolve.add_argument("--presets", default="train")
     evolve.add_argument("--val-presets", default=None)
     evolve.add_argument("--max-presets", type=int, default=None)
@@ -726,8 +577,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evolve.set_defaults(func=_cmd_evolve)
 
-    exploit = subparsers.add_parser("exploit", help="bounded best-response exploitability")
-    _common(exploit)
+    exploit = subparsers.add_parser(
+        "exploit", help="bounded best-response unilateral regret"
+    )
+    _common(exploit, envs)
     _proposer_args(exploit)
     exploit.add_argument("--target", required=True)
     exploit.add_argument("--presets", default="train")
@@ -743,11 +596,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _normalise_args(args: argparse.Namespace) -> argparse.Namespace:
-    if getattr(args, "run_id", None) is None and hasattr(args, "run_id"):
+    if args.command == "inspect-archive":
+        return args
+    if args.run_id is None:
         stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        args.run_id = f"{args.command}_{getattr(args, 'mode', 'crossplay')}_{stamp}"
-    if hasattr(args, "opponent"):
-        args.opponent = "A0" if str(args.opponent).lower() == "a0" else str(args.opponent).lower()
+        mode = args.mode if args.command == "evolve" else "crossplay"
+        args.run_id = f"{args.command}_{mode}_{stamp}"
     return args
 
 

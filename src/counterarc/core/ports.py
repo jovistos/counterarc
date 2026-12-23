@@ -1,0 +1,137 @@
+"""Reflection-free structural ports for environments and participants.
+
+Every hook the match driver needs is declared explicitly on a protocol.  There
+are no ``getattr`` fallbacks, signature probes, or optional-method tunnels:
+implementing the protocol is the entire contract.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol, runtime_checkable
+
+from .channels import SeatOutcome, StageSpec, TurnDecision
+from .epistemic_ir import (
+    ActionCandidate,
+    BeliefView,
+    EpistemicSeed,
+    ObservationEvent,
+)
+from .topology import GameTopology, SeatId
+
+
+@runtime_checkable
+class DraftSanitizer(Protocol):
+    """Deterministic repair hook invoked on a failed verified draft."""
+
+    def __call__(self, context: Any, draft_text: str, scorecard: Any, /) -> str: ...
+
+    def sanitize_unconditional(self, draft_text: str) -> str: ...
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    """Per-turn facts supplied to a participant alongside the legal actions."""
+
+    step: int
+    participants: tuple[SeatId, ...]
+    sanitizer: DraftSanitizer | None = None
+    preferred_action_id: str | None = None
+    speech_draft_override: str | None = None
+
+
+@runtime_checkable
+class EpisodeEnv(Protocol):
+    """A complete, self-describing multi-seat episode."""
+
+    name: str
+
+    def reset(self, *, seed: int | None = None) -> None: ...
+
+    def topology(self) -> GameTopology: ...
+
+    def participants(self) -> tuple[SeatId, ...]: ...
+
+    def epistemic_seed(self, seat_id: SeatId) -> EpistemicSeed: ...
+
+    def initial_observations(self) -> tuple[ObservationEvent, ...]: ...
+
+    def current_stage(self) -> StageSpec | None: ...
+
+    def legal_actions(
+        self,
+        actor_id: SeatId,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[ActionCandidate, ...]: ...
+
+    def sanitizer_for(self, actor_id: SeatId, stage: StageSpec) -> DraftSanitizer | None: ...
+
+    def advance_chance(self, stage: StageSpec) -> tuple[ObservationEvent, ...]: ...
+
+    def apply(self, decisions: Sequence[TurnDecision]) -> tuple[ObservationEvent, ...]: ...
+
+    def is_terminal(self) -> bool: ...
+
+    def ground_truth_labels(self) -> Mapping[str, str | Collection[str]]: ...
+
+    def seat_outcomes(self) -> Mapping[SeatId, SeatOutcome]: ...
+
+
+@runtime_checkable
+class EpistemicParticipant(Protocol):
+    """A seat agent consuming typed observations and producing typed decisions."""
+
+    participant_id: SeatId
+
+    def initialize_epistemics(self, seed: EpistemicSeed) -> None: ...
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None: ...
+
+    def belief_view(self) -> BeliefView | None: ...
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: TurnContext,
+    ) -> TurnDecision: ...
+
+    def finish_match(self, outcome: SeatOutcome) -> None: ...
+
+    def exported_world(self) -> Any | None: ...
+
+    def cognitive_trace(self) -> Any | None: ...
+
+
+class BaseParticipantMixin:
+    """No-op defaults so simple rule/anchor opponents implement only observe/decide."""
+
+    participant_id: SeatId
+
+    def initialize_epistemics(self, seed: EpistemicSeed) -> None:  # noqa: ARG002
+        return None
+
+    def belief_view(self) -> BeliefView | None:
+        return None
+
+    def finish_match(self, outcome: SeatOutcome) -> None:  # noqa: ARG002
+        return None
+
+    def exported_world(self) -> Any | None:
+        return None
+
+    def cognitive_trace(self) -> Any | None:
+        return None
+
+
+__all__ = [
+    "BaseParticipantMixin",
+    "DraftSanitizer",
+    "EpisodeEnv",
+    "EpistemicParticipant",
+    "TurnContext",
+]

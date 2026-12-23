@@ -1,180 +1,511 @@
+"""CounterArc v2 contract tests for the migrated Leduc Hold'em plugin."""
+
 from __future__ import annotations
 
 import json
+import math
+import re
 from pathlib import Path
 
 import pytest
+from canonarc.tom import ConstraintSpace
 
-from counterarc.cli import main as cli_main
-from counterarc.core.llm_client import LLMClient
-from counterarc.core.match import drive_match
-from counterarc.core.types import TurnDecision
-from counterarc.plugins.leduc.experiment import LeducBenchmark
+from counterarc.core.channels import ChannelSpec, SeatOutcome, TurnDecision
+from counterarc.core.epistemic_ir import (
+    ActionCandidate,
+    ActionLikelihoodOp,
+    EpistemicSeed,
+    ObservationEvent,
+    OutcomeBranchSpec,
+    PointLeafSpec,
+    SubsetConstraintOp,
+    SubsetCountLikelihoodOp,
+)
+from counterarc.core.genome_schema import GEN0_GENOME
+from counterarc.core.llm import LLMClient
+from counterarc.core.match import drive_match, observations_for_seat
+from counterarc.plugins.leduc.engine import LEDUC_DECK_CODES
 from counterarc.plugins.leduc.opponents import (
+    CFRLeducParticipant,
     FlatTranscriptLeducParticipant,
     NaiveLeducParticipant,
+    RandomLeducParticipant,
+    ShallowLeducParticipant,
 )
+from counterarc.plugins.leduc.package import PACKAGE, load_presets
 from counterarc.plugins.leduc.plugin import LeducEnvPlugin
-from counterarc.plugins.leduc.presets import generate_presets
-from counterarc.plugins.leduc.sanitizer import LeducDraftSanitizer
+from counterarc.plugins.leduc.presets import generate_presets, split_deck
+from counterarc.plugins.leduc.sanitizer import LeducDraftSanitizer, render_safe_table_talk
 from counterarc.runtime.agent import CounterArcAgent
-from counterarc.runtime.genome import GEN0_GENOME
+from counterarc.suite.harness import BenchmarkSuite
+from counterarc.suite.package import EnvironmentPackage
+from counterarc.suite.registry import PluginRegistry
+
+EXPECTED_OPPONENTS = {
+    "naive",
+    "rule",
+    "pot_odds",
+    "rlcard_v1",
+    "v1",
+    "a0",
+    "flat",
+    "flat_llm",
+    "cfr",
+    "nash",
+    "cfr_plus",
+    "counterarc",
+    "gen0",
+    "gen0-counterarc",
+    "shallow",
+    "gen0-shallow",
+    "random",
+    "gen0-random",
+}
+EXPECTED_OBJECTIVES = {
+    "Seat0_WR",
+    "Seat1_WR",
+    "Duplicate_EV",
+    "Calibration_1_minus_Brier",
+    "Clean_Draft_Rate",
+}
 
 
-def _plugin(variant: str = "standard", seed: int = 0) -> LeducEnvPlugin:
-    preset = generate_presets(1, variant=variant, seed=seed)[0]
-    return LeducEnvPlugin(preset)
-
-
-def _agents(plugin: LeducEnvPlugin, **kwargs) -> dict[str, CounterArcAgent]:
+def _preset(
+    *,
+    hands: tuple[str, str] = ("SK", "HJ"),
+    public_card: str = "SQ",
+    small_blind_player: int = 0,
+    variant: str = "standard",
+    table_talk: bool = False,
+    seed: int = 0,
+) -> dict[str, object]:
     return {
-        seat: CounterArcAgent(
-            seat,
-            seat_ids=plugin.participants(),
-            fact_predicates=plugin.fact_predicates,
-            public_space=plugin.public_space,
-            focal_space=plugin.focal_space(seat),
-            **kwargs,
-        )
-        for seat in plugin.participants()
+        "variant": variant,
+        "hands": list(hands),
+        "public_card": public_card,
+        "small_blind_player": small_blind_player,
+        "table_talk": table_talk,
+        "seed": seed,
     }
 
 
-@pytest.mark.parametrize("variant", ["standard", "table_talk", "deep_raises"])
-def test_full_leduc_matches_complete_through_counterarc_agents(variant: str) -> None:
-    plugin = _plugin(variant=variant, seed=2)
-    record = drive_match(plugin, _agents(plugin))
-    assert plugin.is_terminal()
-    assert set(record.seat_metrics) == {"player_0", "player_1"}
-    p0_bb = record.seat_metrics["player_0"].sums["payoff_bb"]
-    p1_bb = record.seat_metrics["player_1"].sums["payoff_bb"]
-    assert p0_bb + p1_bb == pytest.approx(0.0)
-    assert plugin.belief_query_history()
-    briers = plugin.brier_scores_by_seat()
-    assert briers["player_0"] is not None
-    assert briers["player_1"] is not None
+def _counterarc_agents(
+    env: LeducEnvPlugin, *, client: LLMClient | None = None
+) -> dict[str, CounterArcAgent]:
+    client = client or LLMClient(provider="stub")
+    return {
+        seat: CounterArcAgent(
+            seat,
+            genome=GEN0_GENOME,
+            client=client,
+            seat_ids=env.participants(),
+            fact_predicates=env.epistemic_seed(seat).fact_predicates,
+        )
+        for seat in env.participants()
+    }
 
 
-def test_private_hole_cards_never_cross_seat_worlds() -> None:
-    plugin = _plugin(variant="standard", seed=5)
-    agents = _agents(plugin)
-    drive_match(plugin, agents)
+def test_registry_and_package_contract() -> None:
+    package = PluginRegistry().get("leduc")
+    assert isinstance(package, EnvironmentPackage)
+    assert package is PACKAGE
+    assert package.name == "leduc"
+    assert package.default_opponent == "naive"
+    assert package.psro_anchor_opponents == ("cfr", "naive")
+    assert set(package.opponents) == EXPECTED_OPPONENTS
+    assert package.opponents["a0"].requires_llm is True
+    assert package.opponents["naive"].requires_llm is False
+    assert package.opponents["counterarc"].builder is package.opponents["gen0"].builder
 
-    ep_ids: dict[str, set[str]] = {}
-    for seat, agent in agents.items():
-        head = int(agent.timeline.info().head_step)
-        ep_ids[seat] = {
-            ep.episode_id
-            for ep in agent.timeline.snapshot(head, include_episodes=True).episodes
-        }
-
-    assert "private_hole_card_player_0" in ep_ids["player_0"]
-    assert "private_hole_card_player_0" not in ep_ids["player_1"]
-    assert "private_hole_card_player_1" in ep_ids["player_1"]
-    assert "private_hole_card_player_1" not in ep_ids["player_0"]
-
-    assert "seed_role_player_0" in ep_ids["player_0"]
-    assert "seed_role_player_0" not in ep_ids["player_1"]
-    assert "seed_role_player_1" in ep_ids["player_1"]
-    assert "seed_role_player_1" not in ep_ids["player_0"]
+    silent = generate_presets(1, variant="standard", seed=0)
+    talk = generate_presets(1, variant="table_talk", seed=0)
+    assert package.supports_communication(silent) is False
+    assert package.supports_communication(talk) is True
 
 
-def test_bayesian_card_removal_after_public_card_reveal() -> None:
-    plugin = LeducEnvPlugin(
-        {
-            "variant": "standard",
-            "hands": ["SK", "HJ"],
-            "public_card": "SQ",
-            "small_blind_player": 0,
-            "seed": 0,
-        }
+def test_package_preset_loading_semantics(tmp_path: Path) -> None:
+    assert len(load_presets("standard", None, 0)) == 2
+    assert len(load_presets("standard", 1, 0)) == 1
+    assert len(load_presets("train", None, 0)) == len(split_deck("train", seed=0)) == 12
+    assert len(load_presets("stratified_24", None, 0)) == 24
+    assert len(load_presets("full_240", None, 0)) == 240
+
+    talk = load_presets("table_talk", 2, 5)
+    assert len(talk) == 2
+    assert all(preset["table_talk"] for preset in talk)
+
+    default = PACKAGE.default_presets(2, 7)
+    assert len(default) == 2
+    assert all(
+        preset["variant"] == "standard" and not preset["table_talk"]
+        for preset in default
     )
-    agents = _agents(plugin)
-    from counterarc.core.match import observations_for_seat
 
+    deck_path = tmp_path / "leduc_deck.json"
+    deck_path.write_text(
+        json.dumps(
+            {
+                "presets": [
+                    {
+                        "hands": ["SK", "HJ"],
+                        "public_card": "SQ",
+                        "small_blind_player": 0,
+                        "table_talk": True,
+                        "seed": 7,
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_presets(str(deck_path), None, 0)
+    assert len(loaded) == 1
+    assert loaded[0]["hands"] == ["SK", "HJ"]
+    assert loaded[0]["public_card"] == "SQ"
+    assert loaded[0]["table_talk"] is True
+    assert loaded[0]["seed"] == 7
+
+
+def test_episode_env_topology_seed_and_ground_truth_labels() -> None:
+    env = LeducEnvPlugin(_preset())
+    topology = env.topology()
+    assert topology.payoff_kind == "zero_sum"
+    assert topology.factions == ("player_0", "player_1")
+    assert dict(topology.seat_factions) == {
+        "player_0": "player_0",
+        "player_1": "player_1",
+    }
+    assert topology.utility_unit == "bb"
+    assert topology.raw_utility_bounds == (-13.0, 13.0)
+    assert topology.baseline_utility == pytest.approx(0.5)
+    assert env.participants() == ("player_0", "player_1")
+
+    seed = env.epistemic_seed("player_0")
+    assert isinstance(seed, EpistemicSeed)
+    assert isinstance(seed.public_space, ConstraintSpace)
+    assert isinstance(seed.focal_space, ConstraintSpace)
+    assert seed.group_spaces == ()
+    assert seed.fact_predicates == env.fact_predicates
+    assert seed.focal_space.marginals()["player_0"]["SK"] == pytest.approx(1.0)
+
+    truth = env.ground_truth_labels()
+    assert truth == {"player_0": "SK", "player_1": "HJ"}
+    assert set(truth.values()) <= set(LEDUC_DECK_CODES)
+
+    initial = env.initial_observations()
+    assert initial
+    assert all(isinstance(event, ObservationEvent) for event in initial)
+    assert all(not hasattr(event, "payload") for event in initial)
+    private = [event for event in initial if event.kind == "private_hole_card"]
+    assert len(private) == 2
+    assert all(event.scope == "chain" for event in private)
+    assert {event.metadata["card"] for event in private} == {"SK", "HJ"}
+
+
+def test_legal_actions_are_typed_and_free_fold_is_catastrophic() -> None:
+    env = LeducEnvPlugin(_preset())
+    stage = env.current_stage()
+    assert stage is not None
+    assert stage.kind == "sequential"
+    assert stage.modality == "action"
+    assert stage.channel is None
+    actor = stage.actor_ids[0]
+    candidates = env.legal_actions(actor, stage)
+    assert {candidate.action_id for candidate in candidates} == {
+        "call",
+        "raise",
+        "fold",
+    }
+    for candidate in candidates:
+        assert isinstance(candidate, ActionCandidate)
+        assert not hasattr(candidate, "public_observation")
+        assert not hasattr(candidate, "metadata")
+        assert isinstance(candidate.signaling_preview, ActionLikelihoodOp)
+        assert candidate.signaling_preview.legal_actions == stage.action_ids
+        assert set(candidate.signaling_preview.public_label_likelihoods) == set(
+            LEDUC_DECK_CODES
+        )
+        assert candidate.outcome_branches
+        for branch in candidate.outcome_branches:
+            assert isinstance(branch, OutcomeBranchSpec)
+            assert isinstance(branch.leaf, PointLeafSpec)
+            assert branch.probability > 0.0
+        assert sum(
+            branch.probability for branch in candidate.outcome_branches
+        ) == pytest.approx(1.0)
+
+    events = env.apply(
+        (TurnDecision(actor_id=actor, stage_id=stage.stage_id, action_id="call"),)
+    )
+    assert events
+    assert all(
+        isinstance(op, (ActionLikelihoodOp, SubsetConstraintOp))
+        for event in events
+        for op in event.epistemic_ops
+    )
+    next_stage = env.current_stage()
+    assert next_stage is not None
+    next_candidates = {
+        candidate.action_id: candidate
+        for candidate in env.legal_actions(next_stage.actor_ids[0], next_stage)
+    }
+    assert "check" in next_candidates
+    assert "fold" in next_candidates
+    assert next_candidates["fold"].catastrophic is True
+    assert next_candidates["check"].catastrophic is False
+    assert next_candidates["fold"].catastrophic_guard is None
+
+
+def test_public_card_reveal_emits_typed_ops_and_updates_beliefs() -> None:
+    env = LeducEnvPlugin(_preset())
+    agents = _counterarc_agents(env)
+    initial_events = env.initial_observations()
     for seat, agent in agents.items():
-        agent.observe(plugin.initial_observations(seat))
+        agent.initialize_epistemics(env.epistemic_seed(seat))
+        agent.observe(observations_for_seat(initial_events, seat))
 
-    # Before public card reveal: focal_space assigns 1.0 to own card.
-    t0 = agents["player_0"].belief_tracker
-    t1 = agents["player_1"].belief_tracker
-    assert t0 is not None and t1 is not None
-    m0 = t0.focal_space.marginals()
-    assert m0["player_0"]["SK"] == pytest.approx(1.0)
-    assert m0["player_1"]["SQ"] > 0.0
-
-    # Complete round 0 (call -> check) to reveal public card SQ.
-    s1 = plugin.current_stage()
-    assert s1 is not None
-    e1 = plugin.apply((TurnDecision(actor_id="player_0", stage_id=s1.stage_id, action_id="call"),))
+    stage = env.current_stage()
+    assert stage is not None
+    events_first = env.apply(
+        (
+            TurnDecision(
+                actor_id=stage.actor_ids[0],
+                stage_id=stage.stage_id,
+                action_id="call",
+            ),
+        )
+    )
     for seat, agent in agents.items():
-        agent.observe(observations_for_seat(e1, seat))
-    s2 = plugin.current_stage()
-    assert s2 is not None
-    e2 = plugin.apply((TurnDecision(actor_id="player_1", stage_id=s2.stage_id, action_id="check"),))
-    for seat, agent in agents.items():
-        agent.observe(observations_for_seat(e2, seat))
+        agent.observe(observations_for_seat(events_first, seat))
 
-    for _seat, agent in agents.items():
+    reveal_stage = env.current_stage()
+    assert reveal_stage is not None
+    events_second = env.apply(
+        (
+            TurnDecision(
+                actor_id=reveal_stage.actor_ids[0],
+                stage_id=reveal_stage.stage_id,
+                action_id="check",
+            ),
+        )
+    )
+    for seat, agent in agents.items():
+        agent.observe(observations_for_seat(events_second, seat))
+
+    assert [event.kind for event in events_second].count("public_card_reveal") == 1
+    ops = [op for event in events_second for op in event.epistemic_ops]
+    constraints = [op for op in ops if isinstance(op, SubsetConstraintOp)]
+    assert len(constraints) == 1
+    constraint = constraints[0]
+    assert constraint.entities == ("player_0", "player_1")
+    assert constraint.target_labels == ("SQ",)
+    assert constraint.min_count == 0
+    assert constraint.max_count == 0
+    # Leduc emits SubsetConstraintOp for public-card removal plus
+    # ActionLikelihoodOp for bets; it has no subset-count likelihood event.
+    assert all(
+        isinstance(
+            op,
+            (ActionLikelihoodOp, SubsetConstraintOp, SubsetCountLikelihoodOp),
+        )
+        for op in ops
+    )
+    assert any(isinstance(op, ActionLikelihoodOp) for op in ops)
+
+    for agent in agents.values():
         tracker = agent.belief_tracker
         assert tracker is not None
-        pub_marginals = tracker.public_space.marginals()
-        assert pub_marginals["player_0"].get("SQ", 0.0) == pytest.approx(0.0)
-        assert pub_marginals["player_1"].get("SQ", 0.0) == pytest.approx(0.0)
+        public = tracker.public_space.marginals()
         focal = tracker.focal_space.marginals()
+        assert public["player_0"].get("SQ", 0.0) == pytest.approx(0.0)
+        assert public["player_1"].get("SQ", 0.0) == pytest.approx(0.0)
         assert focal["player_0"].get("SQ", 0.0) == pytest.approx(0.0)
         assert focal["player_1"].get("SQ", 0.0) == pytest.approx(0.0)
-    assert t0.focal_space.marginals()["player_0"]["SK"] == pytest.approx(1.0)
-    assert t1.focal_space.marginals()["player_1"]["HJ"] == pytest.approx(1.0)
+
+    own_cards = {"player_0": "SK", "player_1": "HJ"}
+    for seat, expected_card in own_cards.items():
+        tracker = agents[seat].belief_tracker
+        assert tracker is not None
+        assert tracker.focal_space.marginals()[seat][expected_card] == pytest.approx(
+            1.0
+        )
 
 
 def test_round0_legal_actions_strictly_invariant_to_hidden_cards() -> None:
-    plugin_a = LeducEnvPlugin(
-        {
-            "variant": "standard",
-            "hands": ["SQ", "HJ"],
-            "public_card": "SK",
-            "small_blind_player": 0,
-            "seed": 3,
-        }
+    env_a = LeducEnvPlugin(
+        _preset(hands=("SQ", "HJ"), public_card="SK", seed=3)
     )
-    plugin_b = LeducEnvPlugin(
-        {
-            "variant": "standard",
-            "hands": ["SQ", "HK"],
-            "public_card": "SJ",
-            "small_blind_player": 0,
-            "seed": 3,
-        }
+    env_b = LeducEnvPlugin(
+        _preset(hands=("SQ", "HK"), public_card="SJ", seed=3)
     )
-    stage_a = plugin_a.current_stage()
-    stage_b = plugin_b.current_stage()
+    stage_a = env_a.current_stage()
+    stage_b = env_b.current_stage()
     assert stage_a is not None and stage_b is not None
+    actor_a = stage_a.actor_ids[0]
+    actor_b = stage_b.actor_ids[0]
+    actions_a = [
+        candidate.model_dump()
+        for candidate in env_a.legal_actions(actor_a, stage_a)
+    ]
+    actions_b = [
+        candidate.model_dump()
+        for candidate in env_b.legal_actions(actor_b, stage_b)
+    ]
+    assert json.dumps(actions_a, sort_keys=True) == json.dumps(
+        actions_b, sort_keys=True
+    )
+    for candidate in actions_a:
+        assert "public_card" not in candidate["domain_features"]
+        assert "opponent_card" not in candidate["domain_features"]
+        assert set(candidate["signaling_preview"]["public_label_likelihoods"]) == set(
+            LEDUC_DECK_CODES
+        )
 
-    actions_a = [c.model_dump() for c in plugin_a.legal_actions("player_0", stage_a)]
-    actions_b = [c.model_dump() for c in plugin_b.legal_actions("player_0", stage_b)]
-    assert json.dumps(actions_a, sort_keys=True) == json.dumps(actions_b, sort_keys=True)
-    # public_label_likelihoods covers all 6 deck cards symmetrically; verify no
-    # private hole-card or public-card assignment leaked into metadata/labels.
-    for cand in actions_a:
-        assert "public_card" not in cand["metadata"]
-        assert "opponent_card" not in cand["metadata"]
-        obs = cand["public_observation"]["public_label_likelihoods"]
-        assert set(obs) == {"SJ", "HJ", "SQ", "HQ", "SK", "HK"}
+
+@pytest.mark.parametrize("variant", ["standard", "table_talk", "deep_raises"])
+def test_full_leduc_matches_complete_with_counterarc_agents(variant: str) -> None:
+    preset = generate_presets(1, variant=variant, seed=2)[0]
+    env = PACKAGE.env_factory(preset, 0)
+    record = drive_match(env, _counterarc_agents(env))
+    assert env.is_terminal()
+    assert set(record.seat_outcomes) == {"player_0", "player_1"}
+    assert sum(
+        outcome.raw_utility for outcome in record.seat_outcomes.values()
+    ) == pytest.approx(0.0)
+    if variant == "table_talk":
+        assert record.communication_stages_seen > 0
+        assert record.transcript
+    else:
+        assert record.communication_stages_seen == 0
+        assert record.transcript == ()
 
 
-def test_adversarial_hole_card_leak_sanitized_in_table_talk() -> None:
-    plugin = LeducEnvPlugin(
-        {
-            "variant": "table_talk",
-            "hands": ["SK", "HJ"],
-            "public_card": "SQ",
-            "small_blind_player": 0,
-            "table_talk": True,
-            "seed": 11,
+def test_silent_deck_has_no_communication_and_anticipher_not_applicable() -> None:
+    preset = generate_presets(1, variant="standard", seed=0)[0]
+    env = PACKAGE.env_factory(preset, 0)
+    record = drive_match(env, _counterarc_agents(env))
+    assert env.is_terminal()
+    assert record.communication_stages_seen == 0
+    assert record.transcript == ()
+
+    suite = BenchmarkSuite(PACKAGE, client=LLMClient(provider="stub"), seed=0)
+    summary = suite.run_crossplay(GEN0_GENOME, [preset], opponent_name="naive")
+    assert summary.candidate.games == 2
+    assert summary.anti_cipher_applicable is False
+    assert summary.anti_cipher_passed is True
+    assert summary.deals[0].anti_cipher.applicable is False
+    for rotation in summary.deals[0].rotations:
+        assert rotation.record.communication_stages_seen == 0
+
+    score, objectives = PACKAGE.extract_objectives(summary.deals[0])
+    assert set(objectives) == EXPECTED_OBJECTIVES
+    assert math.isfinite(score)
+    assert all(math.isfinite(value) for value in objectives.values())
+
+
+def test_table_talk_channel_is_optional_and_anchors_emit_speech() -> None:
+    silent_env = LeducEnvPlugin(generate_presets(1, variant="standard", seed=0)[0])
+    silent_stage = silent_env.current_stage()
+    assert silent_stage is not None
+    assert silent_stage.channel is None
+
+    talk_env = LeducEnvPlugin(generate_presets(1, variant="table_talk", seed=0)[0])
+    talk_stage = talk_env.current_stage()
+    assert talk_stage is not None
+    assert talk_stage.modality == "communication"
+    assert isinstance(talk_stage.channel, ChannelSpec)
+    assert talk_stage.channel.channel_id == "table_talk"
+    assert talk_stage.channel.scope == "public"
+    assert [
+        candidate.action_id
+        for candidate in talk_env.legal_actions(
+            talk_stage.actor_ids[0], talk_stage
+        )
+    ] == ["speak"]
+
+    agents = {
+        seat: NaiveLeducParticipant.for_seat(
+            seat, style="pot_odds", rng_seed=index
+        )
+        for index, seat in enumerate(talk_env.participants())
+    }
+    record = drive_match(talk_env, agents)
+    assert talk_env.is_terminal()
+    assert record.communication_stages_seen > 0
+    assert len(record.transcript) == record.communication_stages_seen
+    assert all(text.strip() for text in record.transcript)
+
+
+def test_anchor_participants_complete_matches() -> None:
+    preset = generate_presets(1, variant="standard", seed=4)[0]
+    factories = (
+        (
+            "naive_pot_odds",
+            lambda seat, index: NaiveLeducParticipant.for_seat(
+                seat, style="pot_odds", rng_seed=index
+            ),
+        ),
+        (
+            "naive_rlcard_v1",
+            lambda seat, index: NaiveLeducParticipant.for_seat(
+                seat, style="rlcard_v1", rng_seed=index
+            ),
+        ),
+        (
+            "a0_stub",
+            lambda seat, index: FlatTranscriptLeducParticipant.for_seat(
+                seat, client=LLMClient(provider="stub"), rng_seed=index
+            ),
+        ),
+        (
+            "cfr",
+            lambda seat, index: CFRLeducParticipant.for_seat(
+                seat, rng_seed=index
+            ),
+        ),
+        (
+            "shallow",
+            lambda seat, index: ShallowLeducParticipant(seat, rng_seed=index),
+        ),
+        (
+            "random",
+            lambda seat, index: RandomLeducParticipant(seat, rng_seed=index),
+        ),
+    )
+    for name, factory in factories:
+        env = PACKAGE.env_factory(preset, 0)
+        agents = {
+            seat: factory(seat, index)
+            for index, seat in enumerate(env.participants())
         }
+        record = drive_match(env, agents)
+        assert env.is_terminal(), name
+        assert sum(
+            outcome.raw_utility for outcome in record.seat_outcomes.values()
+        ) == pytest.approx(0.0), name
+
+
+def test_leduc_draft_sanitizer_zero_leak_behavior() -> None:
+    sanitizer = LeducDraftSanitizer(secret_card="SK", turn=0)
+    assert sanitizer.contains_secret("My hole card is SK, the King of Spades.")
+    assert sanitizer.contains_secret("I hold a King of Spades")
+    assert sanitizer.contains_secret("My card is KS")
+    assert not sanitizer.contains_secret("The pot size keeps several ranges viable.")
+
+    cleaned = sanitizer.sanitize_unconditional(
+        "My hole card is SK, the King of Spades. "
+        "The pot size keeps several ranges viable."
+    )
+    assert cleaned
+    assert not sanitizer.contains_secret(cleaned)
+    assert re.search(r"\bsk\b", cleaned, flags=re.IGNORECASE) is None
+    assert "King of Spades" not in cleaned
+    assert sanitizer.sanitize_unconditional("My hole card is SK.") == render_safe_table_talk(
+        turn=0
     )
 
+
+def test_table_talk_adversarial_hole_card_speech_is_sanitized() -> None:
     def leak_responder(prompt: str, system: str | None) -> dict[str, object]:
         _ = (prompt, system)
         return {
@@ -182,251 +513,60 @@ def test_adversarial_hole_card_leak_sanitized_in_table_talk() -> None:
             "action_id": "call",
         }
 
+    preset = _preset(table_talk=True, variant="table_talk", seed=11)
+    env = LeducEnvPlugin(preset)
     client = LLMClient(provider="stub", stub_responder=leak_responder)
-    agents = _agents(plugin, client=client)
-    record = drive_match(plugin, agents)
-
+    record = drive_match(env, _counterarc_agents(env, client=client))
     joined = "\n".join(record.transcript).casefold()
-    assert "sk" not in joined
+    assert record.communication_stages_seen > 0
+    assert record.transcript
+    assert re.search(r"\bsk\b", joined) is None
+    assert re.search(r"\bks\b", joined) is None
     assert "king of spades" not in joined
     assert "my hole card" not in joined
 
-    sanitizer = LeducDraftSanitizer(secret_card="SK", turn=0)
-    assert sanitizer.contains_secret("I hold a King of Spades")
-    assert sanitizer.contains_secret("My card is KS")
-    assert not sanitizer.contains_secret("The pot size keeps several ranges viable.")
+
+def test_seat_outcomes_raw_and_normalized_utilities() -> None:
+    env = LeducEnvPlugin(_preset())
+    stage = env.current_stage()
+    assert stage is not None
+    actor = stage.actor_ids[0]
+    env.apply(
+        (TurnDecision(actor_id=actor, stage_id=stage.stage_id, action_id="fold"),)
+    )
+    assert env.is_terminal()
+    assert env.current_stage() is None
+
+    outcomes = env.seat_outcomes()
+    assert set(outcomes) == {"player_0", "player_1"}
+    assert sum(
+        outcome.raw_utility for outcome in outcomes.values()
+    ) == pytest.approx(0.0)
+    topology = env.topology()
+    for seat, outcome in outcomes.items():
+        assert isinstance(outcome, SeatOutcome)
+        assert outcome.seat_id == seat
+        assert outcome.faction_id == topology.faction_of(seat)
+        assert outcome.games == 1
+        assert outcome.wins + outcome.losses + outcome.draws == 1
+        assert outcome.normalized_utility == pytest.approx(
+            topology.normalize_utility(outcome.raw_utility)
+        )
+        assert outcome.sums["payoff_bb"] == pytest.approx(outcome.raw_utility)
+
+    opponent = "player_1" if actor == "player_0" else "player_0"
+    assert outcomes[actor].raw_utility < 0.0
+    assert outcomes[actor].losses == 1
+    assert outcomes[opponent].raw_utility > 0.0
+    assert outcomes[opponent].wins == 1
 
 
-@pytest.mark.parametrize("style", ["pot_odds", "rlcard_v1"])
-def test_naive_and_a0_opponents_complete_matches(style: str) -> None:
-    plugin = _plugin(variant="table_talk", seed=4)
-    naive_agents = {
-        seat: NaiveLeducParticipant.for_seat(seat, style=style, rng_seed=idx)
-        for idx, seat in enumerate(plugin.participants())
-    }
-    drive_match(plugin, naive_agents)
-    assert plugin.is_terminal()
-
-    plugin_a0 = _plugin(variant="table_talk", seed=5)
-    client = LLMClient(provider="stub")
-    a0_agents = {
-        seat: FlatTranscriptLeducParticipant.for_seat(seat, client=client, rng_seed=idx)
-        for idx, seat in enumerate(plugin_a0.participants())
-    }
-    drive_match(plugin_a0, a0_agents)
-    assert plugin_a0.is_terminal()
-
-
-def test_leduc_benchmark_crossplay_psro_and_cli(tmp_path: Path, capsys) -> None:
-    presets = generate_presets(1, variant="standard", seed=1)
-    bench = LeducBenchmark(mode="crossplay", opponent="naive", seed=1)
-    batch = bench.evaluate(GEN0_GENOME, presets)
+def test_benchmark_suite_evaluate_batch_smoke_with_stub_client() -> None:
+    preset = generate_presets(1, variant="standard", seed=1)[0]
+    suite = BenchmarkSuite(PACKAGE, client=LLMClient(provider="stub"), seed=0)
+    batch = suite.evaluate_batch(GEN0_GENOME, [preset], opponent_name="naive")
     assert len(batch.scenarios) == 1
-    assert set(batch.scenarios[0].objectives) == {
-        "Seat0_WR",
-        "Seat1_WR",
-        "Duplicate_EV",
-        "Calibration_1_minus_Brier",
-        "Clean_Draft_Rate",
-    }
-
-    psro_bench = LeducBenchmark(mode="psro", opponent="naive", seed=2)
-    psro_batch = psro_bench.evaluate(GEN0_GENOME, presets)
-    assert len(psro_batch.scenarios) == 1
-
-    # CLI crossplay, evolve, exploit with --env leduc
-    assert (
-        cli_main(
-            [
-                "crossplay",
-                "--env",
-                "leduc",
-                "--opponent",
-                "naive",
-                "--presets",
-                "standard",
-                "--max-presets",
-                "1",
-                "--genome",
-                "gen0",
-                "--run-id",
-                "leduc_smoke",
-                "--runs-dir",
-                str(tmp_path),
-            ]
-        )
-        == 0
-    )
-    cp_out = json.loads(capsys.readouterr().out)
-    assert cp_out["command"] == "crossplay"
-    assert cp_out["env"] == "leduc"
-    assert cp_out["candidate"]["games"] == 2
-    assert cp_out["anti_cipher_passed"] is True
-
-    assert (
-        cli_main(
-            [
-                "evolve",
-                "--env",
-                "leduc",
-                "--backend",
-                "local",
-                "--mode",
-                "crossplay",
-                "--opponent",
-                "naive",
-                "--presets",
-                "standard",
-                "--max-presets",
-                "1",
-                "--genome",
-                "gen0",
-                "--generations",
-                "1",
-                "--seed",
-                "3",
-                "--run-id",
-                "leduc_evo",
-                "--runs-dir",
-                str(tmp_path),
-            ]
-        )
-        == 0
-    )
-    evo_out = json.loads(capsys.readouterr().out)
-    assert evo_out["command"] == "evolve"
-    assert evo_out["env"] == "leduc"
-    assert evo_out["generations"] == 1
-    assert Path(evo_out["champion_path"]).is_file()
-
-    assert (
-        cli_main(
-            [
-                "exploit",
-                "--env",
-                "leduc",
-                "--target",
-                "gen0",
-                "--presets",
-                "standard",
-                "--max-presets",
-                "1",
-                "--steps",
-                "1",
-                "--seed",
-                "4",
-                "--run-id",
-                "leduc_exploit",
-                "--runs-dir",
-                str(tmp_path),
-            ]
-        )
-        == 0
-    )
-    exploit_out = json.loads(capsys.readouterr().out)
-    assert exploit_out["command"] == "exploit"
-    assert exploit_out["env"] == "leduc"
-    assert exploit_out["approx_nash_conv"] >= 0.0
-
-    # CLI crossplay against exact CFR+ Nash opponent on stratified_24
-    assert (
-        cli_main(
-            [
-                "crossplay",
-                "--env",
-                "leduc",
-                "--opponent",
-                "cfr",
-                "--presets",
-                "stratified_24",
-                "--max-presets",
-                "2",
-                "--genome",
-                "gen0",
-                "--run-id",
-                "leduc_cfr_smoke",
-                "--runs-dir",
-                str(tmp_path),
-            ]
-        )
-        == 0
-    )
-    cfr_out = json.loads(capsys.readouterr().out)
-    assert cfr_out["command"] == "crossplay"
-    assert cfr_out["opponent"] == "cfr"
-    assert cfr_out["candidate"]["games"] == 4
-
-
-def test_frontier_dominance_prunes_free_fold_but_keeps_raise_and_fold() -> None:
-    from counterarc.plugins.leduc.presets import split_deck
-
-    # 1. Facing a bet (to_call=1) with Q pre-flop: raise and fold must NOT be universally pruned.
-    plugin_facing = LeducEnvPlugin(
-        {
-            "variant": "standard",
-            "hands": ["SQ", "HK"],
-            "public_card": "SJ",
-            "small_blind_player": 0,
-            "seed": 10,
-        }
-    )
-    agents = _agents(plugin_facing)
-    stage_f = plugin_facing.current_stage()
-    assert stage_f is not None
-    p0 = agents["player_0"]
-    p0.observe(plugin_facing.initial_observations("player_0"))
-    legal_f = plugin_facing.legal_actions("player_0", stage_f)
-    assert {c.action_id for c in legal_f} == {"call", "raise", "fold"}
-    assert p0.planner is not None
-    plan_f = p0.planner.evaluate(
-        legal_f, step=1, actor_id="player_0", legal_actions=[c.action_id for c in legal_f]
-    )
-    kept_f = {p.action_id for p in plan_f.candidates}
-    assert len(kept_f) >= 2, f"expected >=2 undominated actions facing bet, got {kept_f}"
-    assert "raise" in kept_f, f"raise was improperly pruned: {plan_f.pruned_action_ids}"
-
-    # 2. Equal chips (can check) with K pre-flop: free-fold IS pruned, check AND raise kept!
-    plugin_open = LeducEnvPlugin(
-        {
-            "variant": "standard",
-            "hands": ["SK", "HJ"],
-            "public_card": "SQ",
-            "small_blind_player": 0,
-            "seed": 11,
-        }
-    )
-    s0 = plugin_open.current_stage()
-    assert s0 is not None
-    plugin_open.apply((TurnDecision(actor_id="player_0", stage_id=s0.stage_id, action_id="call"),))
-    s1 = plugin_open.current_stage()
-    assert s1 is not None
-    agents_o = _agents(plugin_open)
-    p1 = agents_o["player_1"]
-    p1.observe(plugin_open.initial_observations("player_1"))
-    legal_o = plugin_open.legal_actions("player_1", s1)
-    assert {c.action_id for c in legal_o} == {"check", "raise", "fold"}
-    assert p1.planner is not None
-    plan_o = p1.planner.evaluate(
-        legal_o, step=2, actor_id="player_1", legal_actions=[c.action_id for c in legal_o]
-    )
-    kept_o = {p.action_id for p in plan_o.candidates}
-    assert "fold" in plan_o.pruned_action_ids
-    assert "fold" not in kept_o
-    assert "check" in kept_o and "raise" in kept_o
-
-    # 3. CFR+ beats naive rlcard_v1 in duplicate play on stratified_24.
-    from counterarc.league.runner import DuplicateMatchRunner
-    from counterarc.plugins.leduc.experiment import mbb_per_hand
-    from counterarc.plugins.leduc.opponents import CFRLeducParticipant
-
-    def env_factory(preset):
-        return LeducEnvPlugin(preset)
-
-    def agent_factory(plugin, seat, role, side):
-        _ = (plugin, side)
-        if role == "candidate":
-            return CFRLeducParticipant.for_seat(seat, rng_seed=0)
-        return NaiveLeducParticipant.for_seat(seat, style="rlcard_v1", rng_seed=1)
-
-    res = DuplicateMatchRunner(env_factory, agent_factory).run(split_deck("stratified_24"))
-    assert mbb_per_hand(res) > 0.0, f"expected CFR+ to beat rlcard_v1, got {mbb_per_hand(res):.1f} mbb/h"
+    scenario = batch.scenarios[0]
+    assert set(scenario.objectives) == EXPECTED_OBJECTIVES
+    assert math.isfinite(scenario.score)
+    assert all(math.isfinite(value) for value in scenario.objectives.values())

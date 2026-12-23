@@ -1,44 +1,64 @@
-"""PSRO league, cross-play runner, anti-cipher gate, and exploitability."""
+"""League: rotations, clean evaluation aggregates, meta-solvers, and regret."""
 
 from __future__ import annotations
 
 from .anti_cipher import AntiCipherReport, FrozenListenerGate
-from .exploiter import (
-    ExploitabilityEvaluator,
-    ExploitabilityReport,
-    ExploitabilityScore,
+from .metagame import (
+    MaxEntropyCCESolver,
+    MetaEquilibrium,
+    MetaGameLeague,
+    ZeroSumMinimaxSolver,
 )
-from .psro import (
-    GEN0_POLICY_IDS,
-    LeaguePolicy,
-    MetaNashSolution,
-    PSROLeague,
-    solve_zero_sum_matrix,
+from .regret import (
+    MutationProposer,
+    RegretReport,
+    UnilateralRegretEvaluator,
+)
+from .rotation import (
+    FactionSwapDesign,
+    FocalFactionRotationDesign,
+    ProfileTableDesign,
+    RotationDesign,
+    SeatRoleAssignment,
+    auto_rotation_design,
 )
 from .runner import (
+    DealEvaluationResult,
     DuplicateMatchRunner,
-    DuplicateRunResult,
-    PairedMatchResult,
-    SeatAggregate,
+    EvaluationSummary,
+    PopulationAggregate,
+    RotationGameRecord,
+)
+from .stats import (
     mcnemar_paired_p,
+    paired_bootstrap_ci,
+    paired_sign_flip_p,
     two_sided_mcnemar_p,
 )
 
 __all__ = [
     "AntiCipherReport",
+    "DealEvaluationResult",
     "DuplicateMatchRunner",
-    "DuplicateRunResult",
-    "ExploitabilityEvaluator",
-    "ExploitabilityReport",
-    "ExploitabilityScore",
+    "EvaluationSummary",
+    "FactionSwapDesign",
+    "FocalFactionRotationDesign",
     "FrozenListenerGate",
-    "GEN0_POLICY_IDS",
-    "LeaguePolicy",
-    "MetaNashSolution",
-    "PSROLeague",
-    "PairedMatchResult",
-    "SeatAggregate",
+    "MaxEntropyCCESolver",
+    "MetaEquilibrium",
+    "MetaGameLeague",
+    "MutationProposer",
+    "PopulationAggregate",
+    "ProfileTableDesign",
+    "RegretReport",
+    "RotationDesign",
+    "RotationGameRecord",
+    "SeatRoleAssignment",
+    "UnilateralRegretEvaluator",
+    "ZeroSumMinimaxSolver",
+    "auto_rotation_design",
     "mcnemar_paired_p",
-    "solve_zero_sum_matrix",
+    "paired_bootstrap_ci",
+    "paired_sign_flip_p",
     "two_sided_mcnemar_p",
 ]

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from counterarc.cli import main
+from counterarc.cli import load_genome, main
 
 
 def _json_output(capsys) -> dict:
@@ -36,7 +36,7 @@ def test_cli_crossplay_evolve_and_inspect(tmp_path: Path, capsys) -> None:
     )
     crossplay = _json_output(capsys)
     assert crossplay["command"] == "crossplay"
-    assert crossplay["candidate"]["games"] == 2
+    assert crossplay["candidate"]["games"] == 5
     assert "mcnemar_p" in crossplay
 
     assert (
@@ -112,7 +112,14 @@ def test_cli_exploit_reports_approx_nash_conv(tmp_path: Path, capsys) -> None:
     assert report["command"] == "exploit"
     assert report["steps"] == 1
     assert report["approx_nash_conv"] >= 0.0
-    assert report["best_candidate"]["slots"]
+    assert report["target_genome_id"] == "gen0-counterarc"
+    best_path = Path(report["best_response_path"])
+    assert best_path.is_file()
+    best_genome = load_genome(best_path)
+    assert best_genome.genome_id
+    assert best_genome.slots
+    assert report["best_response_genome"]["genome_id"] == best_genome.genome_id
+    assert set(report["regret_by_faction"])
 
 
 def test_cli_evolve_supports_separate_proposer_flags_and_target_slots(

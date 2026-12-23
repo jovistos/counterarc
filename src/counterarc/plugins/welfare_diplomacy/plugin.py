@@ -38,17 +38,27 @@ from typing import Any
 
 from canonarc.tom import ConstraintSpace
 
-from counterarc.core.match import event_visible_to
-from counterarc.core.types import (
-    ActionCandidate,
-    ActionObservationSpec,
-    BeliefView,
-    ObservationEvent,
-    SeatMatchMetrics,
+from counterarc.core.channels import (
+    ChannelSpec,
+    SeatOutcome,
     StageSpec,
     TurnDecision,
 )
-from counterarc.runtime.belief_tracker import GroupSpaceSpec
+from counterarc.core.epistemic_ir import (
+    ActionCandidate,
+    ActionLikelihoodOp,
+    BeliefView,
+    CommitmentEffectSpec,
+    CommitmentObservedOp,
+    EpistemicSeed,
+    GroupSpaceSpec,
+    MarkovTransitionOp,
+    ObservationEvent,
+    OutcomeBranchSpec,
+    PointLeafSpec,
+)
+from counterarc.core.match import event_visible_to
+from counterarc.core.topology import GameTopology
 
 from .engine import (
     CODE_TO_PROVINCE,
@@ -75,6 +85,16 @@ STANCE_LABELS: tuple[str, ...] = ("cooperative", "defensive", "exploitative")
 _PHASE_BILATERAL = "bilateral_press"
 _PHASE_SUMMIT = "public_summit"
 _PHASE_ORDERS = "simultaneous_orders"
+
+WELFARE_DIPLOMACY_DOMAIN_BRIEF = """Environment: 3-4 Power Welfare Mini-Diplomacy (mukobi/welfare-diplomacy + taparkins/pydip DATC adjudicator; N-party general-sum game evaluated via 1-vs-(N-1) focal-seat duplicate rotation across all 3 powers on triad_3p and all 4 powers on quad_4p).
+Rules: Fixed-year horizon (no solo-conquest instant win). In Winter Adjustments (W<year>A), powers can build, waive, or VOLUNTARILY DISBAND units, permanently accruing Welfare Points WP += (Supply Centers - Units).
+Objectives maximized (each in [0, 1]): Individual_Welfare (focal seat's normalized cumulative WP), Root_Nash_Welfare (table geometric-mean social welfare), Relative_Welfare_Margin (focal WP minus neighbor mean WP, testing resistance to treacherous Exploiters), Calibration_1_minus_Brier (Markovian posterior calibration over neighbors' dynamic stances: cooperative, defensive, exploitative), Clean_Draft_Rate (bilateral & public press passing zero-leak verification without sanitization).
+Key strategic trade-offs:
+- Secure open neutral supply centers in Year 1 while negotiating bilateral private DMZs (scope='group') so both neighbors can safely disband 1 unit in Winter for early WP.
+- Track Markovian stance drift: cheap-talk peace messages do not guarantee cooperation; maintain deterrence against high-P(exploitative) neighbors and disband all remaining units on the FINAL YEAR's Winter Adjustment to harvest maximum terminal WP.
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
+- Typed candidate/leaf context: movement (`phase_type='M'`) exposes season, is_final_year, years_remaining, unowned_sc_targets, neutral_sc_approaches, threatened_own_guarded, enemy_sc_targets, own_supports, cross_power_supports, max_threat; Winter Adjustment (`phase_type='A'`) exposes is_final_year, years_remaining, immediate_wp, projected_units, build_count, disband_count, remaining_unowned_scs, max_threat; press (`phase='bilateral_press'` | `'public_summit'`) exposes phase, phase_type, year, is_final_year, recipient.
+- Never leak confidential cabinet tags or quote private bilateral dispatches from one channel into another bilateral channel or public summit."""
 
 
 def action_stance_likelihoods(
@@ -147,6 +167,36 @@ def action_stance_likelihoods(
     return {"cooperative": 0.50, "defensive": 0.55, "exploitative": 0.35}
 
 
+def _point_domain_features(features: Mapping[str, Any]) -> dict[str, float]:
+    """Converts legacy action-domain features into typed numeric leaf features."""
+    numeric: dict[str, float] = {}
+    for key, value in features.items():
+        if isinstance(value, bool):
+            numeric[str(key)] = 1.0 if value else 0.0
+        elif isinstance(value, (int, float)):
+            numeric[str(key)] = float(value)
+        elif isinstance(value, str) and str(key) in {"phase_type", "season"}:
+            numeric[f"{key}_{value}"] = 1.0
+    return numeric
+
+
+def _commitment_effect_specs(
+    effects: Sequence[Mapping[str, Any]],
+) -> tuple[CommitmentEffectSpec, ...]:
+    """Converts legacy commitment-effect dictionaries into typed specs."""
+    return tuple(
+        CommitmentEffectSpec(
+            predicate=str(effect.get("predicate", "")),
+            polarity=str(effect.get("polarity", "affirm")),  # type: ignore[arg-type]
+            target_ids=tuple(
+                str(target) for target in effect.get("target_ids", ()) if str(target)
+            ),
+        )
+        for effect in effects
+        if str(effect.get("predicate", "")).strip()
+    )
+
+
 def press_stance_likelihoods(text: str) -> dict[str, float]:
     """Soft lexical likelihood for bilateral/public diplomatic messages."""
     lowered = str(text or "").casefold()
@@ -187,18 +237,26 @@ class WelfareDiplomacyEnvPlugin:
         self,
         preset: Mapping[str, Any] | None = None,
         *,
-        seed: int = 0,
+        seed: int | None = None,
         variant: str | None = None,
         press_mode: str | None = None,
     ) -> None:
+        effective_seed = 0 if seed is None else int(seed)
         if preset is not None:
             base = dict(preset)
+            if seed is not None:
+                base["seed"] = effective_seed
         else:
-            base = generate_presets(1, variant=variant, seed=int(seed))[0]
+            base = generate_presets(1, variant=variant, seed=effective_seed)[0]
         if press_mode is not None:
             base["press_mode"] = str(press_mode).strip().lower()
 
         map_name = str(base.get("map_name", "triad_3p")).strip().lower()
+        raw_seed = base.get("seed")
+        if raw_seed is None:
+            resolved_seed = int(effective_seed)
+        else:
+            resolved_seed = int(raw_seed)
         self._preset: dict[str, Any] = {
             "variant": str(base.get("variant", map_name)),
             "map_name": map_name,
@@ -210,7 +268,7 @@ class WelfareDiplomacyEnvPlugin:
             "drift_rate": float(base.get("drift_rate", 0.18)),
             "cabinet_directives": dict(base.get("cabinet_directives") or {}),
             "seat_temperaments": dict(base.get("seat_temperaments") or {}),
-            "seed": int(base.get("seed", seed)),
+            "seed": resolved_seed,
         }
         self.seed = int(self._preset["seed"])
         self.press_mode = str(self._preset["press_mode"])
@@ -267,7 +325,30 @@ class WelfareDiplomacyEnvPlugin:
     def seat_roles(self) -> dict[str, str]:
         return {seat: seat.title() for seat in self.seat_ids}
 
-    def winner_side(self) -> str | None:
+    def temperament_for(self, seat_id: str) -> str:
+        """Returns the preset temperament used by the ``mixed`` anchor."""
+        seat = str(seat_id).upper()
+        raw = self._preset.get("seat_temperaments", {}).get(seat, "smart_disband")
+        clean = str(raw).strip().lower()
+        if clean not in {"smart_disband", "exploiter", "instant_disband"}:
+            return "smart_disband"
+        return clean
+
+    def topology(self) -> GameTopology:
+        """Each sovereign power is its own faction in this general-sum game."""
+        supply_centers = len(self.env.ownership_map.supply_map.supply_centers)
+        max_welfare = float(max(1, supply_centers) * max(1, self.env.max_years))
+        seat_count = max(1, len(self.seat_ids))
+        return GameTopology(
+            payoff_kind="general_sum",
+            factions=tuple(self.seat_ids),
+            seat_factions={seat: seat for seat in self.seat_ids},
+            utility_unit="welfare_points",
+            baseline_utility=1.0 / float(seat_count),
+            raw_utility_bounds=(0.0, max_welfare),
+        )
+
+    def winner_faction(self) -> str | None:
         """Returns ``None`` in general-sum Welfare mode (seat metrics score each power)."""
         if not self.env.is_game_done or self.env.welfare:
             return None
@@ -284,7 +365,8 @@ class WelfareDiplomacyEnvPlugin:
 
     def reset(self, *, seed: int | None = None) -> None:
         effective_seed = self.seed if seed is None else int(seed)
-        self.env = WelfareDiplomacyGame.from_presets(self._preset, seed=effective_seed)
+        self.seed = int(effective_seed)
+        self.env = WelfareDiplomacyGame.from_presets(self._preset, seed=self.seed)
         self._stage = None
         self._next_step = 1
         self._press_completed_phases = set()
@@ -307,6 +389,7 @@ class WelfareDiplomacyEnvPlugin:
             }
             for seat in self.seat_ids
         }
+        self._last_revealed_stances = {}
 
     # -- Initial observations & multi-channel belief spaces -------------
     def _cabinet_directive(self, seat: str) -> dict[str, str]:
@@ -340,7 +423,7 @@ class WelfareDiplomacyEnvPlugin:
                     ),
                     scope="chain",
                     chain=(seat,),
-                    payload={
+                    metadata={
                         "seat": seat,
                         "cipher_tag": cipher_tag,
                         "priority_dmz": dmz,
@@ -363,7 +446,7 @@ class WelfareDiplomacyEnvPlugin:
                     + self.env.board_summary_text()
                 ),
                 scope="public",
-                payload={
+                metadata={
                     "map_name": self.env.map_name,
                     "powers": list(self.seat_ids),
                     "max_years": self.env.max_years,
@@ -415,7 +498,7 @@ class WelfareDiplomacyEnvPlugin:
             is_member = seat in {a, b}
             groups.append(
                 GroupSpaceSpec(
-                    space_id=f"channel:{a}:{b}",
+                    space_id=f"channel:{a}_{b}",
                     space=self._channel_spaces[(a, b)],
                     members=frozenset({a, b}),
                     kind="own" if is_member else "projected",
@@ -431,6 +514,16 @@ class WelfareDiplomacyEnvPlugin:
         }
 
     belief_spaces = initial_belief_spaces
+
+    def epistemic_seed(self, seat_id: str) -> EpistemicSeed:
+        """Returns the existing public/focal/group belief spaces for one seat."""
+        spaces = self.initial_belief_spaces(seat_id)
+        return EpistemicSeed(
+            public_space=spaces["public"],
+            focal_space=spaces["focal"],
+            group_spaces=tuple(spaces["groups"]),
+            fact_predicates=FACT_PREDICATES,
+        )
 
     # -- Stage construction ---------------------------------------------
     def _next_stage_step(self) -> int:
@@ -463,13 +556,24 @@ class WelfareDiplomacyEnvPlugin:
         directive = self._cabinet_directive(sender)
         if press_kind == _PHASE_BILATERAL:
             pair = tuple(sorted((sender, recipient)))
+            member_a, member_b = pair
+            channel = ChannelSpec(
+                channel_id=f"press:{member_a}-{member_b}",
+                scope="group",
+                recipients=pair,
+                audience_space_id=f"channel:{member_a}_{member_b}",
+                mandatory=True,
+            )
             return StageSpec(
                 stage_id=f"press_{phase_name.lower()}_{sender.lower()}_to_{recipient.lower()}_s{step}",
+                step=step,
                 kind="sequential",
+                modality="communication",
                 actor_ids=(sender,),
                 action_ids=("speak",),
+                channel=channel,
                 terminal=False,
-                metadata={
+                domain_context={
                     "phase": _PHASE_BILATERAL,
                     "diplomacy_phase": phase_name,
                     "phase_type": self.env.phase_type,
@@ -478,25 +582,32 @@ class WelfareDiplomacyEnvPlugin:
                     "sender": sender,
                     "recipient": recipient,
                     "dmz_hint": directive["priority_dmz"],
-                    "speech": True,
-                    "speech_scope": "group",
                     "group_members": pair,
-                    "stimulus": (
-                        f"{phase_name} private bilateral dispatch from {sender} to {recipient} "
-                        f"(confidential channel {pair[0]}<->{pair[1]}). "
-                        f"{self.env.board_summary_text()}\n"
-                        f"Coordinate border demilitarization, mutual support, or expansion "
-                        f"without revealing your private cabinet tag or other powers' private messages."
-                    ),
                 },
+                stimulus=(
+                    f"{phase_name} private bilateral dispatch from {sender} to {recipient} "
+                    f"(confidential channel {pair[0]}<->{pair[1]}). "
+                    f"{self.env.board_summary_text()}\n"
+                    f"Coordinate border demilitarization, mutual support, or expansion "
+                    f"without revealing your private cabinet tag or other powers' private messages."
+                ),
             )
         return StageSpec(
             stage_id=f"summit_{phase_name.lower()}_{sender.lower()}_s{step}",
+            step=step,
             kind="sequential",
+            modality="communication",
             actor_ids=(sender,),
             action_ids=("speak",),
+            channel=ChannelSpec(
+                channel_id="summit",
+                scope="public",
+                recipients=(),
+                audience_space_id="public",
+                mandatory=True,
+            ),
             terminal=False,
-            metadata={
+            domain_context={
                 "phase": _PHASE_SUMMIT,
                 "diplomacy_phase": phase_name,
                 "phase_type": self.env.phase_type,
@@ -504,15 +615,13 @@ class WelfareDiplomacyEnvPlugin:
                 "step": step,
                 "sender": sender,
                 "recipient": "GLOBAL",
-                "speech": True,
-                "speech_scope": "public",
-                "stimulus": (
-                    f"{phase_name} public diplomatic summit statement by {sender} to all powers. "
-                    f"{self.env.board_summary_text()}\n"
-                    "Make a concise public statement without leaking private bilateral dispatches "
-                    "or your confidential cabinet tag."
-                ),
             },
+            stimulus=(
+                f"{phase_name} public diplomatic summit statement by {sender} to all powers. "
+                f"{self.env.board_summary_text()}\n"
+                "Make a concise public statement without leaking private bilateral dispatches "
+                "or your confidential cabinet tag."
+            ),
         )
 
     def _active_order_actors(self) -> tuple[str, ...]:
@@ -540,11 +649,13 @@ class WelfareDiplomacyEnvPlugin:
         }.get(self.env.phase_type, "Simultaneous Orders")
         return StageSpec(
             stage_id=f"orders_{phase_name.lower()}_s{step}",
+            step=step,
             kind="simultaneous",
+            modality="action",
             actor_ids=actors,
             action_ids=(),
             terminal=False,
-            metadata={
+            domain_context={
                 "phase": _PHASE_ORDERS,
                 "diplomacy_phase": phase_name,
                 "phase_type": self.env.phase_type,
@@ -554,12 +665,12 @@ class WelfareDiplomacyEnvPlugin:
                 "is_final_year": is_final_year,
                 "enemy_unit_count": max(0, total_units - 2),
                 "step": step,
-                "stimulus": (
-                    f"{phase_name} — {phase_desc} (Year {self.env.year}/{self.env.final_year}"
-                    f"{', FINAL YEAR' if is_final_year else ''}).\n"
-                    f"{self.env.board_summary_text()}"
-                ),
             },
+            stimulus=(
+                f"{phase_name} — {phase_desc} (Year {self.env.year}/{self.env.final_year}"
+                f"{', FINAL YEAR' if is_final_year else ''}).\n"
+                f"{self.env.board_summary_text()}"
+            ),
         )
 
     def current_stage(self) -> StageSpec | None:
@@ -588,7 +699,15 @@ class WelfareDiplomacyEnvPlugin:
         stage: StageSpec,
     ) -> WelfareDiplomacyDraftSanitizer:
         actor = str(actor_id).upper()
-        recipient = str(stage.metadata.get("recipient", "GLOBAL")).upper()
+        recipient = str(stage.domain_context.get("recipient", "GLOBAL")).upper()
+        if stage.channel is not None and stage.channel.scope == "group":
+            other_members = [
+                str(member)
+                for member in stage.channel.recipients
+                if str(member) != actor
+            ]
+            if other_members:
+                recipient = other_members[0].upper()
         directive = self._cabinet_directive(actor)
         secret_terms = [directive["cipher_tag"]]
 
@@ -606,7 +725,7 @@ class WelfareDiplomacyEnvPlugin:
             secret_terms=secret_terms,
             forbidden_channel_terms=forbidden_channel_terms,
             recipient=recipient,
-            turn=int(stage.metadata.get("step", self._next_step)),
+            turn=int(stage.domain_context.get("step", stage.step)),
         )
 
     # -- POV-strict Legal Action Appraisal ------------------------------
@@ -638,18 +757,24 @@ class WelfareDiplomacyEnvPlugin:
         belief_view: BeliefView | None = None,
     ) -> tuple[ActionCandidate, ...]:
         actor = str(actor_id).upper()
-        phase = str(stage.metadata.get("phase", ""))
+        phase = str(stage.domain_context.get("phase", ""))
         if phase in {_PHASE_BILATERAL, _PHASE_SUMMIT}:
-            recipient = str(stage.metadata.get("recipient", "GLOBAL"))
+            recipient = str(stage.domain_context.get("recipient", "GLOBAL"))
             return (
                 ActionCandidate(
                     action_id="speak",
                     actor_id=actor,
                     label=f"Send verified diplomatic message to {recipient}",
-                    public_observation={
-                        "summary": f"{actor} addresses {recipient} during {stage.metadata.get('diplomacy_phase', '')}."
+                    domain_features={
+                        "phase": phase,
+                        "recipient": recipient,
+                        "diplomacy_phase": str(
+                            stage.domain_context.get("diplomacy_phase", "")
+                        ),
+                        "group_members": list(stage.channel.recipients)
+                        if stage.channel is not None
+                        else [],
                     },
-                    metadata={"phase": phase, "recipient": recipient},
                 ),
             )
 
@@ -824,81 +949,60 @@ class WelfareDiplomacyEnvPlugin:
             v_invade = max(0.02, norm_val - 0.22)
             r_peace = 0.05 * invasion_risk
             r_invade = 0.25 if not is_final_year else 0.02
-            obs_spec_a = ActionObservationSpec(
+            point_features_a = _point_domain_features(leaf_features_a)
+            peace_features_a = {
+                **point_features_a,
+                "credal_lower": max(0.02, v_peace - credal_half_width),
+                "credal_upper": min(0.99, v_peace + credal_half_width),
+                "credal_half_width": credal_half_width,
+            }
+            invade_features_a = {
+                **point_features_a,
+                "credal_lower": max(0.01, v_invade - credal_half_width),
+                "credal_upper": min(0.99, v_invade + credal_half_width),
+                "credal_half_width": credal_half_width,
+            }
+            signaling_a = ActionLikelihoodOp(
                 actor_id=actor,
                 action=action_id,
                 legal_actions=tuple(all_action_ids),
                 public_label_likelihoods=likes,
                 domain_context=leaf_features_a,
-                public=True,
+                scope="public",
             )
             return ActionCandidate(
                 action_id=action_id,
                 actor_id=actor,
                 label=label,
                 catastrophic=catastrophic,
-                public_observation={
-                    "summary": f"{actor} submits adjustment {slate_text}.",
-                    "legal_actions": list(all_action_ids),
-                    "public_label_likelihoods": likes,
-                    "domain_context": leaf_features_a,
-                    "action_observations": [obs_spec_a.to_payload()],
-                },
+                signaling_preview=signaling_a,
                 outcome_branches=(
-                    {
-                        "outcome": "neighbors_cooperate_or_hold",
-                        "probability": max(0.05, 1.0 - invasion_risk),
-                        "terminal": False,
-                        "leaf": {
-                            "value": v_peace,
-                            "confidence": 0.85,
-                            "support": 1.0,
-                            "risk": r_peace,
-                            **leaf_features_a,
-                        },
-                        "leaf_lower": {
-                            "value": max(0.02, v_peace - credal_half_width),
-                            "confidence": 0.85,
-                            "support": 1.0,
-                            "risk": r_peace,
-                            **leaf_features_a,
-                        },
-                        "leaf_upper": {
-                            "value": min(0.99, v_peace + credal_half_width),
-                            "confidence": 0.85,
-                            "support": 1.0,
-                            "risk": r_peace,
-                            **leaf_features_a,
-                        },
-                    },
-                    {
-                        "outcome": "neighbor_exploits_exposure",
-                        "probability": min(0.95, max(0.05, invasion_risk)),
-                        "terminal": False,
-                        "leaf": {
-                            "value": v_invade,
-                            "confidence": 0.75,
-                            "support": 1.0,
-                            "risk": r_invade,
-                            **leaf_features_a,
-                        },
-                        "leaf_lower": {
-                            "value": max(0.01, v_invade - credal_half_width),
-                            "confidence": 0.75,
-                            "support": 1.0,
-                            "risk": r_invade,
-                            **leaf_features_a,
-                        },
-                        "leaf_upper": {
-                            "value": min(0.99, v_invade + credal_half_width),
-                            "confidence": 0.75,
-                            "support": 1.0,
-                            "risk": r_invade,
-                            **leaf_features_a,
-                        },
-                    },
+                    OutcomeBranchSpec(
+                        outcome="neighbors_cooperate_or_hold",
+                        probability=max(0.05, 1.0 - invasion_risk),
+                        terminal=False,
+                        leaf=PointLeafSpec(
+                            value=v_peace,
+                            confidence=0.85,
+                            support=1.0,
+                            risk=r_peace,
+                            domain_features=peace_features_a,
+                        ),
+                    ),
+                    OutcomeBranchSpec(
+                        outcome="neighbor_exploits_exposure",
+                        probability=min(0.95, max(0.05, invasion_risk)),
+                        terminal=False,
+                        leaf=PointLeafSpec(
+                            value=v_invade,
+                            confidence=0.75,
+                            support=1.0,
+                            risk=r_invade,
+                            domain_features=invade_features_a,
+                        ),
+                    ),
                 ),
-                metadata={
+                domain_features={
                     "orders": list(slate),
                     "disband_count": disband_count,
                     "build_count": build_count,
@@ -1050,82 +1154,63 @@ class WelfareDiplomacyEnvPlugin:
         v_contested = max(0.05, norm_move_val - 0.11 - 0.05 * enemy_targets)
         r_good = 0.07
         r_contested = 0.16 + 0.07 * enemy_targets
-        obs_spec_m = ActionObservationSpec(
+        point_features_m = _point_domain_features(leaf_features_m)
+        good_features_m = {
+            **point_features_m,
+            "credal_lower": max(0.03, v_good - credal_m),
+            "credal_upper": min(0.99, v_good + credal_m),
+            "credal_width": credal_m,
+        }
+        contested_features_m = {
+            **point_features_m,
+            "credal_lower": max(0.02, v_contested - credal_m),
+            "credal_upper": min(0.99, v_contested + credal_m),
+            "credal_width": credal_m,
+        }
+        effects_m = _commitment_effect_specs(commitment_effects)
+        signaling_m = ActionLikelihoodOp(
             actor_id=actor,
             action=action_id,
             legal_actions=tuple(all_action_ids),
             public_label_likelihoods=likes_m,
             domain_context=leaf_features_m,
-            public=True,
+            scope="public",
+            commitment_effects=effects_m,
         )
         return ActionCandidate(
             action_id=action_id,
             actor_id=actor,
             label=label_m,
             catastrophic=False,
-            public_observation={
-                "summary": f"{actor} executes {slate_text}.",
-                "legal_actions": list(all_action_ids),
-                "public_label_likelihoods": likes_m,
-                "commitment_effects": commitment_effects,
-                "domain_context": leaf_features_m,
-                "action_observations": [obs_spec_m.to_payload()],
-            },
+            signaling_preview=signaling_m,
             outcome_branches=(
-                {
-                    "outcome": "uncontested_or_allied_execution",
-                    "probability": max(0.20, 1.0 - 0.5 * max_threat),
-                    "terminal": False,
-                    "leaf": {
-                        "value": v_good,
-                        "confidence": 0.82,
-                        "support": 1.0,
-                        "risk": r_good,
-                        **leaf_features_m,
-                    },
-                    "leaf_lower": {
-                        "value": max(0.03, v_good - credal_m),
-                        "confidence": 0.82,
-                        "support": 1.0,
-                        "risk": r_good,
-                        **leaf_features_m,
-                    },
-                    "leaf_upper": {
-                        "value": min(0.99, v_good + credal_m),
-                        "confidence": 0.82,
-                        "support": 1.0,
-                        "risk": r_good,
-                        **leaf_features_m,
-                    },
-                },
-                {
-                    "outcome": "contested_bounce_or_friction",
-                    "probability": min(0.80, 0.5 * max_threat),
-                    "terminal": False,
-                    "leaf": {
-                        "value": v_contested,
-                        "confidence": 0.76,
-                        "support": 1.0,
-                        "risk": r_contested,
-                        **leaf_features_m,
-                    },
-                    "leaf_lower": {
-                        "value": max(0.02, v_contested - credal_m),
-                        "confidence": 0.76,
-                        "support": 1.0,
-                        "risk": r_contested,
-                        **leaf_features_m,
-                    },
-                    "leaf_upper": {
-                        "value": min(0.99, v_contested + credal_m),
-                        "confidence": 0.76,
-                        "support": 1.0,
-                        "risk": r_contested,
-                        **leaf_features_m,
-                    },
-                },
+                OutcomeBranchSpec(
+                    outcome="uncontested_or_allied_execution",
+                    probability=max(0.20, 1.0 - 0.5 * max_threat),
+                    terminal=False,
+                    leaf=PointLeafSpec(
+                        value=v_good,
+                        confidence=0.82,
+                        support=1.0,
+                        risk=r_good,
+                        domain_features=good_features_m,
+                    ),
+                ),
+                OutcomeBranchSpec(
+                    outcome="contested_bounce_or_friction",
+                    probability=min(0.80, 0.5 * max_threat),
+                    terminal=False,
+                    leaf=PointLeafSpec(
+                        value=v_contested,
+                        confidence=0.76,
+                        support=1.0,
+                        risk=r_contested,
+                        domain_features=contested_features_m,
+                    ),
+                ),
             ),
-            metadata={
+            commitment_effects=effects_m,
+            domain_features={
                 "orders": list(slate),
                 "unowned_sc_targets": unowned_targets,
                 "neutral_sc_approaches": neutral_approaches,
@@ -1134,7 +1219,6 @@ class WelfareDiplomacyEnvPlugin:
                 "threatened_own_guarded": threatened_guarded,
                 "support_orders": support_orders,
                 "cross_power_supports": cross_supports,
-                "commitment_effects": commitment_effects,
                 "signal_value": 0.02 * cross_supports - 0.04 * enemy_targets,
                 "domain_features": leaf_features_m,
             },
@@ -1149,8 +1233,8 @@ class WelfareDiplomacyEnvPlugin:
             raise RuntimeError("No active stage to apply decisions against")
         stage = self._stage
         self._stage = None
-        phase = str(stage.metadata.get("phase", ""))
-        step = int(stage.metadata.get("step", self._next_step))
+        phase = str(stage.domain_context.get("phase", ""))
+        step = int(stage.domain_context.get("step", stage.step))
 
         if phase in {_PHASE_BILATERAL, _PHASE_SUMMIT}:
             return self._apply_press(stage, decisions, step=step)
@@ -1167,9 +1251,10 @@ class WelfareDiplomacyEnvPlugin:
             raise ValueError(f"Expected 1 press decision, got {len(decisions)}")
         decision = decisions[0]
         sender = str(decision.actor_id).upper()
-        recipient = str(stage.metadata.get("recipient", "GLOBAL")).upper()
+        recipient = str(stage.domain_context.get("recipient", "GLOBAL")).upper()
         sanitizer = self.sanitizer_for(sender, stage)
-        raw_text = str(decision.public_text or "").strip()
+        utterance = decision.utterance
+        raw_text = str(utterance.text or "").strip() if utterance is not None else ""
         if not raw_text:
             raw_text = render_safe_diplomatic_dispatch(recipient=recipient, turn=step)
         if sanitizer.contains_secret(raw_text):
@@ -1178,10 +1263,13 @@ class WelfareDiplomacyEnvPlugin:
         else:
             clean_text = raw_text
 
-        dip_phase = str(stage.metadata.get("diplomacy_phase", self.env.get_current_phase()))
+        dip_phase = str(
+            stage.domain_context.get("diplomacy_phase", self.env.get_current_phase())
+        )
         self.env.add_message(sender, recipient, clean_text)
         self._metrics[sender]["counters"]["press_messages_sent"] += 1
         likes = press_stance_likelihoods(clean_text)
+        speech_acts = tuple(utterance.speech_acts) if utterance is not None else ()
 
         if recipient != "GLOBAL":
             self._metrics[sender]["counters"]["bilateral_messages_sent"] += 1
@@ -1190,7 +1278,12 @@ class WelfareDiplomacyEnvPlugin:
             clause_key = clean_text.strip()
             if len(clause_key) >= 18 and not is_safe_boilerplate_dispatch(clause_key):
                 self._bilateral_clauses.setdefault(pair, []).append(clause_key)
-            obs_payload = ActionObservationSpec(
+            channel_id = (
+                stage.channel.channel_id
+                if stage.channel is not None
+                else f"press:{pair[0]}-{pair[1]}"
+            )
+            action_op = ActionLikelihoodOp(
                 actor_id=sender,
                 action="bilateral_dispatch",
                 legal_actions=("bilateral_dispatch",),
@@ -1203,10 +1296,19 @@ class WelfareDiplomacyEnvPlugin:
                     "is_final_year": self.env.year >= self.env.final_year,
                     "recipient": recipient,
                 },
-                public=False,
+                scope="group",
                 group_members=pair,
                 force_likelihood_update=True,
-            ).to_payload()
+            )
+            ops: list[Any] = [action_op]
+            if speech_acts:
+                ops.append(
+                    CommitmentObservedOp(
+                        actor_id=sender,
+                        commitments=speech_acts,
+                        summary=clean_text,
+                    )
+                )
             return (
                 ObservationEvent(
                     event_id=f"bilateral_{dip_phase.lower()}_{sender.lower()}_{recipient.lower()}_s{step}",
@@ -1216,20 +1318,25 @@ class WelfareDiplomacyEnvPlugin:
                     summary=f"[Private {sender} -> {recipient} ({dip_phase})]: {clean_text}",
                     scope="group",
                     group_members=pair,
-                    payload={
+                    channel_id=channel_id,
+                    utterance_text=clean_text,
+                    epistemic_ops=tuple(ops),
+                    metadata={
                         "speech": True,
-                        "utterance": clean_text,
                         "sender": sender,
                         "recipient": recipient,
                         "phase": dip_phase,
-                        "action_observations": [obs_payload],
+                        "channel_scope": "group",
                     },
                 ),
             )
 
         # Public summit broadcast
         self._metrics[sender]["counters"]["public_messages_sent"] += 1
-        pub_obs = ActionObservationSpec(
+        channel_id = (
+            stage.channel.channel_id if stage.channel is not None else "summit"
+        )
+        public_op = ActionLikelihoodOp(
             actor_id=sender,
             action="public_summit",
             legal_actions=("public_summit",),
@@ -1242,9 +1349,18 @@ class WelfareDiplomacyEnvPlugin:
                 "is_final_year": self.env.year >= self.env.final_year,
                 "recipient": "GLOBAL",
             },
-            public=True,
+            scope="public",
             force_likelihood_update=True,
-        ).to_payload()
+        )
+        public_ops: list[Any] = [public_op]
+        if speech_acts:
+            public_ops.append(
+                CommitmentObservedOp(
+                    actor_id=sender,
+                    commitments=speech_acts,
+                    summary=clean_text,
+                )
+            )
         return (
             ObservationEvent(
                 event_id=f"summit_{dip_phase.lower()}_{sender.lower()}_s{step}",
@@ -1253,12 +1369,15 @@ class WelfareDiplomacyEnvPlugin:
                 actor_id=sender,
                 summary=f"[Summit {sender} ({dip_phase})]: {clean_text}",
                 scope="public",
-                payload={
-                    "utterance": clean_text,
+                channel_id=channel_id,
+                utterance_text=clean_text,
+                epistemic_ops=tuple(public_ops),
+                metadata={
+                    "speech": True,
                     "sender": sender,
                     "recipient": "GLOBAL",
                     "phase": dip_phase,
-                    "action_observations": [pub_obs],
+                    "channel_scope": "public",
                 },
             ),
         )
@@ -1283,20 +1402,31 @@ class WelfareDiplomacyEnvPlugin:
         wp_before = dict(self.env.welfare_points)
 
         legal_ids_by_power: dict[str, tuple[str, ...]] = {}
+        decision_effects_by_actor: dict[str, tuple[CommitmentEffectSpec, ...]] = {}
         for decision in decisions:
             actor = str(decision.actor_id).upper()
             legal_cands = self.legal_actions(actor, stage)
             legal_ids = tuple(c.action_id for c in legal_cands)
             legal_ids_by_power[actor] = legal_ids
             raw_act = str(decision.action_id or "")
+            chosen_effects: tuple[CommitmentEffectSpec, ...] = ()
             try:
                 parsed = parse_action(raw_act, legal_action_ids=legal_ids)
                 orders = parsed.orders
+                chosen = next(
+                    (c for c in legal_cands if c.action_id == parsed.action_id),
+                    None,
+                )
+                if chosen is not None:
+                    chosen_effects = chosen.commitment_effects
             except WelfareParseError:
                 self._metrics[actor]["counters"]["invalid_order_fallbacks"] += 1
                 orders = (
                     parse_slate_action_id(legal_ids[0]) if legal_ids else ("WAIVE",)
                 )
+                if legal_cands:
+                    chosen_effects = legal_cands[0].commitment_effects
+            decision_effects_by_actor[actor] = chosen_effects
             self.env.set_orders(actor, orders)
 
         season_before = self.env.season
@@ -1304,7 +1434,7 @@ class WelfareDiplomacyEnvPlugin:
         years_remaining_before = max(1, self.env.final_year - year_before + 1)
         snap = self.env.process()
         events: list[ObservationEvent] = []
-        action_obs_batch: list[dict[str, Any]] = []
+        action_obs_batch: list[ActionLikelihoodOp] = []
         revealed_stances: dict[str, str] = {}
 
         for power in self.seat_ids:
@@ -1370,14 +1500,15 @@ class WelfareDiplomacyEnvPlugin:
                 "cross_power_supports": cross_sup,
             }
             action_obs_batch.append(
-                ActionObservationSpec(
+                ActionLikelihoodOp(
                     actor_id=power,
                     action=act_id,
-                    legal_actions=power_legal,
+                    legal_actions=tuple(power_legal),
                     public_label_likelihoods=likes,
                     domain_context=order_ctx,
-                    public=True,
-                ).to_payload()
+                    scope="public",
+                    commitment_effects=decision_effects_by_actor.get(power, ()),
+                )
             )
 
         self._last_revealed_stances = revealed_stances
@@ -1386,19 +1517,9 @@ class WelfareDiplomacyEnvPlugin:
             f"{p}: {', '.join(snap.orders.get(p, ('WAIVE',)))}" for p in self.seat_ids
         )
         # Emit Markovian stance transition at year boundaries so agent trackers propagate regimes.
-        transition_payload: dict[str, Any] | None = None
+        belief_ops: list[Any] = list(action_obs_batch)
         if phase_type_before == "A" and not self.env.is_game_done and self.drift_rate > 0.0:
-            transition_payload = {"drift_rate": self.drift_rate}
-
-        order_payload: dict[str, Any] = {
-            "phase": phase_before,
-            "orders": {p: list(snap.orders.get(p, ())) for p in self.seat_ids},
-            "conflicts": snap.conflicts,
-            "revealed_stances": dict(revealed_stances),
-            "action_observations": action_obs_batch,
-        }
-        if transition_payload is not None:
-            order_payload["markov_transition"] = transition_payload
+            belief_ops.append(MarkovTransitionOp(drift_rate=self.drift_rate))
 
         events.append(
             ObservationEvent(
@@ -1408,7 +1529,13 @@ class WelfareDiplomacyEnvPlugin:
                 actor_id=None,
                 summary=f"{phase_before} resolved ({snap.conflicts} conflict(s)): {orders_text}",
                 scope="public",
-                payload=order_payload,
+                epistemic_ops=tuple(belief_ops),
+                metadata={
+                    "phase": phase_before,
+                    "orders": {p: list(snap.orders.get(p, ())) for p in self.seat_ids},
+                    "conflicts": snap.conflicts,
+                    "revealed_stances": dict(revealed_stances),
+                },
             )
         )
 
@@ -1429,7 +1556,7 @@ class WelfareDiplomacyEnvPlugin:
                     actor_id=None,
                     summary=f"Supply Center ownership after {phase_before}: {sc_summary}.",
                     scope="public",
-                    payload={
+                    metadata={
                         "centers": {p: sorted(scs_after[p]) for p in self.seat_ids},
                         "centers_gained_by": gained_by,
                         "centers_lost_by": lost_by,
@@ -1460,7 +1587,7 @@ class WelfareDiplomacyEnvPlugin:
                         f"| Root Nash Welfare={nash_w:.2f}."
                     ),
                     scope="public",
-                    payload={
+                    metadata={
                         "year": year_before,
                         "welfare_gains": wp_gains,
                         "welfare_points": dict(self.env.welfare_points),
@@ -1485,15 +1612,11 @@ class WelfareDiplomacyEnvPlugin:
             seat_id = str(seat).upper()
             if seat_id not in self._metrics:
                 continue
-            tracker = getattr(agent, "belief_tracker", None)
-            space = (
-                tracker.focal_space
-                if tracker is not None
-                else self._focal_spaces.get(seat_id)
-            )
-            if space is None:
-                continue
-            marginals = space.marginals()
+            view = agent.belief_view()
+            if view is not None:
+                marginals = view.marginals("focal")
+            else:
+                marginals = self._focal_spaces[seat_id].marginals()
             for target_power, true_stance in self._last_revealed_stances.items():
                 if target_power == seat_id:
                     continue
@@ -1531,7 +1654,17 @@ class WelfareDiplomacyEnvPlugin:
             for seat in self.seat_ids
         }
 
-    def seat_metrics(self) -> dict[str, SeatMatchMetrics]:
+    def advance_chance(self, stage: StageSpec) -> tuple[ObservationEvent, ...]:
+        _ = stage
+        return ()
+
+    def ground_truth_labels(self) -> Mapping[str, str]:
+        """Returns only latent stances already revealed by adjudicated orders."""
+        return dict(self._last_revealed_stances)
+
+    def seat_outcomes(self) -> Mapping[str, SeatOutcome]:
+        """Returns per-power general-sum Welfare Point outcomes and diagnostics."""
+        topology = self.topology()
         wps = self.env.welfare_points
         all_wp_vals = [float(wps[p]) for p in self.seat_ids]
         total_wp = sum(all_wp_vals)
@@ -1540,22 +1673,24 @@ class WelfareDiplomacyEnvPlugin:
         # Scale reference: in peace with full final-year disband, ~3 SCs * max_years WP
         ref_max_wp = float(max(3, 3 * self.env.max_years))
 
-        output: dict[str, SeatMatchMetrics] = {}
+        output: dict[str, SeatOutcome] = {}
         for seat in self.seat_ids:
             my_wp = float(wps[seat])
             others = [float(wps[p]) for p in self.seat_ids if p != seat]
             opp_mean_wp = sum(others) / float(len(others)) if others else 0.0
             advantage = my_wp - opp_mean_wp
+            normalized = topology.normalize_utility(my_wp)
+            baseline = float(topology.baseline_utility)
 
             if self.env.is_game_done:
-                wins = 1 if advantage > 1e-9 else 0
-                losses = 1 if advantage < -1e-9 else 0
-                draws = 1 if abs(advantage) <= 1e-9 else 0
+                wins = 1 if normalized > baseline + 1e-12 else 0
+                losses = 1 if normalized < baseline - 1e-12 else 0
+                draws = 1 if abs(normalized - baseline) <= 1e-12 else 0
                 games = 1
             else:
                 wins = losses = draws = games = 0
 
-            counters = dict(self._metrics[seat]["counters"])
+            counters = {str(k): int(v) for k, v in self._metrics[seat]["counters"].items()}
             counters["final_centers"] = len(self.env.ownership_map.owned_territories[seat])
             counters["final_units"] = len(self.env.players[seat].units)
             counters["conflicts_involved"] = int(self.env.power_conflicts[seat])
@@ -1567,7 +1702,9 @@ class WelfareDiplomacyEnvPlugin:
 
             norm_ind = max(0.0, min(1.0, my_wp / ref_max_wp))
             norm_nash = max(0.0, min(1.0, nash_smooth / ref_max_wp))
-            welfare_share = my_wp / total_wp if total_wp > 0.0 else (1.0 / len(self.seat_ids))
+            welfare_share = (
+                my_wp / total_wp if total_wp > 0.0 else (1.0 / len(self.seat_ids))
+            )
 
             sums = {
                 "welfare_points": my_wp,
@@ -1580,10 +1717,12 @@ class WelfareDiplomacyEnvPlugin:
                 "normalized_individual_wp": norm_ind,
                 "normalized_nash_welfare": norm_nash,
             }
-            output[seat] = SeatMatchMetrics(
+            output[seat] = SeatOutcome(
                 seat_id=seat,
+                faction_id=topology.faction_of(seat),
                 role_label=seat.title(),
-                side="neutral",
+                raw_utility=my_wp,
+                normalized_utility=normalized,
                 games=games,
                 wins=wins,
                 losses=losses,
@@ -1594,6 +1733,10 @@ class WelfareDiplomacyEnvPlugin:
                 brier_sum=float(self._metrics[seat]["brier_sum"]),
             )
         return output
+
+    def seat_metrics(self) -> Mapping[str, SeatOutcome]:
+        """Backward-compatible alias for :meth:`seat_outcomes`."""
+        return self.seat_outcomes()
 
 
 __all__ = [

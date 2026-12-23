@@ -10,10 +10,17 @@ from canonarc.models import EpisodeInput, EpistemicUpdate, StepDelta
 
 from counterarc.archive.proposer import MetaHarnessProposer
 from counterarc.archive.store import TraceArchive
+from counterarc.core.calibration import CalibrationPoint
 from counterarc.core.sandbox import SandboxValidator
 from counterarc.critic.postmortem import EpistemicCritic
+from counterarc.league.metagame import MetaGameLeague
 from counterarc.optimizers.protocol import ReflectiveCase
 from counterarc.runtime.genome import GEN0_GENOME
+from counterarc.runtime.trace import (
+    EpisodeCognitiveTrace,
+    PreflightAttemptTrace,
+    SpeechTurnTrace,
+)
 
 
 def test_archive_writes_immutable_candidate_and_pareto_index(tmp_path: Path) -> None:
@@ -23,11 +30,11 @@ def test_archive_writes_immutable_candidate_and_pareto_index(tmp_path: Path) -> 
         generation=0,
         index=0,
         objectives={"good": 0.5, "evil": 0.5},
-        metrics_by_seat={"seat_0": {"wins": 1}},
+        metrics_by_faction={"alpha": {"wins": 1}},
         postmortems="# postmortem\n- keep public evidence.",
     )
     assert (first.genome_dir / "likelihood_modulator.py").is_file()
-    assert (first.directory / "metrics_by_seat.json").is_file()
+    assert (first.directory / "metrics_by_faction.json").is_file()
     assert (first.directory / "epistemic_postmortems.md").read_text().startswith("# postmortem")
     with pytest.raises(FileExistsError):
         archive.write_candidate(GEN0_GENOME, generation=0, index=0)
@@ -47,7 +54,7 @@ def test_archive_writes_immutable_candidate_and_pareto_index(tmp_path: Path) -> 
     assert len(archive.ledger()) == 2
 
 
-def test_archive_exports_world_snapshot_and_payoff_matrix(tmp_path: Path) -> None:
+def test_archive_exports_world_snapshot_and_metagame_state(tmp_path: Path) -> None:
     archive = TraceArchive(tmp_path / "candidate_run", run_id="exp")
     world = World(":memory:")
     try:
@@ -69,15 +76,25 @@ def test_archive_exports_world_snapshot_and_payoff_matrix(tmp_path: Path) -> Non
         assert snapshot.stat().st_size > 0
     finally:
         world.close()
-    target = archive.write_psro_payoff_matrix(
-        good=[[0.5]], evil=[[0.5]], combined=[[0.5]], meta_nash={"weights": [1.0]}
+    league = MetaGameLeague(payoff_kind="zero_sum", anchor_policy_ids=("naive",))
+    league.add_policy("naive")
+    league.add_policy("candidate")
+    league.record_payoff(
+        faction="alpha",
+        focal_policy_id="candidate",
+        opponent_policy_id="naive",
+        focal_utility=0.75,
     )
+    target = archive.write_metagame_state(league)
     assert target.is_file()
+    assert target.name == "metagame_state.json"
     payload = json.loads(target.read_text())
-    assert payload["combined_payoff_matrix"] == [[0.5]]
+    assert payload["policy_ids"] == ["naive", "candidate"]
+    assert payload["payoffs_by_faction"]["alpha"][1][0] == pytest.approx(0.75)
+    assert archive.read_metagame_state()["payoff_kind"] == "zero_sum"
 
 
-def test_critic_compiles_turning_points_issues_contradictions_and_calibration() -> None:
+def test_critic_compiles_turning_points_preflight_contradictions_and_calibration() -> None:
     world = World(":memory:")
     try:
         timeline = world.timeline("main")
@@ -128,22 +145,45 @@ def test_critic_compiles_turning_points_issues_contradictions_and_calibration() 
             summary="a broke a public commitment",
             intervening_episode_ids=(),
         )
-        critic = EpistemicCritic()
-        cases = critic.critique_world(
-            world,
-            "main",
-            focal_id="a",
-            scorecards=[scorecard],
-            contradictions=[contradiction],
-            calibration_errors={1: 0.6, 2: 0.1},
-            metrics={"terminal_identification_accuracy": 0.25},
+        trace = EpisodeCognitiveTrace(
+            seat_id="a",
+            speech_turns=(
+                SpeechTurnTrace(
+                    step=2,
+                    stage_id="speech",
+                    channel_id="discussion",
+                    scope="public",
+                    discourse_posture={"commitment_budget": 2},
+                    preflight_attempts=(
+                        PreflightAttemptTrace(
+                            draft_text="A hidden SECRET escaped.",
+                            passed=False,
+                            scorecard=scorecard,
+                            sanitized_to="I follow the public record.",
+                        ),
+                    ),
+                    committed_text="I follow the public record.",
+                    sanitized=True,
+                    emitted_commitments=2,
+                ),
+            ),
+            self_contradictions=(contradiction,),
+            calibration_points=(
+                CalibrationPoint(
+                    step=1, seat_id="a", brier_error=0.6, log_loss=1.6
+                ),
+            ),
         )
-        slots = {case.target_slot for case in cases}
-        assert "strategic_playbook.md" in slots  # gap_opened turning point
-        assert "persuasion_framer.md" in slots  # leak + commitment breach
-        assert "likelihood_modulator.py" in slots  # calibration + terminal miss
-        assert any("diagnostic" not in case.category for case in cases)
-        assert len(cases) >= 5
+        critic = EpistemicCritic()
+        report = critic.critique_episode(world, focal_id="a", cognitive_trace=trace)
+        slots = {case.target_slot for case in report.cases}
+        assert "strategic_playbook.md" in slots
+        assert "persuasion_framer.md" in slots
+        assert "discourse_policy.py" in slots
+        assert "likelihood_modulator.py" in slots
+        assert report.issue_count == 1
+        assert report.contradiction_count == 1
+        assert len(report.cases) >= 4
     finally:
         world.close()
 
@@ -176,7 +216,7 @@ def test_critic_filters_internal_inference_edges_and_group_entity_markers() -> N
                 ],
             ),
         )
-        report = EpistemicCritic().critique_report(world, "main", focal_id="a")
+        report = EpistemicCritic().critique_episode(world, focal_id="a")
         assert report.metadata["raw_turning_point_count"] >= 2
         assert report.turning_point_count == 0
         assert not any(
@@ -281,14 +321,14 @@ def test_critic_filters_group_dispatches_and_dealer_grants_but_keeps_authored_se
                 ]
             ),
         )
-        report = EpistemicCritic().critique_report(world, "main", focal_id="a")
+        report = EpistemicCritic().critique_episode(world, focal_id="a")
         assert report.metadata["raw_turning_point_count"] >= 4
         assert report.turning_point_count == 2
         kept = {(case.category, case.step): case.summary for case in report.cases}
         assert ("gap_opened", 1) in kept
         assert "authored_secret" in kept[("gap_opened", 1)]
-        assert ("gap_closed", 2) in kept
-        assert "authored_secret" in kept[("gap_closed", 2)]
+        assert ("cover_exposure", 2) in kept
+        assert "authored_secret" in kept[("cover_exposure", 2)]
         for target in (
             "bilateral_press_a_b_s1",
             "secret_code_t0_s1",

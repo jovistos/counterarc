@@ -1,0 +1,191 @@
+"""Core proper-scoring-rule calibration engine.
+
+Turns live belief posteriors into per-step Brier, logarithmic-loss, and
+expected-calibration-error diagnostics.  The evaluator is environment-agnostic:
+the caller supplies :class:`GroundTruthTarget` rows derived from the
+environment's true label assignment.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from .epistemic_ir import BeliefView
+
+
+@dataclass(frozen=True)
+class CalibrationPoint:
+    """Proper-scoring-rule diagnostics for one seat at one step."""
+
+    step: int
+    seat_id: str
+    brier_error: float
+    log_loss: float
+
+
+@dataclass(frozen=True)
+class GroundTruthTarget:
+    """One hidden entity whose true label(s) are known to the evaluator."""
+
+    entity_id: str
+    true_labels: frozenset[str] = field(default_factory=frozenset)
+    exclude_observer_if_self: bool = True
+    weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "entity_id", str(self.entity_id))
+        object.__setattr__(
+            self,
+            "true_labels",
+            frozenset(str(label) for label in self.true_labels if str(label)),
+        )
+        object.__setattr__(self, "weight", float(self.weight))
+
+
+@dataclass(frozen=True)
+class CalibrationSummary:
+    """Aggregate proper-scoring diagnostics accumulated for one seat."""
+
+    brier_sum: float = 0.0
+    brier_count: int = 0
+    log_loss_sum: float = 0.0
+    ece: float = 0.0
+    sample_count: int = 0
+
+
+class CalibrationEvaluator:
+    """Accumulates proper scores and a 10-bin expected calibration error."""
+
+    def __init__(self, *, bins: int = 10) -> None:
+        self.bins = max(1, int(bins))
+        self._brier_sum: dict[str, float] = {}
+        self._brier_count: dict[str, int] = {}
+        self._log_loss_sum: dict[str, float] = {}
+        self._samples: dict[str, list[tuple[float, float]]] = {}
+        self._points: dict[str, list[CalibrationPoint]] = {}
+
+    def evaluate_step(
+        self,
+        step: int,
+        belief_view: BeliefView,
+        targets: Sequence[GroundTruthTarget],
+    ) -> tuple[CalibrationPoint, ...]:
+        """Scores one seat's current belief view against the true labels."""
+        seat = str(belief_view.focal_id)
+        marginals = belief_view.marginals("focal")
+        brier_total = 0.0
+        log_loss_total = 0.0
+        count = 0
+        for target in targets:
+            if target.exclude_observer_if_self and target.entity_id == seat:
+                continue
+            if not target.true_labels:
+                continue
+            entity_probs = marginals.get(target.entity_id)
+            if not entity_probs:
+                continue
+            clean_probs = {
+                str(label): max(0.0, min(1.0, float(probability)))
+                for label, probability in entity_probs.items()
+            }
+            p_true = sum(
+                probability
+                for label, probability in clean_probs.items()
+                if label in target.true_labels
+            )
+            p_true = max(1e-6, min(1.0, p_true))
+            if len(target.true_labels) == 1 and len(clean_probs) >= 2:
+                brier = sum(
+                    (probability - (1.0 if label in target.true_labels else 0.0)) ** 2
+                    for label, probability in clean_probs.items()
+                ) / float(len(clean_probs))
+                samples = [
+                    (probability, 1.0 if label in target.true_labels else 0.0)
+                    for label, probability in clean_probs.items()
+                ]
+            else:
+                brier = (p_true - 1.0) ** 2
+                samples = [(p_true, 1.0)]
+            log_loss = -math.log(max(1e-6, p_true))
+            weight = target.weight
+            brier_total += weight * brier
+            log_loss_total += weight * log_loss
+            count += 1
+            self._samples.setdefault(seat, []).extend(samples)
+        if count == 0:
+            return ()
+        self._brier_sum[seat] = self._brier_sum.get(seat, 0.0) + brier_total
+        self._brier_count[seat] = self._brier_count.get(seat, 0) + count
+        self._log_loss_sum[seat] = self._log_loss_sum.get(seat, 0.0) + log_loss_total
+        point = CalibrationPoint(
+            step=int(step),
+            seat_id=seat,
+            brier_error=brier_total / float(count),
+            log_loss=log_loss_total / float(count),
+        )
+        self._points.setdefault(seat, []).append(point)
+        return (point,)
+
+    def points_for(self, seat_id: str) -> tuple[CalibrationPoint, ...]:
+        return tuple(self._points.get(str(seat_id), ()))
+
+    def summary(self, seat_id: str) -> CalibrationSummary:
+        seat = str(seat_id)
+        samples = self._samples.get(seat, [])
+        return CalibrationSummary(
+            brier_sum=float(self._brier_sum.get(seat, 0.0)),
+            brier_count=int(self._brier_count.get(seat, 0)),
+            log_loss_sum=float(self._log_loss_sum.get(seat, 0.0)),
+            ece=self._ece(samples),
+            sample_count=len(samples),
+        )
+
+    def _ece(self, samples: Sequence[tuple[float, float]]) -> float:
+        if not samples:
+            return 0.0
+        confidences = [0.0] * self.bins
+        corrects = [0.0] * self.bins
+        counts = [0] * self.bins
+        for confidence, correct in samples:
+            index = min(self.bins - 1, max(0, int(confidence * self.bins)))
+            counts[index] += 1
+            confidences[index] += float(confidence)
+            corrects[index] += float(correct)
+        total = float(len(samples))
+        ece = 0.0
+        for index in range(self.bins):
+            if counts[index] == 0:
+                continue
+            average_confidence = confidences[index] / counts[index]
+            average_correct = corrects[index] / counts[index]
+            ece += (counts[index] / total) * abs(average_confidence - average_correct)
+        return max(0.0, min(1.0, ece))
+
+
+def ground_truth_targets(
+    labels: Sequence[tuple[str, str]],
+    *,
+    exclude_observer_if_self: bool = True,
+    weight: float = 1.0,
+) -> tuple[GroundTruthTarget, ...]:
+    """Convenience constructor for single-label true assignments."""
+    return tuple(
+        GroundTruthTarget(
+            entity_id=str(entity_id),
+            true_labels=frozenset({str(label)}),
+            exclude_observer_if_self=exclude_observer_if_self,
+            weight=weight,
+        )
+        for entity_id, label in labels
+    )
+
+
+__all__ = [
+    "CalibrationEvaluator",
+    "CalibrationPoint",
+    "CalibrationSummary",
+    "GroundTruthTarget",
+    "ground_truth_targets",
+]

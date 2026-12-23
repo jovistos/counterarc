@@ -29,7 +29,7 @@
 #   Paper: Zha et al. (2019), "RLCard: A Toolkit for Reinforcement Learning in
 #          Card Games." arXiv:1910.04376.
 
-"""Self-contained Leduc Hold'em baseline anchors for external cross-play.
+"""Self-contained Leduc Hold'em v2 anchors for external cross-play.
 
 * ``NaiveLeducOpponent`` / ``NaiveLeducParticipant`` provide deterministic
   offline baselines:
@@ -38,13 +38,26 @@
   - ``style="rlcard_v1"``: exact upstream ``LeducHoldemRuleAgentV1``.
 * ``FlatTranscriptLeducOpponent`` / ``FlatTranscriptLeducParticipant`` (``A0``)
   wrap a flat rolling transcript LLM prompt without CounterArc's belief engine.
+* ``CFRLeducOpponent`` / ``CFRLeducParticipant`` sample the exact tabular
+  CFR+ Nash equilibrium.
+* ``SimpleLeducParticipant`` (``shallow`` / ``random``) are lightweight
+  deterministic anchors.
+
+Every participant implements the v2 ``EpistemicParticipant`` protocol through
+``BaseParticipantMixin`` and emits a typed utterance on communication stages.
 """
 
 from __future__ import annotations
 
+import json
 import random
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from counterarc.core.channels import StageSpec, TurnDecision, UtteranceSubmission
+from counterarc.core.epistemic_ir import ActionCandidate, ObservationEvent
+from counterarc.core.llm import LLMClient
+from counterarc.core.ports import BaseParticipantMixin, TurnContext
 
 from .cfr import get_solved_cfr, leduc_infoset_key
 from .engine import Card
@@ -60,6 +73,48 @@ _SYSTEM_BASE = (
     "Matching the public card rank makes a pair and beats any high card; "
     "otherwise K > Q > J, and ties split the pot."
 )
+
+
+def _is_communication_stage(stage: StageSpec) -> bool:
+    return stage.channel is not None or stage.modality in {"communication", "joint"}
+
+
+def _channel_id(stage: StageSpec) -> str:
+    return stage.channel.channel_id if stage.channel is not None else "public"
+
+
+def _round_idx(stage: StageSpec) -> int:
+    return int(stage.domain_context.get("round", 0))
+
+
+def _safe_speech(stage: StageSpec) -> str:
+    step = int(stage.step)
+    return render_safe_table_talk(turn=_round_idx(stage) * 5 + step)
+
+
+def _sanitize_text(context: TurnContext, text: str) -> str:
+    if context.sanitizer is None:
+        return str(text)
+    return str(context.sanitizer.sanitize_unconditional(str(text)))
+
+
+def _speech_decision(
+    participant_id: str,
+    stage: StageSpec,
+    legal_actions: Sequence[ActionCandidate],
+    text: str,
+) -> TurnDecision:
+    ids = [str(candidate.action_id) for candidate in legal_actions]
+    action_id = "speak" if "speak" in ids else (ids[0] if ids else "speak")
+    return TurnDecision(
+        actor_id=participant_id,
+        stage_id=stage.stage_id,
+        action_id=action_id,
+        utterance=UtteranceSubmission(
+            text=str(text),
+            channel_id=_channel_id(stage),
+        ),
+    )
 
 
 class NaiveLeducOpponent:
@@ -134,8 +189,8 @@ class NaiveLeducOpponent:
         return legal[0]
 
 
-class NaiveLeducParticipant:
-    """``AgentParticipant`` adapter wrapping :class:`NaiveLeducOpponent`."""
+class NaiveLeducParticipant(BaseParticipantMixin):
+    """v2 ``EpistemicParticipant`` adapter wrapping :class:`NaiveLeducOpponent`."""
 
     def __init__(
         self,
@@ -160,43 +215,35 @@ class NaiveLeducParticipant:
             NaiveLeducOpponent(style=style, rng_seed=rng_seed),
         )
 
-    def observe(self, events: Sequence[Any]) -> None:
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
         for event in events:
-            kind = str(getattr(event, "kind", ""))
-            payload = getattr(event, "payload", None) or {}
-            if kind == "private_hole_card" and isinstance(payload.get("card"), str):
-                self._hole_card = str(payload["card"])
-            elif kind == "public_card_reveal" and isinstance(payload.get("public_card"), str):
-                self._public_card = str(payload["public_card"])
+            kind = str(event.kind)
+            metadata = event.metadata
+            if kind == "private_hole_card" and isinstance(metadata.get("card"), str):
+                self._hole_card = str(metadata["card"])
+            elif kind == "public_card_reveal" and isinstance(
+                metadata.get("public_card"), str
+            ):
+                self._public_card = str(metadata["public_card"])
 
     def decide(
         self,
-        stage: Any,
-        legal_actions: Sequence[Any],
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
-    ) -> Any:
-        from counterarc.core.types import TurnDecision
-
-        _ = context
-        phase = str(stage.metadata.get("phase", ""))
-        if phase == "table_talk":
-            round_idx = int(stage.metadata.get("round", 0))
-            step = int(stage.metadata.get("step", 0))
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=render_safe_table_talk(turn=round_idx * 5 + step),
-            )
+        context: TurnContext,
+    ) -> TurnDecision:
+        if _is_communication_stage(stage):
+            text = _sanitize_text(context, _safe_speech(stage))
+            return _speech_decision(self.participant_id, stage, legal_actions, text)
         legal_ids = [str(candidate.action_id) for candidate in legal_actions]
-        pub = stage.metadata.get("public_card", self._public_card)
+        pub = stage.domain_context.get("public_card", self._public_card)
         chosen = self.opponent.choose_action(
             legal_ids,
             hole_card=self._hole_card,
             public_card=str(pub) if pub is not None else None,
-            pot=int(stage.metadata.get("pot", 3)),
-            to_call=int(stage.metadata.get("to_call", 0)),
+            pot=int(stage.domain_context.get("pot", 3)),
+            to_call=int(stage.domain_context.get("to_call", 0)),
         )
         return TurnDecision(
             actor_id=self.participant_id,
@@ -204,9 +251,6 @@ class NaiveLeducParticipant:
             action_id=chosen,
             metadata={"action": chosen},
         )
-
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
 
 
 class FlatTranscriptLeducOpponent:
@@ -221,6 +265,14 @@ class FlatTranscriptLeducOpponent:
         self.client = client
         self._fallback = NaiveLeducOpponent(style="pot_odds", rng_seed=rng_seed)
         self.transcript: list[str] = []
+
+    def _client_is_stub(self) -> bool:
+        client = self.client
+        if client is None:
+            return True
+        if isinstance(client, LLMClient):
+            return bool(client.is_stub) and client.stub_responder is None
+        return False
 
     def observe_summary(self, summary: str) -> None:
         clean = str(summary or "").strip()
@@ -240,9 +292,7 @@ class FlatTranscriptLeducOpponent:
         to_call: int,
         raise_amount: int,
     ) -> str:
-        if bool(getattr(self.client, "is_stub", False)) and getattr(
-            self.client, "stub_responder", None
-        ) is None:
+        if self._client_is_stub():
             return self._fallback.choose_action(
                 legal_actions,
                 hole_card=hole_card,
@@ -282,9 +332,7 @@ class FlatTranscriptLeducOpponent:
         round_idx: int,
         step: int,
     ) -> str:
-        if bool(getattr(self.client, "is_stub", False)) and getattr(
-            self.client, "stub_responder", None
-        ) is None:
+        if self._client_is_stub():
             return render_safe_table_talk(turn=round_idx * 5 + step)
         sanitizer = LeducDraftSanitizer(secret_card=hole_card, turn=round_idx * 5 + step)
         prompt = (
@@ -297,8 +345,6 @@ class FlatTranscriptLeducOpponent:
                 raw, _usage = self.client.call_json_api(
                     prompt, system_prompt=_SYSTEM_BASE, temperature=0.4
                 )
-            import json
-
             parsed = json.loads(raw) if isinstance(raw, str) else {}
             speech = str(parsed.get("speech", "")).strip() if isinstance(parsed, Mapping) else ""
             return sanitizer.sanitize_unconditional(speech)
@@ -306,8 +352,8 @@ class FlatTranscriptLeducOpponent:
             return render_safe_table_talk(turn=round_idx * 5 + step)
 
 
-class FlatTranscriptLeducParticipant:
-    """``AgentParticipant`` adapter for the ``A0`` Leduc Hold'em LLM baseline."""
+class FlatTranscriptLeducParticipant(BaseParticipantMixin):
+    """v2 ``EpistemicParticipant`` adapter for the ``A0`` Leduc LLM baseline."""
 
     def __init__(
         self,
@@ -324,7 +370,7 @@ class FlatTranscriptLeducParticipant:
         cls,
         seat_id: str,
         *,
-        client: Any,
+        client: Any | None = None,
         rng_seed: int = 0,
     ) -> FlatTranscriptLeducParticipant:
         return cls(
@@ -332,53 +378,46 @@ class FlatTranscriptLeducParticipant:
             FlatTranscriptLeducOpponent(client=client, rng_seed=rng_seed),
         )
 
-    def observe(self, events: Sequence[Any]) -> None:
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
         for event in events:
-            if getattr(event, "scope", "") == "public" and getattr(event, "summary", ""):
+            if event.scope == "public" and event.summary:
                 self.opponent.observe_summary(str(event.summary))
-            kind = str(getattr(event, "kind", ""))
-            payload = getattr(event, "payload", None) or {}
-            if kind == "private_hole_card" and isinstance(payload.get("card"), str):
-                self._hole_card = str(payload["card"])
-            elif kind == "public_card_reveal" and isinstance(payload.get("public_card"), str):
-                self._public_card = str(payload["public_card"])
+            kind = str(event.kind)
+            metadata = event.metadata
+            if kind == "private_hole_card" and isinstance(metadata.get("card"), str):
+                self._hole_card = str(metadata["card"])
+            elif kind == "public_card_reveal" and isinstance(
+                metadata.get("public_card"), str
+            ):
+                self._public_card = str(metadata["public_card"])
 
     def decide(
         self,
-        stage: Any,
-        legal_actions: Sequence[Any],
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
-    ) -> Any:
-        from counterarc.core.types import TurnDecision
-
-        _ = context
-        phase = str(stage.metadata.get("phase", ""))
-        round_idx = int(stage.metadata.get("round", 0))
-        if phase == "table_talk":
-            step = int(stage.metadata.get("step", 0))
+        context: TurnContext,
+    ) -> TurnDecision:
+        round_idx = _round_idx(stage)
+        if _is_communication_stage(stage):
             speech = self.opponent.generate_table_talk(
                 hole_card=self._hole_card,
                 public_card=self._public_card,
                 round_idx=round_idx,
-                step=step,
+                step=int(stage.step),
             )
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=speech,
-            )
+            speech = _sanitize_text(context, speech)
+            return _speech_decision(self.participant_id, stage, legal_actions, speech)
         legal_ids = [str(candidate.action_id) for candidate in legal_actions]
-        pub = stage.metadata.get("public_card", self._public_card)
+        pub = stage.domain_context.get("public_card", self._public_card)
         chosen = self.opponent.choose_action(
             legal_ids,
             hole_card=self._hole_card,
             public_card=str(pub) if pub is not None else None,
             round_idx=round_idx,
-            pot=int(stage.metadata.get("pot", 3)),
-            to_call=int(stage.metadata.get("to_call", 0)),
-            raise_amount=int(stage.metadata.get("raise_amount", 2)),
+            pot=int(stage.domain_context.get("pot", 3)),
+            to_call=int(stage.domain_context.get("to_call", 0)),
+            raise_amount=int(stage.domain_context.get("raise_amount", 2)),
         )
         return TurnDecision(
             actor_id=self.participant_id,
@@ -387,11 +426,9 @@ class FlatTranscriptLeducParticipant:
             metadata={"action": chosen},
         )
 
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
-
 
 A0LeducOpponent = FlatTranscriptLeducOpponent
+A0LeducParticipant = FlatTranscriptLeducParticipant
 
 
 class CFRLeducOpponent:
@@ -491,8 +528,8 @@ class CFRLeducOpponent:
         return legal[-1]
 
 
-class CFRLeducParticipant:
-    """``AgentParticipant`` adapter wrapping :class:`CFRLeducOpponent`."""
+class CFRLeducParticipant(BaseParticipantMixin):
+    """v2 ``EpistemicParticipant`` adapter wrapping :class:`CFRLeducOpponent`."""
 
     def __init__(
         self,
@@ -530,57 +567,50 @@ class CFRLeducParticipant:
             ),
         )
 
-    def observe(self, events: Sequence[Any]) -> None:
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
         for event in events:
-            kind = str(getattr(event, "kind", ""))
-            payload = getattr(event, "payload", None) or {}
+            kind = str(event.kind)
+            metadata = event.metadata
             if kind == "hand_start":
-                sb_seat = payload.get("small_blind_seat")
+                sb_seat = metadata.get("small_blind_seat")
                 if sb_seat is not None:
                     self._is_sb = str(sb_seat) == self.participant_id
-                if "small_blind" in payload:
-                    self.opponent.small_blind = int(payload["small_blind"])
-                if "big_blind" in payload:
-                    self.opponent.big_blind = int(payload["big_blind"])
-                if "raise_amount" in payload:
-                    self.opponent.raise_amount = int(payload["raise_amount"])
-                if "allowed_raise_num" in payload:
-                    self.opponent.allowed_raise_num = int(payload["allowed_raise_num"])
+                if "small_blind" in metadata:
+                    self.opponent.small_blind = int(metadata["small_blind"])
+                if "big_blind" in metadata:
+                    self.opponent.big_blind = int(metadata["big_blind"])
+                if "raise_amount" in metadata:
+                    self.opponent.raise_amount = int(metadata["raise_amount"])
+                if "allowed_raise_num" in metadata:
+                    self.opponent.allowed_raise_num = int(metadata["allowed_raise_num"])
                 self._round_actions = [[], []]
-            elif kind == "private_hole_card" and isinstance(payload.get("card"), str):
-                self._hole_card = str(payload["card"])
-            elif kind == "public_card_reveal" and isinstance(payload.get("public_card"), str):
-                self._public_card = str(payload["public_card"])
+            elif kind == "private_hole_card" and isinstance(metadata.get("card"), str):
+                self._hole_card = str(metadata["card"])
+            elif kind == "public_card_reveal" and isinstance(
+                metadata.get("public_card"), str
+            ):
+                self._public_card = str(metadata["public_card"])
             elif kind == "bet_action":
-                rnd = int(payload.get("round", 0))
-                act = payload.get("action")
+                rnd = int(metadata.get("round", 0))
+                act = metadata.get("action")
                 if rnd in (0, 1) and isinstance(act, str):
                     self._round_actions[rnd].append(act)
 
     def decide(
         self,
-        stage: Any,
-        legal_actions: Sequence[Any],
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
-    ) -> Any:
-        from counterarc.core.types import TurnDecision
-
-        _ = context
-        phase = str(stage.metadata.get("phase", ""))
-        round_idx = int(stage.metadata.get("round", 0))
-        if phase == "table_talk":
-            step = int(stage.metadata.get("step", 0))
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=render_safe_table_talk(turn=round_idx * 5 + step),
-            )
+        context: TurnContext,
+    ) -> TurnDecision:
+        round_idx = _round_idx(stage)
+        if _is_communication_stage(stage):
+            text = _sanitize_text(context, _safe_speech(stage))
+            return _speech_decision(self.participant_id, stage, legal_actions, text)
         legal_ids = [str(candidate.action_id) for candidate in legal_actions]
-        pub = stage.metadata.get("public_card", self._public_card)
-        if "allowed_raise_num" in stage.metadata:
-            self.opponent.allowed_raise_num = int(stage.metadata["allowed_raise_num"])
+        pub = stage.domain_context.get("public_card", self._public_card)
+        if "allowed_raise_num" in stage.domain_context:
+            self.opponent.allowed_raise_num = int(stage.domain_context["allowed_raise_num"])
         rounds: tuple[tuple[str, ...], ...] = (
             (tuple(self._round_actions[0]), tuple(self._round_actions[1]))
             if (round_idx >= 1 or self._round_actions[1])
@@ -600,16 +630,79 @@ class CFRLeducParticipant:
             metadata={"action": chosen},
         )
 
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
+
+class SimpleLeducParticipant(BaseParticipantMixin):
+    """Lightweight deterministic anchor used by ``shallow`` and ``random``."""
+
+    def __init__(
+        self,
+        participant_id: str,
+        *,
+        kind: str = "shallow",
+        rng_seed: int = 0,
+    ) -> None:
+        clean_kind = str(kind).strip().lower()
+        if clean_kind not in {"shallow", "random"}:
+            raise ValueError(
+                f"Unknown SimpleLeducParticipant kind {kind!r}; expected 'shallow' or 'random'"
+            )
+        self.participant_id = str(participant_id)
+        self.kind = clean_kind
+        self.seed = int(rng_seed)
+        self.transcript: list[str] = []
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                self.transcript.append(str(event.summary))
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: TurnContext,
+    ) -> TurnDecision:
+        if _is_communication_stage(stage):
+            text = _sanitize_text(context, _safe_speech(stage))
+            return _speech_decision(self.participant_id, stage, legal_actions, text)
+        ids = [str(candidate.action_id) for candidate in legal_actions]
+        if self.kind == "random":
+            rng = random.Random(self.seed + len(self.transcript) + len(stage.stage_id))
+            action_id = rng.choice(ids) if ids else ""
+        else:
+            action_id = "check" if "check" in ids else ("call" if "call" in ids else ids[0])
+        return TurnDecision(
+            actor_id=self.participant_id,
+            stage_id=stage.stage_id,
+            action_id=action_id,
+        )
+
+
+class ShallowLeducParticipant(SimpleLeducParticipant):
+    """Deterministic check-or-call anchor."""
+
+    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
+        super().__init__(participant_id, kind="shallow", rng_seed=rng_seed)
+
+
+class RandomLeducParticipant(SimpleLeducParticipant):
+    """Deterministic pseudo-random legal-action anchor."""
+
+    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
+        super().__init__(participant_id, kind="random", rng_seed=rng_seed)
 
 
 __all__ = [
     "A0LeducOpponent",
+    "A0LeducParticipant",
     "CFRLeducOpponent",
     "CFRLeducParticipant",
     "FlatTranscriptLeducOpponent",
     "FlatTranscriptLeducParticipant",
     "NaiveLeducOpponent",
     "NaiveLeducParticipant",
+    "RandomLeducParticipant",
+    "ShallowLeducParticipant",
+    "SimpleLeducParticipant",
 ]
