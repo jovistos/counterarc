@@ -1,4 +1,4 @@
-"""First-party Avalon environment plugin for CounterArc.
+"""First-party Avalon environment plugin for CounterArc v2.
 
 The underlying Avalon game engine and rule-based baseline opponents are adapted
 from the Avalon-LLM / AvalonBench repository (https://github.com/jonathanmli/Avalon-LLM),
@@ -22,8 +22,10 @@ from .opponents import (
     NaiveMinion,
     NaiveRuleOpponent,
     NaiveServant,
+    RandomAgentParticipant,
+    ShallowAgentParticipant,
 )
-from .plugin import EVIL_LABELS, GOOD_LABELS, AvalonEnvPlugin
+from .plugin import EVIL_LABELS, GOOD_LABELS, ROLE_ORDER, AvalonEnvPlugin
 from .presets import (
     DEFAULT_VARIANT_BY_PLAYERS,
     ROLE_VARIANTS,
@@ -65,11 +67,9 @@ __all__ = [
     "ActionParseError",
     "AssassinationOutput",
     "AvalonBasicConfig",
-    "AvalonBenchmark",
     "AvalonDraftSanitizer",
-    "AvalonEnvPlugin",
-    "AvalonSeatFactory",
     "AvalonEnvException",
+    "AvalonEnvPlugin",
     "AvalonGameEnvironment",
     "BeliefOutput",
     "DEFAULT_VARIANT_BY_PLAYERS",
@@ -87,13 +87,15 @@ __all__ = [
     "NaiveRuleOpponent",
     "NaiveServant",
     "PresetError",
+    "ROLE_ORDER",
     "ROLE_VARIANTS",
+    "RandomAgentParticipant",
     "SPLIT_DECKS",
+    "ShallowAgentParticipant",
     "TeamOutput",
     "VARIANT_NAMES",
     "VoteOutput",
     "build_split_decks",
-    "critique_report_for_scenarios",
     "fact_predicates",
     "generate_presets",
     "load_crossplay_15_presets",

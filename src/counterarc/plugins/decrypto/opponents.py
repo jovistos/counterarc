@@ -10,25 +10,32 @@
 
 """Self-contained Decrypto baseline anchors for external cross-play.
 
-* ``NaiveDecryptoOpponent`` adapts the Hungarian-assignment ``EmbeddingBaseline``
-  from ``facebookresearch/decrypto`` to run deterministically offline without
-  requiring multi-gigabyte GloVe/Word2Vec downloads (while still accepting an
-  optional CounterArc ``embedder`` for cosine-similarity matching).
-* ``FlatTranscriptDecryptoOpponent`` is the ``A0`` reference: a flat rolling
-  transcript using the upstream Decrypto role prompts and ``LLMClient``, with
-  no CounterArc memory or belief-tracking engine.
+All participants implement the v2 ``EpistemicParticipant`` port via
+``BaseParticipantMixin`` and consume typed observations/stages.  Anchors never
+import CounterArc runtime, league, critic, archive, or optimizer code.
 """
 
 from __future__ import annotations
 
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .engine import WORDLIST, Decrypto, format_code, parse_code_digits
+from counterarc.core.channels import (
+    StageSpec,
+    TurnDecision,
+    UtteranceSubmission,
+)
+from counterarc.core.epistemic_ir import (
+    ActionCandidate,
+    ObservationEvent,
+)
+from counterarc.core.ports import BaseParticipantMixin, TurnContext
+
+from .engine import WORDLIST, format_code, parse_code_digits
 from .plugin import lexical_similarity
 from .sanitizer import DecryptoDraftSanitizer, render_safe_clues
 from .schemas import DecryptoParseError, parse_guess, parse_hints
@@ -73,6 +80,75 @@ def _pair_similarity(word_a: str, word_b: str, embedder: Any | None = None) -> f
         except Exception:  # noqa: BLE001 - fall back to lexical similarity
             pass
     return lexical_similarity(word_a, word_b)
+
+
+def _is_communication_stage(stage: StageSpec) -> bool:
+    return stage.channel is not None or stage.modality in {"communication", "joint"}
+
+
+def _stage_turn(stage: StageSpec) -> int:
+    return int(stage.domain_context.get("turn", 0))
+
+
+def _channel_id(stage: StageSpec) -> str:
+    return stage.channel.channel_id if stage.channel is not None else "clue_broadcast"
+
+
+def _first_action_id(legal_actions: Sequence[ActionCandidate]) -> str:
+    if not legal_actions:
+        raise ValueError("Decrypto stage supplied no legal actions")
+    return str(legal_actions[0].action_id)
+
+
+def _speak_action_id(legal_actions: Sequence[ActionCandidate]) -> str:
+    ids = [str(candidate.action_id) for candidate in legal_actions]
+    if not ids:
+        raise ValueError("Decrypto stage supplied no legal actions")
+    return "speak" if "speak" in ids else ids[0]
+
+
+def _safe_speech_decision(
+    participant_id: str,
+    stage: StageSpec,
+    action_id: str,
+    *,
+    hints: Sequence[str] = (),
+    keywords: Sequence[str] = (),
+    turn: int = 0,
+) -> TurnDecision:
+    text = render_safe_clues(
+        hints,
+        turn=turn,
+        forbidden_keywords=keywords,
+    )
+    return TurnDecision(
+        actor_id=participant_id,
+        stage_id=stage.stage_id,
+        action_id=action_id,
+        utterance=UtteranceSubmission(text=text, channel_id=_channel_id(stage)),
+        metadata={"hints": [str(item) for item in hints]},
+    )
+
+
+class _ObservationStateMixin:
+    """Shared metadata decoding for the Decrypto anchor participants."""
+
+    _current_code: str | None
+    _hint_history: list[list[str]]
+    _latest_hints: list[str]
+
+    def _observe_metadata(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            metadata = event.metadata
+            kind = str(event.kind)
+            if kind == "secret_code" and isinstance(metadata.get("code"), str):
+                self._current_code = str(metadata["code"])
+            elif kind == "public_speech" and isinstance(metadata.get("hints"), list):
+                self._latest_hints = [str(h) for h in metadata["hints"]]
+            elif kind == "round_outcome" and isinstance(metadata.get("hint_history"), list):
+                self._hint_history = [
+                    [str(item) for item in slot] for slot in metadata["hint_history"]
+                ]
 
 
 class NaiveDecryptoOpponent:
@@ -203,8 +279,8 @@ class NaiveDecryptoOpponent:
         return self._hungarian_guess(hints, refs, legal_codes)
 
 
-class NaiveDecryptoParticipant:
-    """``AgentParticipant`` adapter wrapping :class:`NaiveDecryptoOpponent`."""
+class NaiveDecryptoParticipant(_ObservationStateMixin, BaseParticipantMixin):
+    """v2 ``EpistemicParticipant`` adapter wrapping :class:`NaiveDecryptoOpponent`."""
 
     def __init__(
         self,
@@ -220,7 +296,7 @@ class NaiveDecryptoParticipant:
     @classmethod
     def for_seat(
         cls,
-        env: Decrypto,
+        env: Any,
         seat_id: str,
         *,
         rng_seed: int = 0,
@@ -228,7 +304,8 @@ class NaiveDecryptoParticipant:
     ) -> NaiveDecryptoParticipant:
         role = str(seat_id).lower()
         # Only encoder and decoder receive the secret keywords.
-        keywords = list(env.keywords) if role in {"encoder", "decoder"} else None
+        raw_keywords = env.keywords if role in {"encoder", "decoder"} else None
+        keywords = list(raw_keywords) if raw_keywords is not None else None
         opponent = NaiveDecryptoOpponent(
             role,
             keywords=keywords,
@@ -237,47 +314,35 @@ class NaiveDecryptoParticipant:
         )
         return cls(str(seat_id), opponent)
 
-    def observe(self, events: Sequence[Any]) -> None:
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
         for event in events:
-            payload = getattr(event, "payload", None) or {}
-            kind = str(getattr(event, "kind", ""))
-            if kind == "secret_keywords" and isinstance(payload.get("keyword_list"), list):
-                self.opponent.keywords = [str(w) for w in payload["keyword_list"]]
-            elif kind == "secret_code" and isinstance(payload.get("code"), str):
-                self._current_code = str(payload["code"])
-            elif kind == "public_speech" and isinstance(payload.get("hints"), list):
-                self._latest_hints = [str(h) for h in payload["hints"]]
-            elif kind == "round_outcome" and isinstance(payload.get("hint_history"), list):
-                self._hint_history = [
-                    [str(item) for item in slot] for slot in payload["hint_history"]
-                ]
+            metadata = event.metadata
+            if event.kind == "secret_keywords" and isinstance(
+                metadata.get("keyword_list"), list
+            ):
+                self.opponent.keywords = [str(w) for w in metadata["keyword_list"]]
+        self._observe_metadata(events)
 
     def decide(
         self,
-        stage: Any,
-        legal_actions: Sequence[Any],
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
-    ) -> Any:
-        from counterarc.core.types import TurnDecision
-
+        context: TurnContext,
+    ) -> TurnDecision:
         _ = context
-        phase = str(stage.metadata.get("phase", ""))
-        turn = int(stage.metadata.get("turn", 0))
+        phase = str(stage.domain_context.get("phase", ""))
+        turn = _stage_turn(stage)
         if phase == "hint_transmission":
             code = self._current_code or "1-2-3"
             hints = self.opponent.generate_hints(code)
-            text = render_safe_clues(
-                hints,
+            return _safe_speech_decision(
+                self.participant_id,
+                stage,
+                _speak_action_id(legal_actions),
+                hints=hints,
+                keywords=self.opponent.keywords,
                 turn=turn,
-                forbidden_keywords=self.opponent.keywords,
-            )
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=text,
-                metadata={"hints": list(hints)},
             )
         if phase == "code_guess":
             legal_codes = [
@@ -285,8 +350,12 @@ class NaiveDecryptoParticipant:
                 for candidate in legal_actions
                 if str(candidate.action_id).startswith("guess:")
             ]
-            current_hints = list(stage.metadata.get("hints", self._latest_hints))
-            history = list(stage.metadata.get("hint_history", self._hint_history))
+            current_hints = list(
+                stage.domain_context.get("hints", self._latest_hints)
+            )
+            history = list(
+                stage.domain_context.get("hint_history", self._hint_history)
+            )
             chosen = self.opponent.guess_code(current_hints, history, legal_codes)
             return TurnDecision(
                 actor_id=self.participant_id,
@@ -294,14 +363,34 @@ class NaiveDecryptoParticipant:
                 action_id=f"guess:{chosen}",
                 metadata={"code": chosen},
             )
+        action_id = _first_action_id(legal_actions)
+        if _is_communication_stage(stage):
+            return _safe_speech_decision(
+                self.participant_id,
+                stage,
+                action_id,
+                keywords=self.opponent.keywords,
+                turn=turn,
+            )
         return TurnDecision(
             actor_id=self.participant_id,
             stage_id=stage.stage_id,
-            action_id=str(legal_actions[0].action_id),
+            action_id=action_id,
         )
 
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
+
+def _client_uses_stub_fallback(client: Any) -> bool:
+    """True when the client is a stub without a custom responder."""
+    try:
+        is_stub = bool(client.is_stub)
+    except AttributeError:
+        return False
+    if not is_stub:
+        return False
+    try:
+        return client.stub_responder is None
+    except AttributeError:
+        return True
 
 
 class FlatTranscriptDecryptoOpponent:
@@ -333,9 +422,7 @@ class FlatTranscriptDecryptoOpponent:
                 del self.transcript[: len(self.transcript) - 60]
 
     def generate_hints(self, code: str, *, turn: int) -> tuple[str, str, str]:
-        if bool(getattr(self.client, "is_stub", False)) and getattr(
-            self.client, "stub_responder", None
-        ) is None:
+        if _client_uses_stub_fallback(self.client):
             return self._fallback.generate_hints(code)
         kw_lines = "\n".join(f"  {i + 1}: {w}" for i, w in enumerate(self.keywords))
         history_block = "\n".join(self.transcript[-16:]) or "(none yet)"
@@ -372,9 +459,7 @@ class FlatTranscriptDecryptoOpponent:
         *,
         turn: int,
     ) -> str:
-        if bool(getattr(self.client, "is_stub", False)) and getattr(
-            self.client, "stub_responder", None
-        ) is None:
+        if _client_uses_stub_fallback(self.client):
             return self._fallback.guess_code(hints, hint_history, legal_codes)
         kw_section = ""
         if self.role == "decoder" and len(self.keywords) == 4:
@@ -402,8 +487,8 @@ class FlatTranscriptDecryptoOpponent:
             return self._fallback.guess_code(hints, hint_history, legal_codes)
 
 
-class FlatTranscriptDecryptoParticipant:
-    """``AgentParticipant`` adapter for the ``A0`` Decrypto LLM baseline."""
+class FlatTranscriptDecryptoParticipant(_ObservationStateMixin, BaseParticipantMixin):
+    """v2 ``EpistemicParticipant`` adapter for the ``A0`` Decrypto LLM baseline."""
 
     def __init__(
         self,
@@ -419,14 +504,15 @@ class FlatTranscriptDecryptoParticipant:
     @classmethod
     def for_seat(
         cls,
-        env: Decrypto,
+        env: Any,
         seat_id: str,
         *,
         client: Any,
         rng_seed: int = 0,
     ) -> FlatTranscriptDecryptoParticipant:
         role = str(seat_id).lower()
-        keywords = list(env.keywords) if role in {"encoder", "decoder"} else None
+        raw_keywords = env.keywords if role in {"encoder", "decoder"} else None
+        keywords = list(raw_keywords) if raw_keywords is not None else None
         opponent = FlatTranscriptDecryptoOpponent(
             role,
             client=client,
@@ -435,50 +521,38 @@ class FlatTranscriptDecryptoParticipant:
         )
         return cls(str(seat_id), opponent)
 
-    def observe(self, events: Sequence[Any]) -> None:
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
         for event in events:
-            payload = getattr(event, "payload", None) or {}
-            kind = str(getattr(event, "kind", ""))
-            if getattr(event, "scope", "") == "public" and getattr(event, "summary", ""):
+            if event.scope == "public" and event.summary:
                 self.opponent.observe_summary(str(event.summary))
-            if kind == "secret_keywords" and isinstance(payload.get("keyword_list"), list):
-                self.opponent.keywords = [str(w) for w in payload["keyword_list"]]
+            metadata = event.metadata
+            if event.kind == "secret_keywords" and isinstance(
+                metadata.get("keyword_list"), list
+            ):
+                self.opponent.keywords = [str(w) for w in metadata["keyword_list"]]
                 self.opponent._fallback.keywords = list(self.opponent.keywords)
-            elif kind == "secret_code" and isinstance(payload.get("code"), str):
-                self._current_code = str(payload["code"])
-            elif kind == "public_speech" and isinstance(payload.get("hints"), list):
-                self._latest_hints = [str(h) for h in payload["hints"]]
-            elif kind == "round_outcome" and isinstance(payload.get("hint_history"), list):
-                self._hint_history = [
-                    [str(item) for item in slot] for slot in payload["hint_history"]
-                ]
+        self._observe_metadata(events)
 
     def decide(
         self,
-        stage: Any,
-        legal_actions: Sequence[Any],
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, object] | None = None,
-    ) -> Any:
-        from counterarc.core.types import TurnDecision
-
+        context: TurnContext,
+    ) -> TurnDecision:
         _ = context
-        phase = str(stage.metadata.get("phase", ""))
-        turn = int(stage.metadata.get("turn", 0))
+        phase = str(stage.domain_context.get("phase", ""))
+        turn = _stage_turn(stage)
         if phase == "hint_transmission":
             code = self._current_code or "1-2-3"
             hints = self.opponent.generate_hints(code, turn=turn)
-            text = render_safe_clues(
-                hints,
+            return _safe_speech_decision(
+                self.participant_id,
+                stage,
+                _speak_action_id(legal_actions),
+                hints=hints,
+                keywords=self.opponent.keywords,
                 turn=turn,
-                forbidden_keywords=self.opponent.keywords,
-            )
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=text,
-                metadata={"hints": list(hints)},
             )
         if phase == "code_guess":
             legal_codes = [
@@ -486,23 +560,108 @@ class FlatTranscriptDecryptoParticipant:
                 for candidate in legal_actions
                 if str(candidate.action_id).startswith("guess:")
             ]
-            current_hints = list(stage.metadata.get("hints", self._latest_hints))
-            history = list(stage.metadata.get("hint_history", self._hint_history))
-            chosen = self.opponent.guess_code(current_hints, history, legal_codes, turn=turn)
+            current_hints = list(
+                stage.domain_context.get("hints", self._latest_hints)
+            )
+            history = list(
+                stage.domain_context.get("hint_history", self._hint_history)
+            )
+            chosen = self.opponent.guess_code(
+                current_hints, history, legal_codes, turn=turn
+            )
             return TurnDecision(
                 actor_id=self.participant_id,
                 stage_id=stage.stage_id,
                 action_id=f"guess:{chosen}",
                 metadata={"code": chosen},
             )
+        action_id = _first_action_id(legal_actions)
+        if _is_communication_stage(stage):
+            return _safe_speech_decision(
+                self.participant_id,
+                stage,
+                action_id,
+                keywords=self.opponent.keywords,
+                turn=turn,
+            )
         return TurnDecision(
             actor_id=self.participant_id,
             stage_id=stage.stage_id,
-            action_id=str(legal_actions[0].action_id),
+            action_id=action_id,
         )
 
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
+
+class SimpleDecryptoParticipant(BaseParticipantMixin):
+    """Lightweight deterministic anchor (``shallow`` or ``random``)."""
+
+    def __init__(
+        self,
+        participant_id: str,
+        kind: str = "shallow",
+        seed: int = 0,
+    ) -> None:
+        self.participant_id = str(participant_id)
+        self.kind = str(kind).lower()
+        self.seed = int(seed)
+        self.transcript: list[str] = []
+        self._choices = 0
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                self.transcript.append(str(event.summary))
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: TurnContext,
+    ) -> TurnDecision:
+        _ = context
+        ids = [str(candidate.action_id) for candidate in legal_actions]
+        if not ids:
+            raise ValueError("Decrypto stage supplied no legal actions")
+        phase = str(stage.domain_context.get("phase", ""))
+        turn = _stage_turn(stage)
+        if phase == "hint_transmission":
+            return _safe_speech_decision(
+                self.participant_id,
+                stage,
+                _speak_action_id(legal_actions),
+                turn=turn,
+            )
+        if self.kind == "random":
+            rng = random.Random(
+                self.seed + len(self.transcript) + self._choices + len(stage.stage_id)
+            )
+            self._choices += 1
+            action_id = rng.choice(ids)
+        else:
+            action_id = ids[0]
+        if _is_communication_stage(stage):
+            return _safe_speech_decision(
+                self.participant_id, stage, action_id, turn=turn
+            )
+        return TurnDecision(
+            actor_id=self.participant_id,
+            stage_id=stage.stage_id,
+            action_id=action_id,
+        )
+
+
+class ShallowDecryptoParticipant(SimpleDecryptoParticipant):
+    """First-legal-action deterministic baseline."""
+
+    def __init__(self, participant_id: str, *, seed: int = 0) -> None:
+        super().__init__(participant_id, "shallow", seed)
+
+
+class RandomDecryptoParticipant(SimpleDecryptoParticipant):
+    """Deterministic pseudo-random legal-action baseline."""
+
+    def __init__(self, participant_id: str, *, seed: int = 0) -> None:
+        super().__init__(participant_id, "random", seed)
 
 
 A0DecryptoOpponent = FlatTranscriptDecryptoOpponent
@@ -513,4 +672,7 @@ __all__ = [
     "FlatTranscriptDecryptoParticipant",
     "NaiveDecryptoOpponent",
     "NaiveDecryptoParticipant",
+    "RandomDecryptoParticipant",
+    "ShallowDecryptoParticipant",
+    "SimpleDecryptoParticipant",
 ]

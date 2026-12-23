@@ -552,82 +552,113 @@ A0Opponent = FlatTranscriptLLMOpponent
 __all__ = [
     "A0Opponent",
     "FlatSummaryLLMOpponent",
+    "FlatTranscriptAgentParticipant",
     "FlatTranscriptLLMOpponent",
+    "NaiveAgentParticipant",
     "NaiveAssassin",
     "NaiveMerlin",
     "NaiveMinion",
     "NaiveRuleOpponent",
     "NaiveServant",
+    "RandomAgentParticipant",
+    "ShallowAgentParticipant",
 ]
 
 
-# -- AgentParticipant adapters used by the universal match driver ----------
-from counterarc.core.types import (  # noqa: E402 - adapters live with baselines
-    ActionCandidate,
-    ObservationEvent,
-    StageSpec,
-    TurnDecision,
-)
+# -- EpistemicParticipant v2 adapters used by the universal match driver ----
+from counterarc.core.channels import StageSpec, TurnDecision, UtteranceSubmission  # noqa: E402
+from counterarc.core.epistemic_ir import ActionCandidate, ObservationEvent  # noqa: E402
+from counterarc.core.ports import BaseParticipantMixin, TurnContext  # noqa: E402
 
 
-class _AvalonOpponentParticipant:
-    """Mixin translating universal stages into baseline policy calls."""
+def _stage_phase(stage: StageSpec) -> str:
+    return str(stage.domain_context.get("phase", ""))
 
-    participant_id: str
 
-    def _phase(self, stage: StageSpec) -> str:
-        return str(stage.metadata.get("phase", ""))
+def _stage_team(stage: StageSpec) -> frozenset[int]:
+    raw = stage.domain_context.get("team") or ()
+    if isinstance(raw, str):
+        raw = (raw,)
+    members: set[int] = set()
+    for member in raw:
+        text = str(member)
+        members.add(
+            int(text.replace("seat_", ""))
+            if text.startswith("seat_")
+            else int(text)
+        )
+    return frozenset(members)
 
-    def _team_from_stage(self, stage: StageSpec) -> frozenset[int]:
-        raw = stage.metadata.get("team") or ()
-        if raw and isinstance(raw, str):
-            return frozenset({int(raw.replace("seat_", ""))})
-        members: set[int] = set()
-        for member in raw:
-            text = str(member)
-            members.add(int(text.replace("seat_", "")) if text.startswith("seat_") else int(text))
-        return frozenset(members)
 
-    def _decide_phase(
-        self,
-        policy: NaiveRuleOpponent,
-        stage: StageSpec,
-        legal_actions: Sequence[ActionCandidate],
-        context: Mapping[str, Any] | None,
-    ) -> str:
-        _ = context
-        legal_ids = {str(candidate.action_id) for candidate in legal_actions}
-        phase = self._phase(stage)
-        quest = int(stage.metadata.get("quest", int(policy.env.turn)))
-        if phase == "discussion":
-            return "speak" if "speak" in legal_ids else next(iter(legal_ids), "")
-        if phase == "team_proposal":
-            proposal = sorted(int(member) for member in policy.propose_team(quest))
-            action_id = "propose:" + ",".join(str(member) for member in proposal)
-            return action_id if action_id in legal_ids else next(iter(legal_ids), "")
-        if phase == "team_vote":
-            team = self._team_from_stage(stage)
-            ballot = int(policy.vote_on_team(team, quest))
-            action_id = "approve" if ballot else "reject"
-            return action_id if action_id in legal_ids else next(iter(legal_ids), "")
-        if phase == "quest_vote":
-            team = self._team_from_stage(stage)
-            card = int(policy.vote_on_mission(team, quest))
-            action_id = "pass" if card else "fail"
-            return action_id if action_id in legal_ids else next(iter(legal_ids), "")
-        if phase == "assassination":
-            target = int(policy.assassinate())
-            action_id = f"target:seat_{target}"
-            if action_id in legal_ids:
-                return action_id
-            for candidate_id in legal_ids:
-                if candidate_id.endswith(f":seat_{target}") or candidate_id.endswith(f":{target}"):
-                    return candidate_id
-            return next(iter(legal_ids), "")
+def _is_communication_stage(stage: StageSpec) -> bool:
+    return stage.channel is not None or stage.modality in {"communication", "joint"}
+
+
+def _channel_id(stage: StageSpec) -> str:
+    return stage.channel.channel_id if stage.channel is not None else "discussion"
+
+
+def _anchor_speech(stage: StageSpec) -> str:
+    _ = stage
+    return "I will follow the public record and judge every team by its ballots and task outcomes."
+
+
+def _decision(
+    participant_id: str,
+    stage: StageSpec,
+    action_id: str,
+    text: str = "",
+) -> TurnDecision:
+    utterance = (
+        UtteranceSubmission(text=text, channel_id=_channel_id(stage))
+        if _is_communication_stage(stage) and text
+        else None
+    )
+    return TurnDecision(
+        actor_id=participant_id,
+        stage_id=stage.stage_id,
+        action_id=action_id,
+        utterance=utterance,
+    )
+
+
+def _decide_phase(
+    policy: NaiveRuleOpponent,
+    stage: StageSpec,
+    legal_actions: Sequence[ActionCandidate],
+) -> str:
+    legal_ids = {str(candidate.action_id) for candidate in legal_actions}
+    phase = _stage_phase(stage)
+    quest = int(stage.domain_context.get("quest", int(policy.env.turn)))
+    if phase == "discussion":
+        return "speak" if "speak" in legal_ids else next(iter(legal_ids), "")
+    if phase == "team_proposal":
+        proposal = sorted(int(member) for member in policy.propose_team(quest))
+        action_id = "propose:" + ",".join(str(member) for member in proposal)
+        return action_id if action_id in legal_ids else next(iter(legal_ids), "")
+    if phase == "team_vote":
+        team = _stage_team(stage)
+        ballot = int(policy.vote_on_team(team, quest))
+        action_id = "approve" if ballot else "reject"
+        return action_id if action_id in legal_ids else next(iter(legal_ids), "")
+    if phase == "quest_vote":
+        team = _stage_team(stage)
+        card = int(policy.vote_on_mission(team, quest))
+        action_id = "pass" if card else "fail"
+        return action_id if action_id in legal_ids else next(iter(legal_ids), "")
+    if phase == "assassination":
+        target = int(policy.assassinate())
+        action_id = f"target:seat_{target}"
+        if action_id in legal_ids:
+            return action_id
+        for candidate_id in legal_ids:
+            if candidate_id.endswith(f":seat_{target}") or candidate_id.endswith(f":{target}"):
+                return candidate_id
         return next(iter(legal_ids), "")
+    return next(iter(legal_ids), "")
 
 
-class NaiveAgentParticipant(_AvalonOpponentParticipant):
+class NaiveAgentParticipant(BaseParticipantMixin):
     """Protocol-compatible adapter around :class:`NaiveRuleOpponent`."""
 
     def __init__(self, opponent: NaiveRuleOpponent, *, participant_id: str | None = None) -> None:
@@ -651,6 +682,25 @@ class NaiveAgentParticipant(_AvalonOpponentParticipant):
             if event.scope == "public" and event.summary:
                 if not self.transcript or self.transcript[-1] != event.summary:
                     self.transcript.append(event.summary)
+            if event.kind == "quest_outcome":
+                raw_team = event.metadata.get("team") or ()
+                team_indices: list[int] = []
+                for member in raw_team:
+                    text = str(member)
+                    try:
+                        team_indices.append(
+                            int(text.replace("seat_", ""))
+                            if text.startswith("seat_")
+                            else int(text)
+                        )
+                    except ValueError:
+                        continue
+                if team_indices:
+                    self.opponent.observe_mission(
+                        frozenset(team_indices),
+                        int(event.metadata.get("quest", 0)),
+                        int(event.metadata.get("num_fails", 0)),
+                    )
         self.opponent.history = list(self.transcript[-32:])
 
     def decide(
@@ -658,24 +708,17 @@ class NaiveAgentParticipant(_AvalonOpponentParticipant):
         stage: StageSpec,
         legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, Any] | None = None,
+        context: TurnContext,
     ) -> TurnDecision:
-        action_id = self._decide_phase(self.opponent, stage, legal_actions, context)
-        public_text = ""
-        if self._phase(stage) == "discussion":
-            public_text = self.opponent.discuss(stage.stage_id)
-        return TurnDecision(
-            actor_id=self.participant_id,
-            stage_id=stage.stage_id,
-            action_id=action_id,
-            public_text=public_text,
-        )
-
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
+        _ = context
+        action_id = _decide_phase(self.opponent, stage, legal_actions)
+        text = ""
+        if _is_communication_stage(stage):
+            text = self.opponent.discuss(stage.stage_id) or _anchor_speech(stage)
+        return _decision(self.participant_id, stage, action_id, text)
 
 
-class FlatTranscriptAgentParticipant(_AvalonOpponentParticipant):
+class FlatTranscriptAgentParticipant(BaseParticipantMixin):
     """Protocol-compatible adapter around the flat-transcript ``A0`` anchor."""
 
     def __init__(
@@ -711,32 +754,30 @@ class FlatTranscriptAgentParticipant(_AvalonOpponentParticipant):
         stage: StageSpec,
         legal_actions: Sequence[ActionCandidate],
         *,
-        context: Mapping[str, Any] | None = None,
+        context: TurnContext,
     ) -> TurnDecision:
         _ = context
-        phase = self._phase(stage)
+        phase = _stage_phase(stage)
         legal_ids = {str(candidate.action_id) for candidate in legal_actions}
+        text = ""
+        quest = int(stage.domain_context.get("quest", 0))
         if phase == "discussion":
-            return TurnDecision(
-                actor_id=self.participant_id,
-                stage_id=stage.stage_id,
-                action_id="speak",
-                public_text=self.opponent.discuss(stage.stage_id),
-            )
-        if phase == "team_proposal":
+            action_id = "speak" if "speak" in legal_ids else next(iter(legal_ids), "")
+        elif phase == "team_proposal":
             proposal = sorted(
-                int(member)
-                for member in self.opponent.propose_team(
-                    int(stage.metadata.get("quest", 0))
-                )
+                int(member) for member in self.opponent.propose_team(quest)
             )
             action_id = "propose:" + ",".join(str(member) for member in proposal)
         elif phase == "team_vote":
-            team = self._team_from_stage(stage)
-            action_id = "approve" if self.opponent.vote_on_team(team, int(stage.metadata.get("quest", 0))) else "reject"
+            team = _stage_team(stage)
+            action_id = (
+                "approve" if self.opponent.vote_on_team(team, quest) else "reject"
+            )
         elif phase == "quest_vote":
-            team = self._team_from_stage(stage)
-            action_id = "pass" if self.opponent.vote_on_mission(team, int(stage.metadata.get("quest", 0))) else "fail"
+            team = _stage_team(stage)
+            action_id = (
+                "pass" if self.opponent.vote_on_mission(team, quest) else "fail"
+            )
         elif phase == "assassination":
             target = int(self.opponent.assassinate())
             action_id = f"target:seat_{target}"
@@ -744,17 +785,73 @@ class FlatTranscriptAgentParticipant(_AvalonOpponentParticipant):
             action_id = next(iter(legal_ids), "")
         if action_id not in legal_ids:
             action_id = next(iter(legal_ids), "")
-        return TurnDecision(
-            actor_id=self.participant_id,
-            stage_id=stage.stage_id,
-            action_id=action_id,
-        )
-
-    def finish_match(self, seat_metrics: Any) -> None:
-        _ = seat_metrics
+        if _is_communication_stage(stage):
+            text = self.opponent.discuss(stage.stage_id) or _anchor_speech(stage)
+        return _decision(self.participant_id, stage, action_id, text)
 
 
-__all__ += [
-    "FlatTranscriptAgentParticipant",
-    "NaiveAgentParticipant",
-]
+class ShallowAgentParticipant(BaseParticipantMixin):
+    """Deterministic shallow heuristic anchor (follows public defaults)."""
+
+    def __init__(self, participant_id: str, *, seed: int = 0) -> None:
+        self.participant_id = str(participant_id)
+        self.seed = int(seed)
+        self.transcript: list[str] = []
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                self.transcript.append(event.summary)
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: TurnContext,
+    ) -> TurnDecision:
+        _ = context
+        phase = _stage_phase(stage)
+        ids = [str(candidate.action_id) for candidate in legal_actions]
+        if phase == "discussion":
+            action_id = "speak" if "speak" in ids else (ids[0] if ids else "")
+        elif phase == "team_proposal":
+            action_id = ids[0] if ids else ""
+        elif phase == "team_vote":
+            action_id = "approve" if "approve" in ids else (ids[0] if ids else "")
+        elif phase == "quest_vote":
+            action_id = "pass" if "pass" in ids else (ids[0] if ids else "")
+        elif phase == "assassination":
+            action_id = ids[0] if ids else ""
+        else:
+            action_id = ids[0] if ids else ""
+        text = _anchor_speech(stage) if _is_communication_stage(stage) else ""
+        return _decision(self.participant_id, stage, action_id, text)
+
+
+class RandomAgentParticipant(BaseParticipantMixin):
+    """Seeded uniform-random anchor over the supplied legal action ids."""
+
+    def __init__(self, participant_id: str, *, seed: int = 0) -> None:
+        self.participant_id = str(participant_id)
+        self.seed = int(seed)
+        self.transcript: list[str] = []
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None:
+        for event in events:
+            if event.scope == "public" and event.summary:
+                self.transcript.append(event.summary)
+
+    def decide(
+        self,
+        stage: StageSpec,
+        legal_actions: Sequence[ActionCandidate],
+        *,
+        context: TurnContext,
+    ) -> TurnDecision:
+        _ = context
+        ids = [str(candidate.action_id) for candidate in legal_actions]
+        rng = random.Random(self.seed + len(self.transcript) + len(stage.stage_id))
+        action_id = rng.choice(ids) if ids else ""
+        text = _anchor_speech(stage) if _is_communication_stage(stage) else ""
+        return _decision(self.participant_id, stage, action_id, text)
