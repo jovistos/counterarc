@@ -112,7 +112,12 @@ def test_suite_crossplay_is_bit_identical_across_concurrency() -> None:
     suite_four = BenchmarkSuite(package, client=client_four, seed=3, concurrency=4)
     summary_one = suite_one.run_crossplay(GEN0_GENOME, presets)
     summary_four = suite_four.run_crossplay(GEN0_GENOME, presets)
-    assert summary_one.as_dict() == summary_four.as_dict()
+    d_one = summary_one.as_dict()
+    d_four = summary_four.as_dict()
+    # Wall-clock timing naturally varies with thread pool scheduling.
+    d_one.pop("wall_time_s_per_deal", None)
+    d_four.pop("wall_time_s_per_deal", None)
+    assert d_one == d_four
     usage_one = suite_one.last_compute_usage["total"]
     usage_four = suite_four.last_compute_usage["total"]
     for key in ("prompt_tokens", "completion_tokens", "total_tokens", "api_calls"):

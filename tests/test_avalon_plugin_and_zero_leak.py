@@ -678,3 +678,62 @@ def test_naive_agent_participant_updates_beliefs_on_quest_outcome() -> None:
     )
     assert servant.opponent.player_side_probabilities != before
     assert all(len(team) == 3 for team in servant.opponent.team_preferences)
+
+
+def test_evil_surrender_terminal_utility_and_assassination_p_merlin() -> None:
+    env = _env(
+        role_names=["Servant", "Assassin", "Servant", "Merlin", "Minion"],
+        quest_leader=0,
+    )
+    # Two clean successes: Quest 3 is match point for Good.
+    env.env.quest_results = [True, True]
+    env.env.turn = 2
+    env.env.round = 0
+    env.env.phase = 0
+    # seat_1 (Assassin) knows {seat_0, seat_2} are both Good (0 evil).
+    proposal_stage = env._build_proposal_stage(1)
+    assert proposal_stage is not None
+    # Use direct branch helper to verify surrender utility strictly below 0.0 (-0.05).
+    surrender_branches = env._proposal_branches(
+        actor="seat_1",
+        team=("seat_0", "seat_2"),
+        approval_probability=1.0,
+    )
+    approved_prop = next(b for b in surrender_branches if b.outcome == "approved")
+    assert approved_prop.terminal is True
+    assert approved_prop.terminal_utility == pytest.approx(-0.05)
+
+    vote_branches = env._vote_branches(
+        actor="seat_1",
+        team=("seat_0", "seat_2"),
+        approved_action=True,
+        approval_probability=1.0,
+    )
+    approved_vote = next(b for b in vote_branches if b.outcome == "approved")
+    assert approved_vote.terminal is True
+    assert approved_vote.terminal_utility == pytest.approx(-0.05)
+
+    # Assassination targets carry belief-view p_merlin as terminal_utility.
+    env.env.phase = 3
+    assassination_stage = env.current_stage()
+    assert assassination_stage is not None
+    assassin = assassination_stage.actor_ids[0]
+
+    class _MockBeliefView:
+        def prob_subset_count(self, entities, labels, *, min_count=0, max_count=None, space="focal"):
+            _ = (labels, min_count, max_count, space)
+            return {"seat_0": 0.1, "seat_2": 0.25, "seat_3": 0.65}.get(entities[0], 0.0)
+
+        def marginals(self, space="focal"):
+            _ = space
+            return {}
+
+        def group_marginals(self, group_id, space="focal"):
+            _ = (group_id, space)
+            return {}
+
+    shots = env.legal_actions(assassin, assassination_stage, belief_view=_MockBeliefView())
+    by_id = {c.action_id: c for c in shots}
+    assert by_id["target:seat_3"].outcome_branches[0].terminal_utility == pytest.approx(0.65)
+    assert by_id["target:seat_2"].outcome_branches[0].terminal_utility == pytest.approx(0.25)
+    assert by_id["target:seat_0"].outcome_branches[0].terminal_utility == pytest.approx(0.10)

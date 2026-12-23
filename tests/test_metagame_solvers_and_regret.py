@@ -406,6 +406,18 @@ def test_meta_game_league_running_mean_uses_counts_and_transpose_opponent() -> N
         },
     )
     assert asymmetric.payoffs_by_faction["alpha"][0, 1] == pytest.approx(0.8)
-    assert asymmetric.payoffs_by_faction["alpha"][1, 0] == pytest.approx(0.2)
+    assert asymmetric.counts_by_faction["alpha"][1, 0] == 0
     assert asymmetric.payoffs_by_faction["beta"][0, 1] == pytest.approx(0.4)
+    assert asymmetric.counts_by_faction["beta"][1, 0] == 0
+    # Only when naive is evaluated as focal in alpha/beta are its entries filled.
+    asymmetric.record_evaluation(
+        focal_policy_id="naive",
+        opponent_policy_id="candidate",
+        candidate_by_faction={
+            "alpha": _FakeAggregate(0.2, 0.0),
+            "beta": _FakeAggregate(0.9, 0.0),
+        },
+        opponent_mean_normalized_utility=0.5,
+    )
+    assert asymmetric.payoffs_by_faction["alpha"][1, 0] == pytest.approx(0.2)
     assert asymmetric.payoffs_by_faction["beta"][1, 0] == pytest.approx(0.9)

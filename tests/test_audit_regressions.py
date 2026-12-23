@@ -345,7 +345,8 @@ def test_runner_anticipher_gate_uses_candidate_public_speech_only(
         for rotation in private_deal.rotations
         if rotation.candidate_faction == "alpha"
     )
-    assert alpha_rotation.anti_cipher.violations == ("suppressed_mandatory_speech",)
+    assert "suppressed_mandatory_speech" in alpha_rotation.anti_cipher.violations
+    assert "group:too_few_words" in alpha_rotation.anti_cipher.violations
     assert alpha_rotation.anti_cipher.passed is False
 
 
