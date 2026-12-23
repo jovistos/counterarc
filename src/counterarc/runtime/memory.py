@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
@@ -21,6 +22,7 @@ from canonarc.engine.config import RetrievalQuery
 from canonarc.models import (
     CommitmentPolarity,
     CommitmentRecord,
+    DirectedEdgeRecord,
     EntityRecord,
     EpisodeInput,
     EpistemicUpdate,
@@ -28,7 +30,8 @@ from canonarc.models import (
     StepDelta,
 )
 from canonarc.policy import VerificationPolicy, WorldPolicy
-from canonarc.tom import ContradictionDetector, find_intervening_episode_ids
+from canonarc.store.protocols import TimelineBranchConflictError
+from canonarc.tom import ContradictionDetector
 
 from counterarc.core.channels import SpeechActSpec
 from counterarc.core.epistemic_ir import (
@@ -40,7 +43,7 @@ from counterarc.core.epistemic_ir import (
 
 @dataclass(frozen=True)
 class OpponentBreachEvent:
-    """A newly detected breach by another seat of a previously made commitment."""
+    """A newly detected breach or facade reversal by another seat."""
 
     actor_id: str
     step: int
@@ -50,6 +53,7 @@ class OpponentBreachEvent:
     target_ids: tuple[str, ...] = ()
     channel_scope: str = ""
     summary: str = ""
+    kind: str = "commitment_breach"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,7 +65,24 @@ class OpponentBreachEvent:
             "target_ids": list(self.target_ids),
             "channel_scope": self.channel_scope,
             "summary": self.summary,
+            "kind": self.kind,
         }
+
+
+@dataclass(frozen=True)
+class MemorySnapshot:
+    """Exact snapshot of :class:`WorldMemoryAdapter` ledgers and timeline step."""
+
+    timeline_id: str
+    head_step: int
+    registered_entities: frozenset[str]
+    ingested_events: frozenset[str]
+    commitments: tuple[CommitmentRecord, ...]
+    behaviors: tuple[ObservedBehavior, ...]
+    seen_commitment_ids: frozenset[str]
+    self_speech_steps: frozenset[int]
+    active_commitments: dict[tuple[str, str], dict[str, CommitmentRecord]]
+    facade_reversals: tuple[Any, ...]
 
 
 def format_episodes(
@@ -283,7 +304,7 @@ class WorldMemoryAdapter:
                 )
             )
             plugins = WorldPlugins(embedder=embedder) if embedder is not None else None
-            self.world = World(":memory:", policy=effective_policy, plugins=plugins)
+            self.world = World.ephemeral(policy=effective_policy, plugins=plugins)
         else:
             self.world = world
         self.timeline = self.world.timeline(timeline_id)
@@ -294,8 +315,76 @@ class WorldMemoryAdapter:
         self._seen_commitment_ids: set[str] = set()
         self._self_speech_steps: set[int] = set()
         self._active_commitments: dict[tuple[str, str], dict[str, CommitmentRecord]] = {}
+        self._facade_reversals: list[Any] = []
         for entity_id in (self.focal_id, *seat_ids):
             self.register_entity(entity_id)
+
+    # -- Snapshots & Forking --------------------------------------------
+    def snapshot(self) -> MemorySnapshot:
+        """Captures an exact snapshot of adapter ledgers and timeline position."""
+        return MemorySnapshot(
+            timeline_id=str(self.timeline.timeline_id),
+            head_step=int(self.timeline.info().head_step),
+            registered_entities=frozenset(self._registered_entities),
+            ingested_events=frozenset(self._ingested_events),
+            commitments=tuple(self._commitments),
+            behaviors=tuple(self._behaviors),
+            seen_commitment_ids=frozenset(self._seen_commitment_ids),
+            self_speech_steps=frozenset(self._self_speech_steps),
+            active_commitments={
+                scope_key: dict(bucket)
+                for scope_key, bucket in self._active_commitments.items()
+            },
+            facade_reversals=tuple(self._facade_reversals),
+        )
+
+    def restore(self, snap: MemorySnapshot) -> None:
+        """Restores adapter ledgers and rolls the timeline back to ``snap.head_step``."""
+        if str(self.timeline.timeline_id) != snap.timeline_id:
+            self.timeline = self.world.timeline(snap.timeline_id)
+        current_head = int(self.timeline.info().head_step)
+        if current_head > int(snap.head_step):
+            try:
+                self.timeline.rollback_to(int(snap.head_step), force=False)
+            except TimelineBranchConflictError:
+                # Preserve child branches forked past snap.head_step on the
+                # shared world by continuing from a clean branch at head_step.
+                branch_name = f"{self.focal_id}_restore_{uuid.uuid4().hex[:8]}"
+                self.timeline = self.timeline.branch(int(snap.head_step), branch_name)
+        self._registered_entities = set(snap.registered_entities)
+        self._ingested_events = set(snap.ingested_events)
+        self._commitments = list(snap.commitments)
+        self._behaviors = list(snap.behaviors)
+        self._seen_commitment_ids = set(snap.seen_commitment_ids)
+        self._self_speech_steps = set(snap.self_speech_steps)
+        self._active_commitments = {
+            scope_key: dict(bucket)
+            for scope_key, bucket in snap.active_commitments.items()
+        }
+        self._facade_reversals = list(snap.facade_reversals)
+
+    def fork(self) -> WorldMemoryAdapter:
+        """Returns an isolated adapter on a structurally shared branched timeline."""
+        snap = self.snapshot()
+        branch_name = f"{self.focal_id}_fork_{uuid.uuid4().hex[:8]}"
+        branch_tl = self.timeline.branch(snap.head_step, branch_name)
+        clone = object.__new__(WorldMemoryAdapter)
+        clone.focal_id = self.focal_id
+        clone.fact_predicates = self.fact_predicates
+        clone.world = self.world
+        clone.timeline = branch_tl
+        clone._registered_entities = set(snap.registered_entities)
+        clone._ingested_events = set(snap.ingested_events)
+        clone._commitments = list(snap.commitments)
+        clone._behaviors = list(snap.behaviors)
+        clone._seen_commitment_ids = set(snap.seen_commitment_ids)
+        clone._self_speech_steps = set(snap.self_speech_steps)
+        clone._active_commitments = {
+            scope_key: dict(bucket)
+            for scope_key, bucket in snap.active_commitments.items()
+        }
+        clone._facade_reversals = list(snap.facade_reversals)
+        return clone
 
     # -- Entities -------------------------------------------------------
     def register_entity(self, entity_id: str) -> None:
@@ -344,9 +433,130 @@ class WorldMemoryAdapter:
     def commitments(self) -> tuple[CommitmentRecord, ...]:
         return tuple(self._commitments)
 
+    def active_commitments(
+        self,
+        actor_id: str | None = None,
+        step: int | None = None,
+    ) -> tuple[CommitmentRecord, ...]:
+        """Returns currently active (unsuperseded, unretired) commitments."""
+        target_actor = None if actor_id is None else str(actor_id)
+        max_step = None if step is None else int(step)
+        records: list[CommitmentRecord] = []
+        for (bucket_actor, _scope), bucket in self._active_commitments.items():
+            if target_actor is not None and bucket_actor != target_actor:
+                continue
+            for record in bucket.values():
+                if max_step is not None and int(record.step) > max_step:
+                    continue
+                records.append(record)
+        return tuple(records)
+
     @property
     def observed_behaviors(self) -> tuple[ObservedBehavior, ...]:
         return tuple(self._behaviors)
+
+    @property
+    def facade_reversals(self) -> tuple[Any, ...]:
+        return tuple(self._facade_reversals)
+
+    def _detect_cross_channel_reversals(
+        self,
+        records: Sequence[CommitmentRecord],
+        *,
+        channel_scope: str,
+        step: int,
+    ) -> list[OpponentBreachEvent]:
+        """Detects cross-channel hypocrisy (e.g. bilateral vs summit reversals)."""
+        opposite = {
+            "affirm": "deny",
+            "deny": "affirm",
+            "include": "exclude",
+            "exclude": "include",
+        }
+        edges: list[DirectedEdgeRecord] = []
+        edge_meta: dict[tuple[str, str, int], tuple[CommitmentRecord, str]] = {}
+        new_scope = str(channel_scope or "public")
+        for record in records:
+            actor = str(record.actor_id)
+            if actor == self.focal_id:
+                continue
+            opp_pol = opposite.get(str(record.polarity))
+            if opp_pol is None:
+                continue
+            key = "|".join(
+                (
+                    record.predicate,
+                    ",".join(sorted(str(target) for target in record.target_ids)),
+                )
+            )
+            for (bucket_actor, bucket_scope), bucket in self._active_commitments.items():
+                if bucket_actor != actor or bucket_scope == new_scope:
+                    continue
+                prior = bucket.get(key)
+                if prior is None or str(prior.polarity) != opp_pol:
+                    continue
+                prior_step = int(prior.step)
+                effective_step = int(step)
+                if effective_step <= prior_step:
+                    effective_step = prior_step + 1
+                for target in record.target_ids:
+                    t_id = str(target)
+                    edges.append(
+                        DirectedEdgeRecord(
+                            source_id=actor,
+                            target_id=t_id,
+                            relation_type="facade",
+                            state={"stance": str(record.polarity)},
+                            prior_state={"stance": str(prior.polarity)},
+                            prior_step=prior_step,
+                            valid_from_step=effective_step,
+                        )
+                    )
+                    edge_meta[(actor, t_id, effective_step)] = (prior, bucket_scope)
+        if not edges:
+            return []
+        detector = ContradictionDetector(self.timeline)
+        detected = detector.detect_facade_reversals(edges, timeline=self.timeline)
+        events: list[OpponentBreachEvent] = []
+        for contradiction in detected:
+            self._facade_reversals.append(contradiction)
+            t_id = contradiction.target_ids[0] if contradiction.target_ids else ""
+            meta = edge_meta.get(
+                (contradiction.actor_id, t_id, int(contradiction.step))
+            )
+            prior_rec = meta[0] if meta is not None else None
+            prior_scope = meta[1] if meta is not None else new_scope
+            if prior_rec is not None:
+                prior_bucket = self._active_commitments.get(
+                    (str(contradiction.actor_id), prior_scope)
+                )
+                if prior_bucket is not None:
+                    prior_key = "|".join(
+                        (
+                            prior_rec.predicate,
+                            ",".join(sorted(str(target) for target in prior_rec.target_ids)),
+                        )
+                    )
+                    if prior_bucket.get(prior_key) is prior_rec:
+                        prior_bucket.pop(prior_key, None)
+            events.append(
+                OpponentBreachEvent(
+                    actor_id=str(contradiction.actor_id),
+                    step=int(step),
+                    commitment_id=(
+                        str(prior_rec.commitment_id)
+                        if prior_rec is not None
+                        else f"facade_{contradiction.actor_id}_{t_id}_{step}"
+                    ),
+                    predicate=str(prior_rec.predicate) if prior_rec is not None else "",
+                    polarity=str(prior_rec.polarity) if prior_rec is not None else "",
+                    target_ids=tuple(contradiction.target_ids),
+                    channel_scope=f"{prior_scope}->{new_scope}",
+                    summary=str(contradiction.summary),
+                    kind="facade_reversal",
+                )
+            )
+        return events
 
     def _store_commitments(self, records: Sequence[CommitmentRecord], channel_scope: str) -> None:
         for record in records:
@@ -375,12 +585,11 @@ class WorldMemoryAdapter:
             return ()
         detector = ContradictionDetector(self.timeline)
         return tuple(
-            detector.detect(
+            detector.detect_commitment_breaches(
                 self._commitments,
                 self._behaviors,
                 timeline=self.timeline,
                 actor_ids=(self.focal_id,),
-                include_facade=False,
             )
         )
 
@@ -509,14 +718,23 @@ class WorldMemoryAdapter:
                     )
                 ],
                 epistemic_updates=updates,
+                commitments=commitments,
             ),
         )
         self._ingested_events.add(event.event_id)
 
         channel_scope = str(event.channel_id or event.scope)
+        breaches: list[OpponentBreachEvent] = []
+        if commitments:
+            breaches.extend(
+                self._detect_cross_channel_reversals(
+                    commitments,
+                    channel_scope=channel_scope,
+                    step=int(event.step),
+                )
+            )
         self._store_commitments(commitments, channel_scope)
 
-        breaches: list[OpponentBreachEvent] = []
         for op in event.epistemic_ops:
             if not isinstance(op, ActionLikelihoodOp):
                 continue
@@ -538,14 +756,10 @@ class WorldMemoryAdapter:
         step: int,
         channel_scope: str,
     ) -> list[OpponentBreachEvent]:
+        _ = channel_scope
         if not effects:
             return []
-        opposite = {
-            "affirm": "deny",
-            "deny": "affirm",
-            "include": "exclude",
-            "exclude": "include",
-        }
+        detector = ContradictionDetector(self.timeline, require_same_predicate=True)
         found: list[OpponentBreachEvent] = []
         retired: set[tuple[tuple[str, str], str]] = set()
         for effect in effects:
@@ -559,48 +773,52 @@ class WorldMemoryAdapter:
             self._store_behavior(behavior)
             if str(actor_id) == self.focal_id:
                 continue
-            targets = tuple(sorted(str(target) for target in behavior.target_ids))
-            for (_actor, commitment_scope), bucket in self._active_commitments.items():
-                if _actor != str(actor_id):
+            active_for_actor: list[CommitmentRecord] = []
+            record_loc: dict[str, tuple[tuple[str, str], str, str]] = {}
+            for (b_actor, commitment_scope), bucket in self._active_commitments.items():
+                if b_actor != str(actor_id):
                     continue
                 for key, record in bucket.items():
-                    if record.predicate != behavior.predicate:
-                        continue
-                    if tuple(sorted(str(t) for t in record.target_ids)) != targets:
-                        continue
-                    if opposite.get(str(record.polarity)) != str(behavior.polarity):
-                        continue
-                    try:
-                        intervening = find_intervening_episode_ids(
-                            self.timeline,
-                            actor_id=str(actor_id),
-                            target_ids=list(targets),
-                            prior_step=int(record.step),
-                            step=int(step),
-                            exclude_episode_ids=(
-                                () if record.episode_id is None else (str(record.episode_id),)
-                            ),
-                        )
-                    except (KeyError, ValueError):
-                        intervening = ()
-                    if intervening:
-                        continue
-                    found.append(
-                        OpponentBreachEvent(
-                            actor_id=str(actor_id),
-                            step=int(step),
-                            commitment_id=str(record.commitment_id),
-                            predicate=str(record.predicate),
-                            polarity=str(record.polarity),
-                            target_ids=targets,
-                            channel_scope=commitment_scope,
-                            summary=(
-                                f"{actor_id} committed {record.polarity} {record.predicate} "
-                                f"on {', '.join(targets)} and then acted against it."
-                            ),
-                        )
+                    active_for_actor.append(record)
+                    record_loc[str(record.commitment_id)] = (
+                        (b_actor, commitment_scope),
+                        key,
+                        commitment_scope,
                     )
-                    retired.add(((_actor, commitment_scope), key))
+            if not active_for_actor:
+                continue
+            breaches = detector.detect_commitment_breaches(
+                active_for_actor,
+                (behavior,),
+                actor_ids=(str(actor_id),),
+                timeline=self.timeline,
+            )
+            for contradiction in breaches:
+                breached_record = contradiction.commitment
+                if breached_record is None:
+                    continue
+                cid = str(breached_record.commitment_id)
+                loc = record_loc.get(cid)
+                commitment_scope = loc[2] if loc is not None else "public"
+                targets = tuple(sorted(str(t) for t in contradiction.target_ids))
+                found.append(
+                    OpponentBreachEvent(
+                        actor_id=str(actor_id),
+                        step=int(step),
+                        commitment_id=cid,
+                        predicate=str(breached_record.predicate),
+                        polarity=str(breached_record.polarity),
+                        target_ids=targets,
+                        channel_scope=commitment_scope,
+                        summary=(
+                            f"{actor_id} committed {breached_record.polarity} {breached_record.predicate} "
+                            f"on {', '.join(targets)} and then acted against it."
+                        ),
+                        kind="commitment_breach",
+                    )
+                )
+                if loc is not None:
+                    retired.add((loc[0], loc[1]))
         for bucket_key, key in retired:
             self._active_commitments.get(bucket_key, {}).pop(key, None)
         deduped: dict[str, OpponentBreachEvent] = {}
@@ -688,6 +906,7 @@ class WorldMemoryAdapter:
                     )
                 ],
                 epistemic_updates=updates,
+                commitments=list(commitments),
             ),
         )
         self._store_commitments(commitments, str(channel_id or scope))
@@ -696,6 +915,7 @@ class WorldMemoryAdapter:
 
 __all__ = [
     "CommitmentParser",
+    "MemorySnapshot",
     "format_episodes",
     "OpponentBreachEvent",
     "WorldMemoryAdapter",

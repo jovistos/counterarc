@@ -156,6 +156,19 @@ class CounterArcAgent:
         if seed.public_space is None or seed.focal_space is None:
             self._build_selector(None, None)
             return
+        from canonarc.tom import ConstraintSpace
+
+        if not isinstance(seed.public_space, ConstraintSpace) or not isinstance(
+            seed.focal_space, ConstraintSpace
+        ):
+            self.counters["reasoning_fallbacks"] = (
+                self.counters.get("reasoning_fallbacks", 0) + 1
+            )
+            self.slot_errors.append(
+                "belief_tracker: TypeError: HeterogeneousBeliefTracker requires ConstraintSpace"
+            )
+            self._build_selector(None, None)
+            return
         try:
             tracker = HeterogeneousBeliefTracker(
                 seed.public_space,
@@ -178,7 +191,11 @@ class CounterArcAgent:
             self.seat_id, timeline=self.memory.timeline, seat_order=seat_order
         )
         planner = SpeculativeSignalingPlanner(
-            self.memory.timeline, self.seat_id, tracker, self.slot_runner
+            self.memory.timeline,
+            self.seat_id,
+            tracker,
+            self.slot_runner,
+            active_commitments_provider=self.memory.active_commitments,
         )
         self.belief_tracker = tracker
         self.coordinator = coordinator
@@ -212,27 +229,30 @@ class CounterArcAgent:
                 if event.scope == "chain"
                 else ()
             )
-            for op in event.epistemic_ops:
-                try:
-                    tracker.apply_op(
-                        op,
-                        event_scope=event.scope,
-                        event_group=event_group,
-                        recent_breach_actors=breach_actors,
-                    )
-                except SandboxExecutionError as exc:
-                    self.counters["reasoning_fallbacks"] = (
-                        self.counters.get("reasoning_fallbacks", 0) + 1
-                    )
-                    slot_label = exc.slot_name or "likelihood_modulator.py"
-                    self.slot_errors.append(
-                        f"{slot_label}: {type(exc).__name__}: {exc}"
-                    )
-                except (KeyError, TypeError, ValueError) as exc:
-                    self.counters["reasoning_fallbacks"] = (
-                        self.counters.get("reasoning_fallbacks", 0) + 1
-                    )
-                    self.slot_errors.append(f"belief_update: {type(exc).__name__}: {exc}")
+            try:
+                for op in event.epistemic_ops:
+                    try:
+                        tracker.apply_op(
+                            op,
+                            event_scope=event.scope,
+                            event_group=event_group,
+                            recent_breach_actors=breach_actors,
+                        )
+                    except SandboxExecutionError as exc:
+                        self.counters["reasoning_fallbacks"] = (
+                            self.counters.get("reasoning_fallbacks", 0) + 1
+                        )
+                        slot_label = exc.slot_name or "likelihood_modulator.py"
+                        self.slot_errors.append(
+                            f"{slot_label}: {type(exc).__name__}: {exc}"
+                        )
+                    except (KeyError, TypeError, ValueError) as exc:
+                        self.counters["reasoning_fallbacks"] = (
+                            self.counters.get("reasoning_fallbacks", 0) + 1
+                        )
+                        self.slot_errors.append(f"belief_update: {type(exc).__name__}: {exc}")
+            finally:
+                tracker.clear_recent_breaches()
 
     def belief_view(self) -> BeliefView | None:
         return (
@@ -240,6 +260,77 @@ class CounterArcAgent:
             if self.belief_tracker is not None
             else None
         )
+
+    def fork(self) -> CounterArcAgent:
+        """Creates an isolated clone sharing immutable config and forked C1 state."""
+        clone = object.__new__(CounterArcAgent)
+        clone.seat_id = self.seat_id
+        clone.participant_id = self.participant_id
+        clone.genome = self.genome
+        clone.group_space_mode = self.group_space_mode
+        clone._seat_ids = self._seat_ids
+        clone.enable_reasoning = self.enable_reasoning
+        clone.client = self.client
+        clone.use_llm_for_actions = self.use_llm_for_actions
+        clone.fact_predicates = self.fact_predicates
+        clone.best_of_n = self.best_of_n
+        clone.slot_runner = self.slot_runner
+        clone.counters = dict(self.counters)
+        clone.slot_errors = list(self.slot_errors)
+        clone.memory = self.memory.fork()
+        clone.speech = VerifiedSpeechPipeline(
+            clone.memory,
+            focal_id=clone.seat_id,
+            genome=clone.genome,
+            client=clone.client,
+            best_of_n=clone.best_of_n,
+            sanitizer=self.speech.sanitizer,
+            probe_client=self.speech.probe_client,
+            verification_rules=self.speech.verification_rules,
+            intent_synthesizer=self.speech.intent_synthesizer,
+        )
+        clone.belief_tracker = (
+            self.belief_tracker.fork()
+            if self.belief_tracker is not None
+            else None
+        )
+        seat_order = {seat: index for index, seat in enumerate(clone._seat_ids)}
+        if clone.belief_tracker is not None:
+            coordinator = SymmetryCoordinator(
+                clone.seat_id, timeline=clone.memory.timeline, seat_order=seat_order
+            )
+            planner = SpeculativeSignalingPlanner(
+                clone.memory.timeline,
+                clone.seat_id,
+                clone.belief_tracker,
+                clone.slot_runner,
+                active_commitments_provider=clone.memory.active_commitments,
+            )
+            clone.coordinator = coordinator
+            clone.planner = planner
+            clone.persuasion = CrediblePersuasionFramer(
+                clone.memory.timeline,
+                clone.seat_id,
+                planner,
+                clone.belief_tracker,
+                clone.slot_runner,
+                slot_errors=clone.slot_errors,
+            )
+        else:
+            clone.coordinator = None
+            clone.planner = None
+            clone.persuasion = None
+        clone._build_selector(clone.planner, clone.coordinator)
+        clone.last_planning_result = self.last_planning_result
+        clone.last_persuasion_brief = self.last_persuasion_brief
+        clone.last_speech_outcome = self.last_speech_outcome
+        clone.last_outcome = self.last_outcome
+        clone._speech_turns = list(self._speech_turns)
+        clone._planner_turns = list(self._planner_turns)
+        clone._observed_breaches = list(self._observed_breaches)
+        clone._self_contradictions = self._self_contradictions
+        clone._initialized = self._initialized
+        return clone
 
     # -- Decision making ------------------------------------------------
     @staticmethod
@@ -250,11 +341,28 @@ class CounterArcAgent:
         self, stage: StageSpec, legal_actions: Sequence[ActionCandidate], selection: SelectionResult
     ) -> None:
         selected = None
+        candidate_summaries: list[dict[str, Any]] = []
         if selection.planning is not None:
-            for plan in selection.planning.candidates:
+            all_plans = selection.planning.all_candidates or selection.planning.candidates
+            for plan in all_plans:
                 if plan.action_id == selection.action_id:
                     selected = plan
-                    break
+                summary = plan.frontier_candidate()
+                summary["effective_priority"] = float(plan.effective_priority)
+                summary["catastrophic"] = bool(plan.catastrophic)
+                summary["commitment_breach_ids"] = list(plan.commitment_breach_ids)
+                eval_specs = plan.metadata.get("belief_eval_specs")
+                if isinstance(eval_specs, (list, tuple)) and eval_specs:
+                    summary["belief_eval_specs"] = [
+                        dict(spec) for spec in eval_specs if isinstance(spec, dict)
+                    ]
+                candidate_summaries.append(summary)
+        frontier_size = len(selection.surviving_ids) or len(selection.allowed_action_ids)
+        leaf_payloads = (
+            self.planner.last_leaf_payloads
+            if self.planner is not None
+            else ()
+        )
         self._planner_turns.append(
             PlannerTurnTrace(
                 step=int(stage.step),
@@ -276,6 +384,10 @@ class CounterArcAgent:
                 selected_priority=(
                     float(selected.effective_priority) if selected is not None else 0.0
                 ),
+                used_llm=bool(selection.used_llm),
+                frontier_size=int(frontier_size),
+                candidate_summaries=tuple(candidate_summaries),
+                leaf_payloads=leaf_payloads,
             )
         )
         self.last_planning_result = selection.planning
@@ -434,6 +546,11 @@ class CounterArcAgent:
         return self.memory.world
 
     def cognitive_trace(self) -> EpisodeCognitiveTrace:
+        mod_records = (
+            self.belief_tracker.modulation_records
+            if self.belief_tracker is not None
+            else ()
+        )
         return EpisodeCognitiveTrace(
             seat_id=self.seat_id,
             speech_turns=tuple(self._speech_turns),
@@ -441,6 +558,7 @@ class CounterArcAgent:
             self_contradictions=tuple(self._self_contradictions),
             observed_opponent_breaches=tuple(self._observed_breaches),
             slot_errors=tuple(self.slot_errors),
+            modulation_records=mod_records,
         )
 
 

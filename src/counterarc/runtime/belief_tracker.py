@@ -74,6 +74,19 @@ class _ActionHistoryLedger:
         self.last_actor_action[actor] = act
         self.last_table_action = act
 
+    def copy(self) -> _ActionHistoryLedger:
+        return _ActionHistoryLedger(
+            actor_counts={
+                actor: dict(counts) for actor, counts in self.actor_counts.items()
+            },
+            actor_totals=dict(self.actor_totals),
+            table_counts=dict(self.table_counts),
+            table_total=int(self.table_total),
+            last_actor_action=dict(self.last_actor_action),
+            last_table_action=self.last_table_action,
+            actor_breaches=dict(self.actor_breaches),
+        )
+
 
 @dataclass
 class _ManagedGroupSpace:
@@ -83,6 +96,32 @@ class _ManagedGroupSpace:
     space: ConstraintSpace
     states: dict[str, ActorBeliefState]
     ledger: _ActionHistoryLedger = field(default_factory=_ActionHistoryLedger)
+
+    def copy(self) -> _ManagedGroupSpace:
+        return _ManagedGroupSpace(
+            spec=self.spec,
+            space=self.space.copy(),
+            states=dict(self.states),
+            ledger=self.ledger.copy(),
+        )
+
+
+@dataclass(frozen=True)
+class TrackerSnapshot:
+    """Exact copy of a :class:`HeterogeneousBeliefTracker`'s mutable state."""
+
+    public_space: ConstraintSpace
+    focal_space: ConstraintSpace
+    initial_log_capacity: float
+    group_spaces: tuple[tuple[str, _ManagedGroupSpace], ...]
+    states: dict[str, ActorBeliefState]
+    public_states: dict[str, ActorBeliefState]
+    public_ledger: _ActionHistoryLedger
+    focal_ledger: _ActionHistoryLedger
+    recent_breach_actors: frozenset[str]
+    features_calls: int
+    candidate_actors: tuple[str, ...]
+    modulation_records: tuple[dict[str, Any], ...] = ()
 
 
 class TrackerBeliefView:
@@ -329,12 +368,71 @@ class HeterogeneousBeliefTracker:
         self.group_space_mode: GroupSpaceMode = normalize_group_space_mode(group_space_mode)
         self._group_spaces: dict[str, _ManagedGroupSpace] = {}
         self._features_calls = 0
+        self._modulation_records: list[dict[str, Any]] = []
+        self._max_captured_modulations = 64
         for raw_spec in group_spaces:
             self.register_group_space(raw_spec)
+
+    @property
+    def modulation_records(self) -> tuple[dict[str, Any], ...]:
+        """Bounded raw focal ``likelihood_modulator.py`` replay records."""
+        return tuple(dict(item) for item in self._modulation_records)
 
     def belief_view(self) -> TrackerBeliefView:
         """Returns a read-only seat-scoped projection of this tracker."""
         return TrackerBeliefView(self)
+
+    def snapshot(self) -> TrackerSnapshot:
+        """Captures an exact, isolated snapshot of all tracker spaces and ledgers."""
+        return TrackerSnapshot(
+            public_space=self.public_space.copy(),
+            focal_space=self.focal_space.copy(),
+            initial_log_capacity=float(self._initial_log_capacity),
+            group_spaces=tuple(
+                (space_id, managed.copy())
+                for space_id, managed in self._group_spaces.items()
+            ),
+            states=dict(self._states),
+            public_states=dict(self._public_states),
+            public_ledger=self._public_ledger.copy(),
+            focal_ledger=self._focal_ledger.copy(),
+            recent_breach_actors=frozenset(self._recent_breach_actors),
+            features_calls=int(self._features_calls),
+            candidate_actors=tuple(self._candidate_actors),
+            modulation_records=tuple(dict(item) for item in self._modulation_records),
+        )
+
+    def restore(self, snap: TrackerSnapshot) -> None:
+        """Restores all mutable tracker state from ``snap`` with fresh copies."""
+        self.public_space = snap.public_space.copy()
+        self.focal_space = snap.focal_space.copy()
+        self._initial_log_capacity = float(snap.initial_log_capacity)
+        self._group_spaces = {
+            space_id: managed.copy() for space_id, managed in snap.group_spaces
+        }
+        self._states = dict(snap.states)
+        self._public_states = dict(snap.public_states)
+        self._public_ledger = snap.public_ledger.copy()
+        self._focal_ledger = snap.focal_ledger.copy()
+        self._recent_breach_actors = set(snap.recent_breach_actors)
+        self._features_calls = int(snap.features_calls)
+        self._candidate_actors = tuple(snap.candidate_actors)
+        self._modulation_records = [dict(item) for item in snap.modulation_records]
+
+    def fork(self) -> HeterogeneousBeliefTracker:
+        """Returns an independent clone sharing no mutable state with ``self``."""
+        snap = self.snapshot()
+        clone = object.__new__(HeterogeneousBeliefTracker)
+        clone.focal_id = self.focal_id
+        clone.slot_runner = self.slot_runner
+        clone.likelihood_floor = self.likelihood_floor
+        clone.approval_prior = self.approval_prior
+        clone._mixture_prior = self._mixture_prior
+        clone._normalized_prior = self._normalized_prior
+        clone.group_space_mode = self.group_space_mode
+        clone._max_captured_modulations = self._max_captured_modulations
+        clone.restore(snap)
+        return clone
 
     def _initial_state(self, weights: Sequence[float]) -> ActorBeliefState:
         prior_a, prior_b = self.approval_prior
@@ -363,6 +461,11 @@ class HeterogeneousBeliefTracker:
         if self.group_space_mode == "off":
             return False
         spec = GroupSpaceSpec.coerce(raw_spec)
+        if not isinstance(spec.space, ConstraintSpace):
+            raise TypeError(
+                f"HeterogeneousBeliefTracker requires ConstraintSpace for group space "
+                f"{spec.space_id!r}, got {type(spec.space).__name__}"
+            )
         if self.group_space_mode == "own" and spec.kind != "own":
             return False
         if tuple(spec.space.entities) != tuple(self.public_space.entities):
@@ -477,6 +580,7 @@ class HeterogeneousBeliefTracker:
         space_kind: Literal["public", "focal", "group"],
         observer_id: str,
         ledger: _ActionHistoryLedger,
+        include_recent_breaches: bool = True,
     ) -> dict[str, Any]:
         actor = str(observation.actor_id)
         act = str(observation.action)
@@ -568,9 +672,15 @@ class HeterogeneousBeliefTracker:
             ),
             "actor_breach_count": int(ledger.actor_breaches.get(actor, 0)),
             "actor_breach_rate": float(
-                ledger.actor_breaches.get(actor, 0) / max(1, actor_total)
+                clamp(
+                    ledger.actor_breaches.get(actor, 0) / max(1, actor_total),
+                    0.0,
+                    1.0,
+                )
             ),
-            "broke_recent_commitment": bool(actor in self._recent_breach_actors),
+            "broke_recent_commitment": bool(
+                include_recent_breaches and actor in self._recent_breach_actors
+            ),
             "domain_context": dict(observation.domain_context),
         }
 
@@ -582,19 +692,28 @@ class HeterogeneousBeliefTracker:
         space_kind: Literal["public", "focal", "group"],
         observer_id: str,
         ledger: _ActionHistoryLedger,
+        is_preview: bool = False,
+        payload: Mapping[str, Any] | None = None,
     ) -> _Modulation:
         """Calls ``likelihood_modulator.py`` and clamps to Core-safe finite bounds."""
-        self._features_calls += 1
-        raw = self.slot_runner.call(
-            "likelihood_modulator.py",
-            "modulate_observation",
-            self._modulation_payload(
+        if not is_preview:
+            self._features_calls += 1
+        effective_payload = (
+            dict(payload)
+            if payload is not None
+            else self._modulation_payload(
                 observation,
                 space,
                 space_kind=space_kind,
                 observer_id=observer_id,
                 ledger=ledger,
-            ),
+                include_recent_breaches=not is_preview,
+            )
+        )
+        raw = self.slot_runner.call(
+            "likelihood_modulator.py",
+            "modulate_observation",
+            effective_payload,
         )
         mapping = dict(raw) if isinstance(raw, Mapping) else {}
 
@@ -675,10 +794,37 @@ class HeterogeneousBeliefTracker:
                 dtype=float,
             )
         elif public_mapping is not None or strategic_mapping is not None:
-            # Synthesize a genuinely distinct L1 public-consensus component by
-            # damping L2 toward the space's prior marginal expectation of this action.
-            probs = _world_probabilities(space)
-            mean_lik = float(np.sum(probs * strategic)) if float(probs.sum()) > 0.0 else float(np.mean(strategic))
+            # Synthesize a genuinely distinct L1 public-consensus component strictly
+            # from ``self.public_space`` marginals so focal secrets never leak into L1.
+            pub_probs = _world_probabilities(self.public_space)
+            if self.public_space is space or (
+                tuple(self.public_space.entities) == tuple(space.entities)
+                and tuple(self.public_space.labels) == tuple(space.labels)
+                and self.public_space.label_matrix.shape == space.label_matrix.shape
+                and np.array_equal(self.public_space.label_matrix, space.label_matrix)
+            ):
+                pub_component = strategic
+            else:
+                pub_column = self.public_space.entities.index(actor_id)
+                pub_labels = [
+                    self.public_space.labels[int(label_index)]
+                    for label_index in self.public_space.label_matrix[:, pub_column]
+                ]
+                source_map = (
+                    strategic_mapping
+                    if strategic_mapping is not None
+                    else public_mapping
+                )
+                assert source_map is not None
+                pub_component = np.asarray(
+                    [max(floor, float(source_map.get(label, floor))) for label in pub_labels],
+                    dtype=float,
+                )
+            mean_lik = (
+                float(np.sum(pub_probs * pub_component))
+                if float(pub_probs.sum()) > 0.0
+                else float(np.mean(pub_component))
+            )
             public = 0.5 * mean_lik + 0.5 * strategic
         else:
             public = uniform.copy()
@@ -817,6 +963,7 @@ class HeterogeneousBeliefTracker:
             space_kind="public",
             observer_id="public",
             ledger=self._public_ledger,
+            is_preview=True,
         )
         likelihoods = self._tempered_mixture(observation, candidate, state, modulation)
         candidate.apply_world_likelihoods(likelihoods, likelihood_floor=self.likelihood_floor)
@@ -880,6 +1027,7 @@ class HeterogeneousBeliefTracker:
             space_kind="group",
             observer_id=managed.spec.space_id,
             ledger=managed.ledger,
+            is_preview=True,
         )
         likelihoods = self._tempered_mixture(observation, candidate, state, modulation)
         candidate.apply_world_likelihoods(likelihoods, likelihood_floor=self.likelihood_floor)
@@ -934,15 +1082,23 @@ class HeterogeneousBeliefTracker:
         return table_shift + self_disclosure
 
     def breach_rates(self) -> dict[str, float]:
-        """Per-actor breach rate over observed actions (P1 telemetry)."""
-        rates: dict[str, float] = {}
-        for actor, total in self._public_ledger.actor_totals.items():
-            rates[actor] = float(
-                self._public_ledger.actor_breaches.get(actor, 0) / max(1, total)
+        """Per-actor breach rate over observed public + bilateral actions in [0, 1]."""
+        actors = set(self._focal_ledger.actor_totals) | set(
+            self._focal_ledger.actor_breaches
+        )
+        return {
+            actor: clamp(
+                float(self._focal_ledger.actor_breaches.get(actor, 0))
+                / float(max(1, self._focal_ledger.actor_totals.get(actor, 0))),
+                0.0,
+                1.0,
             )
-        for actor, breaches in self._public_ledger.actor_breaches.items():
-            rates.setdefault(actor, float(breaches))
-        return rates
+            for actor in actors
+        }
+
+    def clear_recent_breaches(self) -> None:
+        """Clears transient per-batch breach flags after observation ingestion."""
+        self._recent_breach_actors.clear()
 
     def record_breach(self, actor_id: str) -> None:
         """Records an observed opponent commitment breach for modulation telemetry."""
@@ -962,154 +1118,184 @@ class HeterogeneousBeliefTracker:
         recent_breach_actors: frozenset[str] = frozenset(),
     ) -> bool:
         """Dispatches a typed BeliefUpdateOp into the matching belief update."""
-        self._recent_breach_actors = {str(actor) for actor in recent_breach_actors}
-        if isinstance(op, ActionLikelihoodOp):
-            if event_scope == "public":
-                is_public = op.scope == "public"
-                group_members = () if is_public else tuple(op.group_members)
-            else:
-                is_public = False
-                group_members = tuple(event_group) or tuple(op.group_members)
-            observation = ActionObservation(
-                actor_id=str(op.actor_id),
-                action=str(op.action),
-                legal_actions=tuple(str(action) for action in op.legal_actions),
-                public_label_likelihoods=op.public_label_likelihoods,
-                strategic_label_likelihoods=op.strategic_label_likelihoods,
-                approval=op.approval,
-                exposure_labels=op.exposure_labels,
-                domain_context=dict(op.domain_context),
-                public=is_public,
-                group_members=() if is_public else group_members,
-                force_likelihood_update=op.force_likelihood_update,
-            )
-            self.observe(observation)
-            return True
-        if isinstance(op, SubsetConstraintOp):
-            constraint = SubsetCountConstraint(
-                entities=frozenset(str(entity) for entity in op.entities),
-                target_labels=frozenset(str(label) for label in op.target_labels),
-                min_count=int(op.min_count),
-                max_count=None if op.max_count is None else int(op.max_count),
-                reason=str(op.reason),
-            )
-            return bool(
-                self.apply_constraint(
-                    constraint,
-                    scope=event_scope,
-                    group_members=event_group,
-                    prune_dead_worlds=True,
+        prev_recent = set(self._recent_breach_actors)
+        if recent_breach_actors:
+            self._recent_breach_actors = prev_recent | {
+                str(actor) for actor in recent_breach_actors
+            }
+        try:
+            if isinstance(op, ActionLikelihoodOp):
+                if event_scope == "public":
+                    is_public = op.scope == "public"
+                    group_members = () if is_public else tuple(op.group_members)
+                else:
+                    is_public = False
+                    group_members = tuple(event_group) or tuple(op.group_members)
+                observation = ActionObservation(
+                    actor_id=str(op.actor_id),
+                    action=str(op.action),
+                    legal_actions=tuple(str(action) for action in op.legal_actions),
+                    public_label_likelihoods=op.public_label_likelihoods,
+                    strategic_label_likelihoods=op.strategic_label_likelihoods,
+                    approval=op.approval,
+                    exposure_labels=op.exposure_labels,
+                    domain_context=dict(op.domain_context),
+                    public=is_public,
+                    group_members=() if is_public else group_members,
+                    force_likelihood_update=op.force_likelihood_update,
                 )
-            )
-        if isinstance(op, SubsetCountLikelihoodOp):
-            return bool(
-                self.apply_subset_likelihood(
-                    list(op.entities),
-                    list(op.target_labels),
-                    observed_count=int(op.observed_count),
-                    event_rate=float(op.event_rate),
-                    scope=event_scope,
-                    group_members=event_group,
+                self.observe(observation)
+                return True
+            if isinstance(op, SubsetConstraintOp):
+                constraint = SubsetCountConstraint(
+                    entities=frozenset(str(entity) for entity in op.entities),
+                    target_labels=frozenset(str(label) for label in op.target_labels),
+                    min_count=int(op.min_count),
+                    max_count=None if op.max_count is None else int(op.max_count),
+                    reason=str(op.reason),
                 )
-            )
-        if isinstance(op, MarkovTransitionOp):
-            return bool(
-                self.apply_markov_transition(
-                    transition_matrix=op.transition_matrix,
-                    drift_rate=float(op.drift_rate),
-                    entity_transitions=op.entity_transitions,
-                    stationary_entities=op.stationary_entities,
-                    focal_stationary_entities=op.focal_stationary_entities,
-                    scope=event_scope,
-                    group_members=event_group,
-                    preserve_eliminated=bool(op.preserve_eliminated),
+                return bool(
+                    self.apply_constraint(
+                        constraint,
+                        scope=event_scope,
+                        group_members=event_group,
+                        prune_dead_worlds=True,
+                    )
                 )
-            )
-        if isinstance(op, CommitmentObservedOp):
+            if isinstance(op, SubsetCountLikelihoodOp):
+                return bool(
+                    self.apply_subset_likelihood(
+                        list(op.entities),
+                        list(op.target_labels),
+                        observed_count=int(op.observed_count),
+                        event_rate=float(op.event_rate),
+                        scope=event_scope,
+                        group_members=event_group,
+                    )
+                )
+            if isinstance(op, MarkovTransitionOp):
+                return bool(
+                    self.apply_markov_transition(
+                        transition_matrix=op.transition_matrix,
+                        drift_rate=float(op.drift_rate),
+                        entity_transitions=op.entity_transitions,
+                        stationary_entities=op.stationary_entities,
+                        focal_stationary_entities=op.focal_stationary_entities,
+                        scope=event_scope,
+                        group_members=event_group,
+                        preserve_eliminated=bool(op.preserve_eliminated),
+                    )
+                )
+            if isinstance(op, CommitmentObservedOp):
+                return False
             return False
-        return False
+        finally:
+            self._recent_breach_actors = prev_recent
 
     def observe(self, observation: ActionObservation) -> ActorBeliefState:
         """Updates public, matching group, and focal spaces according to visibility."""
         if self._should_skip_update(observation):
             return self._ensure_actor(observation.actor_id)
-        focal_state = self._ensure_actor(observation.actor_id)
-        focal_mod = self._modulate(
-            observation,
-            self.focal_space,
-            space_kind="focal",
-            observer_id=self.focal_id,
-            ledger=self._focal_ledger,
-        )
-        prior_focal = self.focal_space.copy()
-        focal_likelihoods = self._tempered_mixture(
-            observation, self.focal_space, focal_state, focal_mod
-        )
-        new_state = self._update_actor_state_from_space(
-            observation, prior_focal, mixture_decay=focal_mod.mixture_decay
-        )
-        if observation.public:
-            pub_state = self._ensure_actor_in(self._public_states, observation.actor_id)
-            pub_mod = self._modulate(
+        try:
+            focal_state = self._ensure_actor(observation.actor_id)
+            focal_payload = self._modulation_payload(
                 observation,
-                self.public_space,
-                space_kind="public",
-                observer_id="public",
-                ledger=self._public_ledger,
+                self.focal_space,
+                space_kind="focal",
+                observer_id=self.focal_id,
+                ledger=self._focal_ledger,
             )
-            prior_pub = self.public_space.copy()
-            public_likelihoods = self._tempered_mixture(
-                observation, self.public_space, pub_state, pub_mod
-            )
-            self._update_actor_state_from_space(
+            focal_mod = self._modulate(
                 observation,
-                prior_pub,
-                states=self._public_states,
-                mixture_decay=pub_mod.mixture_decay,
+                self.focal_space,
+                space_kind="focal",
+                observer_id=self.focal_id,
+                ledger=self._focal_ledger,
+                payload=focal_payload,
             )
-            self.public_space.apply_world_likelihoods(
-                public_likelihoods, likelihood_floor=self.likelihood_floor
+            if len(self._modulation_records) < self._max_captured_modulations:
+                self._modulation_records.append(
+                    {
+                        "actor_id": str(observation.actor_id),
+                        "payload": dict(focal_payload),
+                        "labels": list(focal_payload.get("labels", ())),
+                        "label_likelihoods": dict(focal_payload.get("label_likelihoods", {})),
+                        "legal_action_count": max(1, len(observation.legal_actions)),
+                        "step": int(self._features_calls),
+                        "prior_before": dict(focal_payload.get("actor_prior", {})),
+                    }
+                )
+            prior_focal = self.focal_space.copy()
+            focal_likelihoods = self._tempered_mixture(
+                observation, self.focal_space, focal_state, focal_mod
             )
-            self._public_ledger.record(observation.actor_id, observation.action)
-        obs_scope = (
-            "public"
-            if observation.public
-            else ("group" if observation.group_members else "chain")
-        )
-        for managed in self._group_spaces.values():
-            if not _space_receives_scope(
-                managed.spec,
-                scope=obs_scope,
-                group_members=observation.group_members,
-            ):
-                continue
-            grp_state = self._ensure_actor_in(managed.states, observation.actor_id)
-            grp_mod = self._modulate(
-                observation,
-                managed.space,
-                space_kind="group",
-                observer_id=managed.spec.space_id,
-                ledger=managed.ledger,
+            new_state = self._update_actor_state_from_space(
+                observation, prior_focal, mixture_decay=focal_mod.mixture_decay
             )
-            prior_grp = managed.space.copy()
-            grp_likelihoods = self._tempered_mixture(
-                observation, managed.space, grp_state, grp_mod
+            if observation.public:
+                pub_state = self._ensure_actor_in(self._public_states, observation.actor_id)
+                pub_mod = self._modulate(
+                    observation,
+                    self.public_space,
+                    space_kind="public",
+                    observer_id="public",
+                    ledger=self._public_ledger,
+                )
+                prior_pub = self.public_space.copy()
+                public_likelihoods = self._tempered_mixture(
+                    observation, self.public_space, pub_state, pub_mod
+                )
+                self._update_actor_state_from_space(
+                    observation,
+                    prior_pub,
+                    states=self._public_states,
+                    mixture_decay=pub_mod.mixture_decay,
+                )
+                self.public_space.apply_world_likelihoods(
+                    public_likelihoods, likelihood_floor=self.likelihood_floor
+                )
+                self._public_ledger.record(observation.actor_id, observation.action)
+            obs_scope = (
+                "public"
+                if observation.public
+                else ("group" if observation.group_members else "chain")
             )
-            self._update_actor_state_from_space(
-                observation,
-                prior_grp,
-                states=managed.states,
-                mixture_decay=grp_mod.mixture_decay,
+            for managed in self._group_spaces.values():
+                if not _space_receives_scope(
+                    managed.spec,
+                    scope=obs_scope,
+                    group_members=observation.group_members,
+                ):
+                    continue
+                grp_state = self._ensure_actor_in(managed.states, observation.actor_id)
+                grp_mod = self._modulate(
+                    observation,
+                    managed.space,
+                    space_kind="group",
+                    observer_id=managed.spec.space_id,
+                    ledger=managed.ledger,
+                )
+                prior_grp = managed.space.copy()
+                grp_likelihoods = self._tempered_mixture(
+                    observation, managed.space, grp_state, grp_mod
+                )
+                self._update_actor_state_from_space(
+                    observation,
+                    prior_grp,
+                    states=managed.states,
+                    mixture_decay=grp_mod.mixture_decay,
+                )
+                managed.space.apply_world_likelihoods(
+                    grp_likelihoods, likelihood_floor=self.likelihood_floor
+                )
+                managed.ledger.record(observation.actor_id, observation.action)
+            self.focal_space.apply_world_likelihoods(
+                focal_likelihoods, likelihood_floor=self.likelihood_floor
             )
-            managed.space.apply_world_likelihoods(
-                grp_likelihoods, likelihood_floor=self.likelihood_floor
-            )
-            managed.ledger.record(observation.actor_id, observation.action)
-        self.focal_space.apply_world_likelihoods(
-            focal_likelihoods, likelihood_floor=self.likelihood_floor
-        )
-        self._focal_ledger.record(observation.actor_id, observation.action)
-        return new_state
+            self._focal_ledger.record(observation.actor_id, observation.action)
+            return new_state
+        finally:
+            self._recent_breach_actors.clear()
 
     def observe_public(self, observation: ActionObservation) -> ActorBeliefState:
         if not observation.public:
@@ -1362,6 +1548,7 @@ class HeterogeneousBeliefTracker:
                 space_kind="focal",
                 observer_id=self.focal_id,
                 ledger=self._focal_ledger,
+                is_preview=True,
             )
         elif space == "public":
             state = self._ensure_actor_in(dict(self._public_states), observation.actor_id)
@@ -1371,6 +1558,7 @@ class HeterogeneousBeliefTracker:
                 space_kind="public",
                 observer_id="public",
                 ledger=self._public_ledger,
+                is_preview=True,
             )
         else:
             managed = self._group_spaces[str(space)]
@@ -1381,6 +1569,7 @@ class HeterogeneousBeliefTracker:
                 space_kind="group",
                 observer_id=managed.spec.space_id,
                 ledger=managed.ledger,
+                is_preview=True,
             )
         likelihoods = self._tempered_mixture(observation, target_space, state, mod)
         probabilities = _world_probabilities(target_space)
@@ -1527,6 +1716,7 @@ __all__ = [
     "GroupSpaceSpec",
     "HeterogeneousBeliefTracker",
     "TrackerBeliefView",
+    "TrackerSnapshot",
     "VALID_GROUP_SPACE_MODES",
     "belief_shift",
     "normalize_group_space_mode",

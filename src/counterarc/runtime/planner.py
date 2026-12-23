@@ -9,17 +9,17 @@ The planner consumes only the typed lookahead algebra on
 * ``catastrophic`` / ``catastrophic_guard`` - hard safety facts;
 * ``commitment_effects`` - typed promises the action would issue.
 
-Core invariants preserved here: terminal transitions have zero continuation
-value, catastrophic actions are stripped unconditionally, ``continuation`` is
-always a Pareto axis, and credal dominance is exact and parameterized by
-``frontier_policy.py``.
+Core invariants preserved here: terminal transitions bypass ``leaf_evaluator.py``
+(folding any declared ``terminal_utility``, or ``0.0`` otherwise), catastrophic
+actions are stripped unconditionally, ``continuation`` is always a Pareto axis,
+and credal dominance is exact and parameterized by ``frontier_policy.py``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -128,6 +128,7 @@ class PlannedAction:
             "total_value": float(self.total_value),
             "expected_risk": float(self.expected_risk),
             "expected_confidence": float(self.expected_confidence),
+            "expected_info_gain": 0.0,
             "terminal_transition": bool(self.terminal_transition),
             "domain_features": domain_features,
         }
@@ -142,13 +143,14 @@ class PlanningResult:
     posteriors: Mapping[str, Mapping[str, Any]]
     public_history_hash: str = ""
     catastrophic_action_ids: tuple[str, ...] = ()
+    all_candidates: tuple[PlannedAction, ...] = ()
 
     @property
     def undominated(self) -> tuple[PlannedAction, ...]:
         return self.candidates
 
     def by_id(self, action_id: str) -> PlannedAction:
-        for candidate in self.candidates:
+        for candidate in self.all_candidates or self.candidates:
             if candidate.action_id == action_id:
                 return candidate
         raise KeyError(action_id)
@@ -168,6 +170,10 @@ def _leaf_to_dict(
         "support": float(leaf.support),
         "risk": float(leaf.risk),
         "terminal": bool(leaf.terminal),
+        "terminal_utility": (
+            None if leaf.terminal_utility is None else float(leaf.terminal_utility)
+        ),
+        "expected_info_gain": 0.0,
         "support_weight": float(2.0 * saturate(leaf.support, 1.0)),
         "domain_features": features,
     }
@@ -188,6 +194,7 @@ class SpeculativeSignalingPlanner:
         simulate_timeline: bool = False,
         public_observer: POVSpec | None = None,
         commitment_breach_penalty: float = 0.25,
+        active_commitments_provider: Callable[[str, int], tuple[CommitmentRecord, ...]] | None = None,
     ) -> None:
         if float(exposure_weight) < 0.0:
             raise ValueError("exposure_weight must be >= 0")
@@ -202,6 +209,14 @@ class SpeculativeSignalingPlanner:
         self.simulate_timeline = bool(simulate_timeline)
         self.public_observer = public_observer or POVSpec.public()
         self.commitment_breach_penalty = float(commitment_breach_penalty)
+        self._active_commitments_provider = active_commitments_provider
+        self._last_leaf_payloads: list[dict[str, Any]] = []
+        self._max_captured_leaf_payloads = 16
+
+    @property
+    def last_leaf_payloads(self) -> tuple[dict[str, Any], ...]:
+        """Raw ``leaf_evaluator.py`` payloads captured on the latest ``evaluate()``."""
+        return tuple(dict(item) for item in self._last_leaf_payloads)
 
     # -- Observation conversion -----------------------------------------
     def _observation_for(
@@ -512,10 +527,13 @@ class SpeculativeSignalingPlanner:
             "risk": self._safe_float(leaf.get("risk", 0.0), 0.0, 0.0, 2.0),
             "outcome": str(branch.outcome),
             "branch_probability": self._safe_float(branch_probability, 1.0, 0.0, 1.0),
+            "expected_info_gain": self._safe_float(leaf.get("expected_info_gain", 0.0), 0.0, 0.0, 10.0),
             "action_id": str(action_id),
             "focal_id": self.focal_id,
             "domain_features": dict(leaf.get("domain_features") or {}),
         }
+        if len(self._last_leaf_payloads) < self._max_captured_leaf_payloads:
+            self._last_leaf_payloads.append(dict(payload))
         raw = self.slot_runner.call(
             "leaf_evaluator.py",
             "score_nonterminal_leaf",
@@ -532,26 +550,97 @@ class SpeculativeSignalingPlanner:
     def _continuation_stats(
         self, candidate: ActionCandidate
     ) -> tuple[float, float, float, float, float, dict[str, float]]:
-        if candidate.terminal:
-            return 0.0, 0.0, 0.0, 0.0, 1.0, {}
         branches = self._branch_weights(candidate)
         if not branches:
             return 0.0, 0.0, 0.0, 0.0, 1.0, {}
+        def _terminal_utility_bounds(
+            branch: OutcomeBranchSpec,
+            expected_leaf: Mapping[str, Any],
+            worst_leaf: Mapping[str, Any],
+            best_leaf: Mapping[str, Any],
+        ) -> tuple[float, float, float]:
+            if branch.terminal_utility is not None:
+                tu = self._safe_float(branch.terminal_utility, 0.0, -10.0, 10.0)
+                return tu, tu, tu
+            raw_exp = expected_leaf.get("terminal_utility")
+            raw_worst = worst_leaf.get("terminal_utility")
+            raw_best = best_leaf.get("terminal_utility")
+            if raw_exp is None and raw_worst is None and raw_best is None:
+                return 0.0, 0.0, 0.0
+            tu_exp = self._safe_float(
+                raw_exp if raw_exp is not None else 0.0, 0.0, -10.0, 10.0
+            )
+            tu_worst = self._safe_float(
+                raw_worst if raw_worst is not None else tu_exp, tu_exp, -10.0, 10.0
+            )
+            tu_best = self._safe_float(
+                raw_best if raw_best is not None else tu_exp, tu_exp, -10.0, 10.0
+            )
+            return (
+                tu_exp,
+                min(tu_exp, tu_worst, tu_best),
+                max(tu_exp, tu_worst, tu_best),
+            )
+
+        if candidate.terminal:
+            term_total = 0.0
+            term_lower = 0.0
+            term_upper = 0.0
+            term_risk = 0.0
+            term_conf = 0.0
+            term_weight = 0.0
+            for branch, weight in branches:
+                expected_leaf, worst_leaf, best_leaf = self._resolve_belief_leaf_bounds(branch)
+                w = float(weight)
+                tu_exp, tu_low, tu_high = _terminal_utility_bounds(
+                    branch, expected_leaf, worst_leaf, best_leaf
+                )
+                term_total += w * tu_exp
+                term_lower += w * tu_low
+                term_upper += w * tu_high
+                term_risk += w * self._safe_float(
+                    expected_leaf.get("risk", 0.0), 0.0, 0.0, 2.0
+                )
+                term_conf += w * self._safe_float(
+                    expected_leaf.get("confidence", 1.0), 1.0, 0.0, 1.0
+                )
+                term_weight += w
+            if term_weight <= 0.0:
+                return 0.0, 0.0, 0.0, 0.0, 1.0, {}
+            return (
+                float(term_total),
+                float(term_lower),
+                float(term_upper),
+                float(term_risk),
+                float(term_conf / term_weight),
+                {},
+            )
         total = 0.0
         lower_total = 0.0
         upper_total = 0.0
         expected_risk = 0.0
         expected_conf = 0.0
-        nonterminal_weight = 0.0
+        total_weight = 0.0
         feature_sums: dict[str, float] = {}
         feature_weights: dict[str, float] = {}
         for branch, weight in branches:
-            if branch.terminal:
-                continue
             expected_leaf, worst_leaf, best_leaf = self._resolve_belief_leaf_bounds(branch)
-            if bool(expected_leaf.get("terminal", False)):
-                continue
             w = float(weight)
+            if branch.terminal or bool(expected_leaf.get("terminal", False)):
+                tu_exp, tu_low, tu_high = _terminal_utility_bounds(
+                    branch, expected_leaf, worst_leaf, best_leaf
+                )
+                total += w * tu_exp
+                lower_total += w * tu_low
+                upper_total += w * tu_high
+                expected_risk += w * self._safe_float(
+                    expected_leaf.get("risk", 0.0), 0.0, 0.0, 2.0
+                )
+                expected_conf += w * self._safe_float(
+                    expected_leaf.get("confidence", 1.0), 1.0, 0.0, 1.0
+                )
+                total_weight += w
+                continue
             val_exp = self._score_leaf(
                 expected_leaf, branch, candidate.action_id, branch_probability=w
             )
@@ -577,7 +666,7 @@ class SpeculativeSignalingPlanner:
             expected_conf += w * self._safe_float(
                 expected_leaf.get("confidence", 1.0), 1.0, 0.0, 1.0
             )
-            nonterminal_weight += w
+            total_weight += w
             for key, raw_value in (expected_leaf.get("domain_features") or {}).items():
                 try:
                     numeric = float(raw_value)
@@ -587,7 +676,7 @@ class SpeculativeSignalingPlanner:
                     continue
                 feature_sums[str(key)] = feature_sums.get(str(key), 0.0) + w * numeric
                 feature_weights[str(key)] = feature_weights.get(str(key), 0.0) + w
-        if nonterminal_weight <= 0.0:
+        if total_weight <= 0.0:
             return 0.0, 0.0, 0.0, 0.0, 1.0, {}
         branch_features = {
             key: feature_sums[key] / weight
@@ -599,11 +688,13 @@ class SpeculativeSignalingPlanner:
             float(lower_total),
             float(upper_total),
             float(expected_risk),
-            float(expected_conf / nonterminal_weight),
+            float(expected_conf / total_weight),
             branch_features,
         )
 
     def _active_commitments(self, actor_id: str, step: int) -> tuple[CommitmentRecord, ...]:
+        if self._active_commitments_provider is not None:
+            return tuple(self._active_commitments_provider(actor_id, int(step)))
         if self.timeline is None:
             return ()
         context = self.timeline.retrieve_context(
@@ -614,9 +705,10 @@ class SpeculativeSignalingPlanner:
                 top_k_voice=0,
                 fallback_on_empty_mentions="all",
                 skip_semantic_scoring=True,
+                inclusive=True,
             ),
         )
-        records: dict[tuple[str, str, tuple[str, ...]], CommitmentRecord] = {}
+        records: dict[tuple[str, tuple[str, ...]], CommitmentRecord] = {}
         for episode in context.episodes:
             metadata = episode.metadata or {}
             raw_entries = metadata.get("commitments") or metadata.get("commitment")
@@ -636,9 +728,9 @@ class SpeculativeSignalingPlanner:
                     continue
                 if record.actor_id != actor_id:
                     continue
+                # Key without polarity so a later statement supersedes the earlier one.
                 key = (
                     record.predicate,
-                    record.polarity,
                     tuple(sorted(str(target) for target in record.target_ids)),
                 )
                 existing = records.get(key)
@@ -727,12 +819,12 @@ class SpeculativeSignalingPlanner:
         terminal_safety_penalty = self._safe_float(
             raw.get("terminal_safety_penalty", 1.0), 1.0, 0.0, 2.0
         )
-        valid_axes = ("signal", "continuation", "safety")
+        valid_axes = ("signal", "continuation", "safety", "exploration")
         raw_axes = raw.get("pareto_axes")
         if isinstance(raw_axes, Collection) and not isinstance(raw_axes, (str, bytes)):
             selected_axes = {str(axis) for axis in raw_axes if str(axis) in valid_axes}
         else:
-            selected_axes = set(valid_axes)
+            selected_axes = {"signal", "continuation", "safety"}
         selected_axes.add("continuation")
         axes = tuple(axis for axis in valid_axes if axis in selected_axes)
         protect_top_priority = raw.get("protect_top_priority", False) is True
@@ -774,10 +866,12 @@ class SpeculativeSignalingPlanner:
                 conservatism=conservatism,
             )
             safety_val = float(plan.safety_value)
+            info_gain = float(plan.metadata.get("expected_info_gain", 0.0))
             coordinates = {
                 "signal": signal_iv,
                 "continuation": continuation_iv,
                 "safety": (safety_val, safety_val),
+                "exploration": (info_gain, info_gain),
             }
             intervals.append(tuple(coordinates[axis] for axis in axes))
 
@@ -842,12 +936,14 @@ class SpeculativeSignalingPlanner:
         legal_actions: Sequence[str] = (),
         history_token: str | None = None,
     ) -> PlanningResult:
+        self._last_leaf_payloads = []
         if not actions:
             return PlanningResult(
                 candidates=(),
                 pruned_action_ids=(),
                 posteriors=self._posterior_summary(),
                 public_history_hash=str(history_token or ""),
+                all_candidates=(),
             )
         actor = str(actor_id or self.focal_id)
         legal_ids = tuple(str(action) for action in legal_actions) or tuple(
@@ -867,6 +963,37 @@ class SpeculativeSignalingPlanner:
             candidate_meta: dict[str, Any] = {
                 "domain_features": dict(candidate.domain_features)
             }
+            eval_specs: list[dict[str, Any]] = []
+            if candidate.signaling_target is not None:
+                st = candidate.signaling_target
+                eval_specs.append(
+                    {
+                        "kind": "signaling_target",
+                        "entities": [str(e) for e in st.entities],
+                        "target_labels": [str(lbl) for lbl in st.target_labels],
+                        "min_count": int(st.min_count),
+                        "max_count": None if st.max_count is None else int(st.max_count),
+                        "scale": float(st.scale),
+                    }
+                )
+            for branch, weight in self._branch_weights(candidate):
+                leaf = branch.leaf
+                if isinstance(leaf, SubsetThresholdLeafSpec):
+                    eval_specs.append(
+                        {
+                            "kind": "subset_threshold",
+                            "weight": float(weight),
+                            "entities": [str(e) for e in leaf.entities],
+                            "target_labels": [str(lbl) for lbl in leaf.target_labels],
+                            "threshold_count": int(leaf.threshold_count),
+                            "activation_rate": float(leaf.activation_rate),
+                            "below_threshold_value": float(leaf.below_threshold_value),
+                            "above_threshold_value": float(leaf.above_threshold_value),
+                            "risk_scale": float(leaf.risk_scale),
+                        }
+                    )
+            if eval_specs:
+                candidate_meta["belief_eval_specs"] = eval_specs
             if adv_ids:
                 specs = self.tracker.group_space_specs
                 adv_pairs = [
@@ -960,14 +1087,19 @@ class SpeculativeSignalingPlanner:
                 )
             )
         undominated, pruned = self._apply_shield(scored)
+        kept_by_id = {plan.action_id: plan for plan in undominated}
+        all_scored = tuple(
+            kept_by_id.get(plan.action_id, plan) for plan in scored
+        )
         return PlanningResult(
             candidates=undominated,
             pruned_action_ids=pruned,
             posteriors=self._posterior_summary(),
             public_history_hash=str(history_token or ""),
             catastrophic_action_ids=tuple(
-                plan.action_id for plan in scored if plan.catastrophic
+                plan.action_id for plan in all_scored if plan.catastrophic
             ),
+            all_candidates=all_scored,
         )
 
     def _posterior_summary(self) -> dict[str, dict[str, Any]]:

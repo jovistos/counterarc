@@ -138,6 +138,7 @@ class VerifiedSpeechPipeline:
             top_k_episodes=96,
             fallback_on_empty_mentions="all",
             skip_semantic_scoring=True,
+            inclusive=True,
         )
 
     def prepare_turn(

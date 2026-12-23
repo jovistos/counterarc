@@ -89,6 +89,22 @@ class PlannerTurnTrace:
     selected_continuation: float = 0.0
     selected_terminal: bool = False
     selected_priority: float = 0.0
+    used_llm: bool = False
+    frontier_size: int = 0
+    candidate_summaries: tuple[dict[str, Any], ...] = ()
+    leaf_payloads: tuple[dict[str, Any], ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "candidate_summaries",
+            tuple(dict(item) for item in self.candidate_summaries),
+        )
+        object.__setattr__(
+            self,
+            "leaf_payloads",
+            tuple(dict(item) for item in self.leaf_payloads),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -105,6 +121,10 @@ class PlannerTurnTrace:
             "selected_continuation": float(self.selected_continuation),
             "selected_terminal": bool(self.selected_terminal),
             "selected_priority": float(self.selected_priority),
+            "used_llm": bool(self.used_llm),
+            "frontier_size": int(self.frontier_size),
+            "candidate_summaries": [dict(item) for item in self.candidate_summaries],
+            "leaf_payloads": [dict(item) for item in self.leaf_payloads],
         }
 
 
@@ -119,6 +139,7 @@ class EpisodeCognitiveTrace:
     observed_opponent_breaches: tuple[dict[str, Any], ...] = ()
     calibration_points: tuple[CalibrationPoint, ...] = ()
     slot_errors: tuple[str, ...] = ()
+    modulation_records: tuple[dict[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "speech_turns", tuple(self.speech_turns))
@@ -131,10 +152,37 @@ class EpisodeCognitiveTrace:
         )
         object.__setattr__(self, "calibration_points", tuple(self.calibration_points))
         object.__setattr__(self, "slot_errors", tuple(str(error) for error in self.slot_errors))
+        object.__setattr__(
+            self,
+            "modulation_records",
+            tuple(dict(item) for item in self.modulation_records),
+        )
+
+    @property
+    def llm_selector_invocation_rate(self) -> float:
+        if not self.planner_turns:
+            return 0.0
+        return sum(1 for turn in self.planner_turns if turn.used_llm) / float(
+            len(self.planner_turns)
+        )
+
+    @property
+    def mean_frontier_size(self) -> float:
+        if not self.planner_turns:
+            return 0.0
+        sizes = [
+            int(turn.frontier_size)
+            if int(turn.frontier_size) > 0
+            else len(turn.surviving_ids)
+            for turn in self.planner_turns
+        ]
+        return sum(sizes) / float(len(sizes))
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "seat_id": self.seat_id,
+            "llm_selector_invocation_rate": float(self.llm_selector_invocation_rate),
+            "mean_frontier_size": float(self.mean_frontier_size),
             "speech_turns": [turn.to_dict() for turn in self.speech_turns],
             "planner_turns": [turn.to_dict() for turn in self.planner_turns],
             "self_contradictions": [
@@ -156,6 +204,7 @@ class EpisodeCognitiveTrace:
                 for point in self.calibration_points
             ],
             "slot_errors": list(self.slot_errors),
+            "modulation_records": [dict(item) for item in self.modulation_records],
         }
 
 
