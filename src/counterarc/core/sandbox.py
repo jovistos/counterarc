@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from types import FrameType
 from typing import Any
 
+from .genome_schema import SlotSpec
+
 
 class SandboxViolation(ValueError):
     """Raised when slot source fails static safety validation."""
@@ -70,12 +72,6 @@ BANNED_NAMES: frozenset[str] = frozenset(
         "vars",
     }
 )
-
-DEFAULT_EXPECTED_FUNCTIONS: Mapping[str, str] = {
-    "likelihood_modulator.py": "modulate_observation",
-    "leaf_evaluator.py": "score_nonterminal_leaf",
-    "frontier_policy.py": "appraise_frontier",
-}
 
 _SAFE_BUILTIN_NAMES: tuple[str, ...] = (
     "abs",
@@ -256,9 +252,9 @@ _MATH_PRELUDE: Mapping[str, Any] = {
 
 def _safe_builtins() -> dict[str, Any]:
     result = {
-        name: getattr(builtins, name)
+        name: builtins.__dict__[name]
         for name in _SAFE_BUILTIN_NAMES
-        if hasattr(builtins, name)
+        if name in builtins.__dict__
     }
     result["__import__"] = _restricted_import
     result.update(_MATH_PRELUDE)
@@ -312,6 +308,120 @@ def _unknown_return_key_error(
     )
 
 
+def _collection_contract_error(
+    slot_name: str,
+    key: str,
+    value: Any,
+    *,
+    choices: Collection[str] | None = None,
+    require_ids: bool = False,
+    allow_empty: bool = False,
+) -> str | None:
+    if not isinstance(value, Collection) or isinstance(value, (str, bytes)):
+        return f"{slot_name}: {key} must be a non-empty collection, got {value!r}"
+    items = list(value)
+    if not items and not allow_empty:
+        return f"{slot_name}: {key} must be non-empty, got {value!r}"
+    for item in items:
+        if not isinstance(item, str):
+            return f"{slot_name}: {key} items must be str, got {item!r}"
+        if choices is not None and item not in choices:
+            return (
+                f"{slot_name}: {key} item {item!r} is not one of "
+                f"{sorted(choices)}"
+            )
+    if require_ids and not all(item.strip() for item in items):
+        return f"{slot_name}: {key} ids must be non-empty strings"
+    return None
+
+
+def _contract_output_error(slot_spec: SlotSpec, output: Any) -> str | None:
+    """Validates one returned value against its declarative slot contract."""
+    slot_name = slot_spec.name
+    if slot_spec.return_kind == "text":
+        if not isinstance(output, str):
+            return f"{slot_name}: expected text return, got {type(output).__name__}"
+        return None
+    if slot_spec.return_kind == "float":
+        if isinstance(output, bool) or not isinstance(output, numbers.Real):
+            return f"{slot_name}: expected float return, got {type(output).__name__}"
+        if not math.isfinite(float(output)):
+            return f"{slot_name}: returned non-finite value {output!r}"
+        return None
+    if not isinstance(output, Mapping):
+        return f"{slot_name}: expected dict return, got {type(output).__name__}"
+    if slot_spec.allowed_return_keys:
+        unknown_error = _unknown_return_key_error(
+            slot_name, output, slot_spec.allowed_return_keys
+        )
+        if unknown_error is not None:
+            return unknown_error
+    for key, value in output.items():
+        if not isinstance(key, str):
+            return f"{slot_name}: return keys must be str, got {key!r}"
+        if key in slot_spec.scalar_bounds:
+            low, high = slot_spec.scalar_bounds[key]
+            error = _bounded_number_error(slot_name, key, value, lo=low, hi=high)
+            if error is not None:
+                return error
+        if key in slot_spec.int_bounds:
+            low_int, high_int = slot_spec.int_bounds[key]
+            if isinstance(value, bool) or not isinstance(value, int):
+                return f"{slot_name}: {key} must be an int, got {value!r}"
+            if value < low_int or value > high_int:
+                return (
+                    f"{slot_name}: {key} must be in [{low_int}, {high_int}], "
+                    f"got {value!r}"
+                )
+        if key in slot_spec.map_value_bounds:
+            if not isinstance(value, Mapping):
+                return (
+                    f"{slot_name}: {key} must be a mapping of str -> finite float, "
+                    f"got {type(value).__name__}"
+                )
+            low_value, high_value = slot_spec.map_value_bounds[key]
+            for item_key, item_value in value.items():
+                if not isinstance(item_key, str):
+                    return f"{slot_name}: {key} keys must be str, got {item_key!r}"
+                error = _bounded_number_error(
+                    slot_name,
+                    f"{key}[{item_key!r}]",
+                    item_value,
+                    lo=low_value,
+                    hi=high_value,
+                )
+                if error is not None:
+                    return error
+        if key in slot_spec.sequence_choices:
+            error = _collection_contract_error(
+                slot_name,
+                key,
+                value,
+                choices=slot_spec.sequence_choices[key],
+            )
+            if error is not None:
+                return error
+        if key in slot_spec.required_sequence_items:
+            if not isinstance(value, Collection) or isinstance(value, (str, bytes)):
+                return f"{slot_name}: {key} must be a non-empty collection, got {value!r}"
+            missing = sorted(
+                str(item)
+                for item in slot_spec.required_sequence_items[key]
+                if item not in {str(entry) for entry in value}
+            )
+            if missing:
+                return f"{slot_name}: {key} must include {missing}, got {value!r}"
+        if key in slot_spec.bool_keys and not isinstance(value, bool):
+            return f"{slot_name}: {key} must be bool, got {value!r}"
+        if key in slot_spec.id_collection_keys:
+            error = _collection_contract_error(
+                slot_name, key, value, require_ids=True, allow_empty=True
+            )
+            if error is not None:
+                return error
+    return None
+
+
 class SandboxValidator:
     """Static validator for evolved pure-function Python slots."""
 
@@ -342,7 +452,7 @@ class SandboxValidator:
         for node in ast.walk(tree):
             node_name = type(node).__name__
             if isinstance(node, (ast.AsyncFunctionDef, ast.AsyncFor, ast.Await, ast.AsyncWith)):
-                errors.append(f"line {getattr(node, 'lineno', '?')}: async constructs are not allowed")
+                errors.append(f"line {node.lineno}: async constructs are not allowed")
                 continue
             if isinstance(node, ast.ClassDef):
                 errors.append(f"line {node.lineno}: class definitions are not allowed")
@@ -409,502 +519,38 @@ class SandboxValidator:
 
     def validate_runtime(
         self,
-        slot_name: str,
+        slot_spec: SlotSpec,
         code: str,
         *,
         timeout_s: float = 0.25,
     ) -> SandboxValidation:
-        """Run static validation plus property-based contract smoke checks.
-
-        Catches NameError/KeyError/type/range bugs before an evolved slot enters
-        the archive or triggers silent runtime fallbacks during evaluation.
-        """
-        required = DEFAULT_EXPECTED_FUNCTIONS.get(slot_name)
-        validation = self.validate(
-            code, required_functions=(required,) if required else ()
-        )
+        """Run static validation plus the slot's declarative contract samples."""
+        if slot_spec.kind != "python":
+            if not str(code).strip():
+                return SandboxValidation(
+                    ok=False, errors=("slot source must be a non-empty string",)
+                )
+            return SandboxValidation(ok=True)
+        required = slot_spec.entrypoint
+        validation = self.validate(code, required_functions=(required,) if required else ())
         if not validation.ok or required is None:
             return validation
-
         try:
             runner = SandboxedSlotRunner(
-                {slot_name: code},
-                expected_functions={slot_name: required},
+                {slot_spec.name: code},
+                expected_functions={slot_spec.name: required},
                 timeout_s=timeout_s,
                 validator=self,
             )
-            if slot_name == "likelihood_modulator.py":
-                samples = (
-                    {
-                        "action": "raise",
-                        "actor_id": "p0",
-                        "observer_id": "p1",
-                        "space_kind": "focal",
-                        "is_self_actor": False,
-                        "choice_count": 3,
-                        "actor_action_count": 0,
-                        "actor_total_actions": 0,
-                        "actor_action_share": 0.0,
-                        "is_novel_for_actor": True,
-                        "table_action_count": 0,
-                        "table_action_share": 0.0,
-                        "last_actor_action": None,
-                        "last_table_action": None,
-                        "likelihood_spread": 0.40,
-                        "likelihood_tv_from_uniform": 0.20,
-                        "labels": ["good", "evil"],
-                        "label_likelihoods": {"good": 0.70, "evil": 0.30},
-                        "actor_prior": {"good": 0.5, "evil": 0.5},
-                        "actor_reliability": 0.0,
-                        "table_reliability": 0.0,
-                        "is_repeat_actor": False,
-                        "is_repeat_table": False,
-                        "table_surprise": 0.0,
-                        "consensus_excess": 0.0,
-                        "choice_freedom": 0.4,
-                        "space_entropy": 0.85,
-                        "is_actor_pinned": False,
-                        "domain_context": {"round": 0},
-                    },
-                    {
-                        "action": "call",
-                        "actor_id": "p0",
-                        "observer_id": "p1",
-                        "space_kind": "public",
-                        "is_self_actor": False,
-                        "choice_count": 3,
-                        "actor_action_count": 4,
-                        "actor_total_actions": 5,
-                        "actor_action_share": 0.8,
-                        "is_novel_for_actor": False,
-                        "table_action_count": 6,
-                        "table_action_share": 0.75,
-                        "last_actor_action": "call",
-                        "last_table_action": "raise",
-                        "likelihood_spread": 0.04,
-                        "likelihood_tv_from_uniform": 0.02,
-                        "labels": ["good", "evil"],
-                        "label_likelihoods": {"good": 0.52, "evil": 0.48},
-                        "actor_prior": {"good": 0.6, "evil": 0.4},
-                        "actor_reliability": 0.625,
-                        "table_reliability": 0.5714285714285714,
-                        "is_repeat_actor": True,
-                        "is_repeat_table": False,
-                        "table_surprise": -0.4166666666666667,
-                        "consensus_excess": 0.05,
-                        "choice_freedom": 0.4,
-                        "space_entropy": 0.62,
-                        "is_actor_pinned": False,
-                        "domain_context": {"round": 1},
-                    },
-                    {
-                        "action": "approve",
-                        "actor_id": "p0",
-                        "observer_id": "p0",
-                        "space_kind": "focal",
-                        "is_self_actor": True,
-                        "choice_count": 2,
-                        "actor_action_count": 1,
-                        "actor_total_actions": 2,
-                        "actor_action_share": 0.5,
-                        "is_novel_for_actor": False,
-                        "table_action_count": 3,
-                        "table_action_share": 0.6,
-                        "last_actor_action": "reject",
-                        "last_table_action": "approve",
-                        "likelihood_spread": 0.70,
-                        "likelihood_tv_from_uniform": 0.35,
-                        "labels": ["good", "evil"],
-                        "label_likelihoods": {"good": 0.85, "evil": 0.15},
-                        "actor_prior": {"good": 1.0, "evil": 0.0},
-                        "actor_reliability": 0.4,
-                        "table_reliability": 0.45454545454545453,
-                        "is_repeat_actor": False,
-                        "is_repeat_table": True,
-                        "table_surprise": -0.1,
-                        "consensus_excess": -0.1,
-                        "choice_freedom": 0.25,
-                        "space_entropy": 0.0,
-                        "is_actor_pinned": True,
-                        "domain_context": {"round": 3, "quest": 2},
-                    },
-                    {
-                        "action": "propose:0,1",
-                        "actor_id": "p2",
-                        "observer_id": "group:allies",
-                        "space_kind": "group",
-                        "is_self_actor": False,
-                        "choice_count": 6,
-                        "actor_action_count": 0,
-                        "actor_total_actions": 2,
-                        "actor_action_share": 0.0,
-                        "is_novel_for_actor": True,
-                        "table_action_count": 0,
-                        "table_action_share": 0.0,
-                        "last_actor_action": "approve",
-                        "last_table_action": "approve",
-                        "likelihood_spread": 0.20,
-                        "likelihood_tv_from_uniform": 0.13333333333333333,
-                        "labels": ["good", "evil", "neutral"],
-                        "label_likelihoods": {"good": 0.4, "evil": 0.4, "neutral": 0.2},
-                        "actor_prior": {"good": 0.3, "evil": 0.2, "neutral": 0.5},
-                        "actor_reliability": 0.4,
-                        "table_reliability": 0.0,
-                        "is_repeat_actor": False,
-                        "is_repeat_table": False,
-                        "table_surprise": 0.0,
-                        "consensus_excess": 0.0,
-                        "choice_freedom": 0.625,
-                        "space_entropy": 0.93,
-                        "is_actor_pinned": False,
-                        "domain_context": {"round": 2},
-                    },
-                )
-                likelihood_keys = {
-                    "evidence_sharpness",
-                    "strategic_bias",
-                    "noise_blend",
-                    "mixture_decay",
-                    "label_multipliers",
-                }
-                likelihood_bounds = (
-                    ("evidence_sharpness", 0.0, 4.0),
-                    ("strategic_bias", 0.25, 4.0),
-                    ("noise_blend", 0.0, 0.95),
-                    ("mixture_decay", 0.0, 0.50),
-                )
-                for sample in samples:
-                    out = runner.call(slot_name, required, sample, timeout_s=timeout_s)
-                    if not isinstance(out, Mapping):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: expected dict return, got {type(out).__name__}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    unknown_error = _unknown_return_key_error(
-                        slot_name, out, likelihood_keys
-                    )
-                    if unknown_error is not None:
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(unknown_error,),
-                            functions=validation.functions,
-                        )
-                    for key, lo, hi in likelihood_bounds:
-                        if key not in out:
-                            continue
-                        bound_error = _bounded_number_error(
-                            slot_name, key, out[key], lo=lo, hi=hi
-                        )
-                        if bound_error is not None:
-                            return SandboxValidation(
-                                ok=False,
-                                errors=(bound_error,),
-                                functions=validation.functions,
-                            )
-                    if "label_multipliers" in out:
-                        multipliers = out["label_multipliers"]
-                        if not isinstance(multipliers, Mapping):
-                            return SandboxValidation(
-                                ok=False,
-                                errors=(
-                                    f"{slot_name}: label_multipliers must be a mapping of str -> finite float in [0.10, 10.0], got {type(multipliers).__name__}",
-                                ),
-                                functions=validation.functions,
-                            )
-                        for label, multiplier in multipliers.items():
-                            if not isinstance(label, str):
-                                return SandboxValidation(
-                                    ok=False,
-                                    errors=(
-                                        f"{slot_name}: label_multipliers keys must be str, got {label!r}",
-                                    ),
-                                    functions=validation.functions,
-                                )
-                            bound_error = _bounded_number_error(
-                                slot_name,
-                                f"label_multipliers[{label!r}]",
-                                multiplier,
-                                lo=0.10,
-                                hi=10.0,
-                            )
-                            if bound_error is not None:
-                                return SandboxValidation(
-                                    ok=False,
-                                    errors=(bound_error,),
-                                    functions=validation.functions,
-                                )
-            elif slot_name == "leaf_evaluator.py":
-                for sample_leaf in (
-                    {
-                        "value": 0.85,
-                        "confidence": 0.9,
-                        "support": 1.0,
-                        "support_weight": 1.0,
-                        "risk": 0.1,
-                        "outcome": "continue",
-                        "branch_probability": 0.6,
-                        "action_id": "call",
-                        "focal_id": "p0",
-                        "domain_features": {"round": 1},
-                    },
-                    {
-                        "value": 0.4,
-                        "confidence": 0.35,
-                        "support": 0.5,
-                        "support_weight": 0.6667,
-                        "risk": 0.75,
-                        "outcome": "contested",
-                        "branch_probability": 0.4,
-                        "action_id": "raise",
-                        "focal_id": "p0",
-                        "domain_features": {},
-                    },
-                    {
-                        "value": 0.0,
-                        "confidence": 0.5,
-                        "support": 1.0,
-                        "support_weight": 1.0,
-                        "risk": 0.0,
-                        "outcome": "neutral",
-                        "branch_probability": 1.0,
-                        "action_id": "check",
-                        "focal_id": "p0",
-                        "domain_features": {},
-                    },
-                ):
-                    out = runner.call(slot_name, required, sample_leaf, timeout_s=timeout_s)
-                    if isinstance(out, bool) or not isinstance(out, (int, float)):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: expected float return, got {type(out).__name__}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    if not math.isfinite(float(out)):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: returned non-finite value {out!r}",
-                            ),
-                            functions=validation.functions,
-                        )
-            elif slot_name == "frontier_policy.py":
-                sample_frontier = {
-                    "actions": [
-                        {
-                            "action_id": "act_strong",
-                            "unconditional_signal": -0.05,
-                            "signal_lower": -0.10,
-                            "signal_upper": 0.0,
-                            "signal_width": 0.10,
-                            "public_exposure": 0.05,
-                            "ally_bonus": 0.02,
-                            "commitment_breaches": 0,
-                            "continuation_value": 0.75,
-                            "continuation_lower": 0.65,
-                            "continuation_upper": 0.85,
-                            "continuation_width": 0.20,
-                            "credal_width": 0.30,
-                            "safety_value": -0.10,
-                            "total_value": 0.70,
-                            "expected_risk": 0.10,
-                            "expected_confidence": 0.90,
-                            "terminal_transition": False,
-                            "domain_features": {"round": 1},
-                        },
-                        {
-                            "action_id": "act_mid",
-                            "unconditional_signal": -0.02,
-                            "signal_lower": -0.04,
-                            "signal_upper": 0.0,
-                            "signal_width": 0.04,
-                            "public_exposure": 0.02,
-                            "ally_bonus": 0.0,
-                            "commitment_breaches": 0,
-                            "continuation_value": 0.50,
-                            "continuation_lower": 0.40,
-                            "continuation_upper": 0.60,
-                            "continuation_width": 0.20,
-                            "credal_width": 0.24,
-                            "safety_value": -0.20,
-                            "total_value": 0.48,
-                            "expected_risk": 0.20,
-                            "expected_confidence": 0.80,
-                            "terminal_transition": False,
-                            "domain_features": {"round": 1},
-                        },
-                        {
-                            "action_id": "act_risky",
-                            "unconditional_signal": -0.35,
-                            "signal_lower": -0.50,
-                            "signal_upper": -0.20,
-                            "signal_width": 0.30,
-                            "public_exposure": 0.35,
-                            "ally_bonus": 0.0,
-                            "commitment_breaches": 1,
-                            "continuation_value": 0.20,
-                            "continuation_lower": 0.05,
-                            "continuation_upper": 0.35,
-                            "continuation_width": 0.30,
-                            "credal_width": 0.60,
-                            "safety_value": -1.70,
-                            "total_value": -0.15,
-                            "expected_risk": 0.70,
-                            "expected_confidence": 0.50,
-                            "terminal_transition": True,
-                            "domain_features": {"round": 1},
-                        },
-                    ],
-                    "focal_id": "p0",
-                    "focal_entropy": 0.45,
-                    "public_entropy": 0.75,
-                }
-                out = runner.call(slot_name, required, sample_frontier, timeout_s=timeout_s)
-                if not isinstance(out, Mapping):
+            for sample in slot_spec.contract_samples:
+                output = runner.call(slot_spec.name, required, sample, timeout_s=timeout_s)
+                error = _contract_output_error(slot_spec, output)
+                if error is not None:
                     return SandboxValidation(
                         ok=False,
-                        errors=(
-                            f"{slot_name}: expected dict return, got {type(out).__name__}",
-                        ),
+                        errors=(error,),
                         functions=validation.functions,
                     )
-                frontier_keys = {
-                    "credal_conservatism",
-                    "dominance_epsilon",
-                    "pareto_axes",
-                    "terminal_safety_penalty",
-                    "protect_top_priority",
-                    "priority_scores",
-                    "soft_veto_ids",
-                }
-                unknown_error = _unknown_return_key_error(slot_name, out, frontier_keys)
-                if unknown_error is not None:
-                    return SandboxValidation(
-                        ok=False,
-                        errors=(unknown_error,),
-                        functions=validation.functions,
-                    )
-                for key, lo, hi in (
-                    ("credal_conservatism", 0.0, 1.0),
-                    ("dominance_epsilon", 0.0, 10.0),
-                    ("terminal_safety_penalty", 0.0, 2.0),
-                ):
-                    if key not in out:
-                        continue
-                    bound_error = _bounded_number_error(
-                        slot_name, key, out[key], lo=lo, hi=hi
-                    )
-                    if bound_error is not None:
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(bound_error,),
-                            functions=validation.functions,
-                        )
-                if "pareto_axes" in out:
-                    axes = out["pareto_axes"]
-                    if (
-                        not isinstance(axes, Collection)
-                        or isinstance(axes, (str, bytes))
-                    ):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: pareto_axes must be a non-empty collection of str subset of signal/continuation/safety, got {axes!r}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    axis_values = list(axes)
-                    if not axis_values:
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: pareto_axes must be non-empty and include 'continuation', got {axes!r}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    if not all(isinstance(item, str) for item in axis_values):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: pareto_axes items must be str, got {axes!r}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    if any(
-                        item not in {"signal", "continuation", "safety"}
-                        for item in axis_values
-                    ):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: pareto_axes must be subset of signal/continuation/safety, got {axes!r}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    if "continuation" not in axis_values:
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: pareto_axes must include 'continuation', got {axes!r}",
-                            ),
-                            functions=validation.functions,
-                        )
-                if "protect_top_priority" in out and not isinstance(
-                    out["protect_top_priority"], bool
-                ):
-                    return SandboxValidation(
-                        ok=False,
-                        errors=(
-                            f"{slot_name}: protect_top_priority must be bool, got {out['protect_top_priority']!r}",
-                        ),
-                        functions=validation.functions,
-                    )
-                if "priority_scores" in out:
-                    scores = out["priority_scores"]
-                    if not isinstance(scores, Mapping):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: priority_scores must be a mapping, got {type(scores).__name__}",
-                            ),
-                            functions=validation.functions,
-                        )
-                    for k, v in scores.items():
-                        if not isinstance(k, str):
-                            return SandboxValidation(
-                                ok=False,
-                                errors=(
-                                    f"{slot_name}: priority_scores keys must be str, got {k!r}",
-                                ),
-                                functions=validation.functions,
-                            )
-                        bound_error = _bounded_number_error(
-                            slot_name, f"priority_scores[{k!r}]", v
-                        )
-                        if bound_error is not None:
-                            return SandboxValidation(
-                                ok=False,
-                                errors=(bound_error,),
-                                functions=validation.functions,
-                            )
-                if "soft_veto_ids" in out:
-                    vetoes = out["soft_veto_ids"]
-                    if (
-                        not isinstance(vetoes, Collection)
-                        or isinstance(vetoes, (str, bytes))
-                        or not all(isinstance(item, str) for item in vetoes)
-                    ):
-                        return SandboxValidation(
-                            ok=False,
-                            errors=(
-                                f"{slot_name}: soft_veto_ids must be a collection of str, got {vetoes!r}",
-                            ),
-                            functions=validation.functions,
-                        )
         except Exception as exc:  # noqa: BLE001 - convert runtime failures to validation error
             return SandboxValidation(
                 ok=False,
@@ -912,7 +558,6 @@ class SandboxValidator:
                 functions=validation.functions,
             )
         return validation
-
 
 def _execute_source(
     code: str,
@@ -956,9 +601,9 @@ class SandboxedSlotRunner:
         self.slots: dict[str, str] = {str(key): str(value) for key, value in slots.items()}
         self.timeout_s = float(timeout_s)
         self.validator = validator or SandboxValidator()
-        self.expected_functions: dict[str, str] = dict(DEFAULT_EXPECTED_FUNCTIONS)
-        if expected_functions:
-            self.expected_functions.update(expected_functions)
+        self.expected_functions: dict[str, str] = (
+            {str(k): str(v) for k, v in expected_functions.items()} if expected_functions else {}
+        )
         self._functions: dict[str, tuple[ast.Module | None, Any]] = {}
         self._validated = False
         self.validate_all()
@@ -1139,7 +784,6 @@ class SandboxedSlotRunner:
 __all__ = [
     "ALLOWED_MODULES",
     "BANNED_NAMES",
-    "DEFAULT_EXPECTED_FUNCTIONS",
     "SandboxExecutionError",
     "SandboxTimeoutError",
     "SandboxValidation",

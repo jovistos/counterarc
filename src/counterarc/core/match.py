@@ -1,47 +1,49 @@
 """Domain-general turn-and-observation match driver.
 
-The driver owns the step loop between an :class:`MultiAgentEnvPlugin` and its
-seat agents.  It is deliberately free of environment vocabulary: visibility is
-decided exclusively by the universal scope fields on ``ObservationEvent``.
+The driver owns the step loop between an :class:`EpisodeEnv` and its seat
+participants.  Visibility is decided exclusively by the universal scope fields
+on ``ObservationEvent``; there are no optional-method tunnels and no
+environment vocabulary.
 """
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, is_dataclass, replace
+from typing import Any, cast
 
-from .env_protocol import AgentParticipant, MultiAgentEnvPlugin
-from .types import (
-    ActionCandidate,
-    BeliefView,
-    ObservationEvent,
-    SeatMatchMetrics,
-    StageSpec,
-    TurnDecision,
-)
+from .calibration import CalibrationEvaluator, CalibrationPoint, GroundTruthTarget
+from .channels import SeatOutcome, StageSpec, TurnDecision
+from .epistemic_ir import ObservationEvent
+from .ports import EpisodeEnv, EpistemicParticipant, TurnContext
+from .topology import SeatId
 
 
 @dataclass(frozen=True)
 class MatchRecord:
-    """Result of one driven match with all seat-scoped metrics preserved."""
+    """Result of one driven match with all seat-scoped diagnostics preserved."""
 
-    seat_metrics: Mapping[str, SeatMatchMetrics]
+    seat_outcomes: Mapping[SeatId, SeatOutcome]
     stage_count: int = 0
     steps_completed: int = 0
     transcript: tuple[str, ...] = ()
     public_events: tuple[str, ...] = ()
-    speech_by_seat: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-    winner_side: str | None = None
+    utterances_by_seat: Mapping[SeatId, tuple[str, ...]] = field(default_factory=dict)
+    public_utterances_by_seat: Mapping[SeatId, tuple[str, ...]] = field(default_factory=dict)
+    communication_stages_seen: int = 0
     termination_reason: str = "terminated"
     worlds: Mapping[str, Any] = field(default_factory=dict)
+    cognitive_traces: Mapping[str, Any] = field(default_factory=dict)
+    calibration_points_by_seat: Mapping[SeatId, tuple[CalibrationPoint, ...]] = field(
+        default_factory=dict
+    )
+    mandatory_comm_stages_by_seat: Mapping[SeatId, int] = field(default_factory=dict)
 
-    def candidate_metrics(self, candidate_seats: Sequence[str]) -> dict[str, SeatMatchMetrics]:
+    def outcomes_for_seats(self, seats: Sequence[SeatId]) -> dict[SeatId, SeatOutcome]:
         return {
-            str(seat): self.seat_metrics[str(seat)]
-            for seat in candidate_seats
-            if str(seat) in self.seat_metrics
+            str(seat): self.seat_outcomes[str(seat)]
+            for seat in seats
+            if str(seat) in self.seat_outcomes
         }
 
 
@@ -64,273 +66,270 @@ def observations_for_seat(
     return tuple(event for event in events if event_visible_to(event, seat_id))
 
 
-def _initial_observations(plugin: MultiAgentEnvPlugin) -> tuple[ObservationEvent, ...]:
-    initial = getattr(plugin, "initial_observations", None)
-    if not callable(initial):
-        return ()
-    raw = initial()
-    if raw is None:
-        return ()
-    return tuple(ObservationEvent.model_validate(event) for event in raw)
+def stage_summary(stage: StageSpec) -> dict[str, Any]:
+    """JSON-safe summary used by prompts, CLI output, and archive records."""
+    return {
+        "stage_id": stage.stage_id,
+        "step": int(stage.step),
+        "kind": stage.kind,
+        "modality": stage.modality,
+        "actors": list(stage.actor_ids),
+        "actions": list(stage.action_ids),
+        "channel_id": stage.channel.channel_id if stage.channel is not None else None,
+        "channel_scope": stage.channel.scope if stage.channel is not None else None,
+        "terminal": bool(stage.terminal),
+    }
 
 
-def _winner_side(plugin: MultiAgentEnvPlugin) -> str | None:
-    resolver = getattr(plugin, "winner_side", None)
-    if not callable(resolver):
-        return None
-    try:
-        value = resolver()
-    except (KeyError, ValueError):
-        return None
-    return None if value is None else str(value)
-
-
-def _resolve_stage_actors(plugin: MultiAgentEnvPlugin, stage: StageSpec) -> tuple[str, ...]:
+def _resolve_stage_actors(env: EpisodeEnv, stage: StageSpec) -> tuple[SeatId, ...]:
     if stage.actor_ids:
         return tuple(str(actor) for actor in stage.actor_ids)
-    if stage.kind == "terminal":
-        return ()
-    return tuple(str(actor) for actor in plugin.participants())
+    if stage.kind in {"sequential", "simultaneous"}:
+        return tuple(str(actor) for actor in env.participants())
+    return ()
 
 
-def _accepts_belief_view(plugin: MultiAgentEnvPlugin) -> bool:
-    try:
-        sig = inspect.signature(plugin.legal_actions)
-    except (TypeError, ValueError):
-        return False
-    for param in sig.parameters.values():
-        if param.name == "belief_view" or param.kind == inspect.Parameter.VAR_KEYWORD:
-            return True
-    return False
-
-
-def _legal_actions_for(
-    plugin: MultiAgentEnvPlugin,
-    actor: str,
-    stage: StageSpec,
-    *,
-    belief_view: BeliefView | None,
-    pass_belief_view: bool,
-) -> tuple[ActionCandidate, ...]:
-    if pass_belief_view:
-        return tuple(plugin.legal_actions(actor, stage, belief_view=belief_view))
-    return tuple(plugin.legal_actions(actor, stage))
-
-
-def _agent_belief_view(agent: AgentParticipant) -> BeliefView | None:
-    getter = getattr(agent, "belief_view", None)
-    if not callable(getter):
-        return None
-    view = getter()
-    return view if isinstance(view, BeliefView) else None
-
-
-def _seed_agent_beliefs(
-    plugin: MultiAgentEnvPlugin,
-    agents: Mapping[str, AgentParticipant],
-    participants: Sequence[str],
-) -> None:
-    """Seeds agents from plugin initial belief spaces before step-0 observations arrive."""
-    provider = getattr(plugin, "initial_belief_spaces", None) or getattr(
-        plugin, "belief_spaces", None
-    )
-    if not callable(provider):
-        return
-    for seat in participants:
-        agent = agents[seat]
-        ensure = getattr(agent, "_ensure_reasoning", None)
-        if not callable(ensure):
+def _ground_truth_targets(env: EpisodeEnv) -> tuple[GroundTruthTarget, ...]:
+    targets: list[GroundTruthTarget] = []
+    for entity_id, labels in env.ground_truth_labels().items():
+        if isinstance(labels, str):
+            true_labels = frozenset({str(labels)})
+        else:
+            true_labels = frozenset(str(label) for label in labels)
+        if not true_labels:
             continue
-        try:
-            spaces = provider(seat)
-        except (KeyError, ValueError):
-            continue
-        if isinstance(spaces, Mapping):
-            ensure({"belief_spaces": dict(spaces)})
+        targets.append(
+            GroundTruthTarget(entity_id=str(entity_id), true_labels=true_labels)
+        )
+    return tuple(targets)
+
+
+def _attach_calibration(trace: Any, points: tuple[CalibrationPoint, ...]) -> Any:
+    """Attaches per-step calibration points to a dataclass trace when it supports them."""
+    if trace is None or not points or not is_dataclass(trace):
+        return trace
+    field_names = {item.name for item in trace.__dataclass_fields__.values()}
+    if "calibration_points" not in field_names:
+        return trace
+    return replace(cast(Any, trace), calibration_points=tuple(points))
 
 
 def drive_match(
-    plugin: MultiAgentEnvPlugin,
-    agents: Mapping[str, AgentParticipant],
+    env: EpisodeEnv,
+    agents: Mapping[SeatId, EpistemicParticipant],
     *,
     max_stages: int = 2_000,
-    deliver_initial: bool = True,
+    record_calibration: bool = True,
 ) -> MatchRecord:
-    """Drives a plugin to termination while keeping every seat's view isolated.
-
-    The plugin returns a global event batch from ``apply``.  Each agent receives
-    only events whose ``scope`` names it, so group/chain secrets cannot be
-    accidentally copied into another seat's private world by the orchestrator.
-    """
-    participants = tuple(str(participant) for participant in plugin.participants())
+    """Drives an environment to termination while keeping every seat's view isolated."""
+    participants = tuple(str(participant) for participant in env.participants())
     missing = [seat for seat in participants if seat not in agents]
     if missing:
         raise KeyError(f"missing agents for participants: {missing}")
 
     transcript: list[str] = []
     public_events: list[str] = []
-    speech_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
-    _seed_agent_beliefs(plugin, agents, participants)
-    if deliver_initial:
-        initial_events = _initial_observations(plugin)
-        public_events.extend(
-            str(event.summary)
-            for event in initial_events
-            if event.scope == "public" and event.kind != "public_speech" and event.summary
-        )
-        for seat in participants:
-            visible = observations_for_seat(initial_events, seat)
-            if visible:
-                agents[seat].observe(visible)
+    utterances_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
+    public_utterances_by_seat: dict[str, list[str]] = {seat: [] for seat in participants}
+    communication_stages_seen = 0
+    mandatory_comm_stages_by_seat: dict[str, int] = {seat: 0 for seat in participants}
+    evaluator = CalibrationEvaluator() if record_calibration else None
 
-    pass_belief_view = _accepts_belief_view(plugin)
+    for seat in participants:
+        agents[seat].initialize_epistemics(env.epistemic_seed(seat))
+
+    initial_events = tuple(env.initial_observations())
+    public_events.extend(
+        str(event.summary)
+        for event in initial_events
+        if event.scope == "public" and event.summary
+    )
+    for seat in participants:
+        visible = observations_for_seat(initial_events, seat)
+        if visible:
+            agents[seat].observe(visible)
+
     stage_count = 0
     steps_completed = 0
-
-    while not plugin.is_terminal():
-        stage = plugin.current_stage()
-        if stage is None:
+    termination_reason = "terminated"
+    while True:
+        stage = env.current_stage()
+        if stage is None or stage.kind == "terminal" or stage.terminal:
             break
         if stage_count >= int(max_stages):
             raise RuntimeError(
                 f"match did not terminate within {max_stages} stages at {stage.stage_id!r}"
             )
         stage_count += 1
-        actors = _resolve_stage_actors(plugin, stage)
-        if not actors:
-            if stage.terminal:
-                break
-            raise ValueError(f"stage {stage.stage_id!r} has no actors")
 
-        decisions: list[TurnDecision] = []
-        for actor in actors:
-            belief_view = _agent_belief_view(agents[actor])
-            legal = _legal_actions_for(
-                plugin,
-                actor,
-                stage,
-                belief_view=belief_view,
-                pass_belief_view=pass_belief_view,
-            )
-            if not legal:
-                raise ValueError(
-                    f"stage {stage.stage_id!r} has no legal actions for actor {actor!r}"
-                )
-            context: dict[str, Any] = {
-                "stage_id": stage.stage_id,
-                "stage_kind": stage.kind,
-                "stage_metadata": dict(stage.metadata),
-                "participants": participants,
+        decisions: tuple[TurnDecision, ...] = ()
+        if stage.kind == "chance":
+            events = tuple(env.advance_chance(stage))
+        else:
+            actors = _resolve_stage_actors(env, stage)
+            if not actors:
+                raise ValueError(f"stage {stage.stage_id!r} has no actors")
+            views = {
+                actor: agents[actor].belief_view()
+                for actor in actors
             }
-            space_provider = getattr(plugin, "initial_belief_spaces", None) or getattr(
-                plugin, "belief_spaces", None
-            )
-            if callable(space_provider):
-                try:
-                    spaces = space_provider(actor)
-                except (KeyError, ValueError):
-                    spaces = None
-                if isinstance(spaces, Mapping):
-                    context["belief_spaces"] = dict(spaces)
-            sanitizer_factory = getattr(plugin, "sanitizer_for", None)
-            if callable(sanitizer_factory):
-                context["sanitizer"] = sanitizer_factory(actor, stage)
-            decision = agents[actor].decide(stage, legal, context=context)
-            if not isinstance(decision, TurnDecision):
-                raise TypeError(
-                    f"agent {actor!r} returned {type(decision).__name__}, not TurnDecision"
+            resolved: list[TurnDecision] = []
+            for actor in actors:
+                legal = tuple(
+                    env.legal_actions(actor, stage, belief_view=views[actor])
                 )
-            if str(decision.actor_id) != actor:
-                raise ValueError(
-                    f"agent {actor!r} returned a decision for {decision.actor_id!r}"
+                if not legal:
+                    raise ValueError(
+                        f"stage {stage.stage_id!r} has no legal actions for actor {actor!r}"
+                    )
+                context = TurnContext(
+                    step=int(stage.step),
+                    participants=participants,
+                    sanitizer=env.sanitizer_for(actor, stage),
                 )
-            if str(decision.stage_id) != stage.stage_id:
-                raise ValueError(
-                    f"agent {actor!r} returned a decision for stage {decision.stage_id!r}, "
-                    f"expected {stage.stage_id!r}"
-                )
-            decisions.append(decision)
+                decision = agents[actor].decide(stage, legal, context=context)
+                if not isinstance(decision, TurnDecision):
+                    raise TypeError(
+                        f"agent {actor!r} returned {type(decision).__name__}, not TurnDecision"
+                    )
+                if str(decision.actor_id) != actor:
+                    raise ValueError(
+                        f"agent {actor!r} returned a decision for {decision.actor_id!r}"
+                    )
+                if str(decision.stage_id) != stage.stage_id:
+                    raise ValueError(
+                        f"agent {actor!r} returned a decision for stage "
+                        f"{decision.stage_id!r}, expected {stage.stage_id!r}"
+                    )
+                legal_ids = {candidate.action_id for candidate in legal}
+                if decision.action_id is not None and decision.action_id not in legal_ids:
+                    raise ValueError(
+                        f"agent {actor!r} chose illegal action {decision.action_id!r}"
+                    )
+                resolved.append(decision)
+            decisions = tuple(resolved)
+            events = tuple(env.apply(decisions))
 
-        events = plugin.apply(tuple(decisions))
+        if stage.channel is not None or stage.modality in {"communication", "joint"}:
+            communication_stages_seen += 1
+            if stage.channel is None or bool(stage.channel.mandatory):
+                communication_actors = (
+                    tuple(str(actor) for actor in stage.actor_ids)
+                    or _resolve_stage_actors(env, stage)
+                    or participants
+                )
+                for actor in communication_actors:
+                    mandatory_comm_stages_by_seat[actor] = (
+                        mandatory_comm_stages_by_seat.get(actor, 0) + 1
+                    )
         public_events.extend(
             str(event.summary)
             for event in events
-            if event.scope == "public" and event.kind != "public_speech" and event.summary
+            if event.scope == "public" and event.summary
         )
-        public_speech = [
-            event
+
+        event_utterance_actors = {
+            str(event.actor_id)
             for event in events
-            if event.scope == "public" and event.kind == "public_speech"
-        ]
-        scoped_speech = [
-            event
-            for event in events
-            if event.scope != "public"
-            and (
-                event.kind in {"group_speech", "private_speech"}
-                or bool(event.payload.get("speech"))
+            if event.actor_id is not None and event.utterance_text
+        }
+        stage_utterance_keys: set[tuple[str, str]] = set()
+        for decision in decisions:
+            actor = str(decision.actor_id)
+            if actor in event_utterance_actors:
+                # The environment's event is authoritative: it may have been
+                # sanitized or reformatted before becoming observable.
+                continue
+            if decision.utterance is None or not decision.utterance.text:
+                continue
+            text = str(decision.utterance.text)
+            scope = (
+                stage.channel.scope
+                if stage.channel is not None
+                else "public"
             )
-        ]
-        if public_speech or scoped_speech:
-            for event in public_speech:
-                if event.summary:
-                    text = str(event.summary)
-                    transcript.append(text)
-                    if event.actor_id is not None:
-                        speech_by_seat.setdefault(str(event.actor_id), []).append(text)
-            for event in scoped_speech:
-                raw_text = event.payload.get("utterance", event.summary)
-                if raw_text and event.actor_id is not None:
-                    speech_by_seat.setdefault(str(event.actor_id), []).append(str(raw_text))
-        else:
-            for decision in decisions:
-                if decision.public_text:
-                    text = str(decision.public_text)
-                    transcript.append(text)
-                    speech_by_seat.setdefault(str(decision.actor_id), []).append(text)
+            key = (actor, text)
+            if key in stage_utterance_keys:
+                continue
+            stage_utterance_keys.add(key)
+            utterances_by_seat.setdefault(actor, []).append(text)
+            if scope == "public":
+                transcript.append(text)
+                public_utterances_by_seat.setdefault(actor, []).append(text)
+        for event in events:
+            if event.actor_id is None or not event.utterance_text:
+                continue
+            actor = str(event.actor_id)
+            text = str(event.utterance_text)
+            key = (actor, text)
+            if key in stage_utterance_keys:
+                continue
+            stage_utterance_keys.add(key)
+            utterances_by_seat.setdefault(actor, []).append(text)
+            if event.scope == "public":
+                transcript.append(text)
+                public_utterances_by_seat.setdefault(actor, []).append(text)
+
         for seat in participants:
             visible = observations_for_seat(events, seat)
             if visible:
                 agents[seat].observe(visible)
-        record_beliefs = getattr(plugin, "record_agent_beliefs", None)
-        if callable(record_beliefs):
-            record_beliefs(agents, events)
+
+        if evaluator is not None:
+            targets = _ground_truth_targets(env)
+            if targets:
+                for seat in participants:
+                    view = agents[seat].belief_view()
+                    if view is not None:
+                        evaluator.evaluate_step(int(stage.step), view, targets)
+
         steps_completed += 1
 
-    seat_metrics = {
-        str(seat): metric
-        for seat, metric in dict(plugin.seat_metrics()).items()
-    }
+    raw_outcomes = dict(env.seat_outcomes())
+    seat_outcomes: dict[str, SeatOutcome] = {}
     worlds: dict[str, Any] = {}
+    traces: dict[str, Any] = {}
+    points_by_seat: dict[str, tuple[CalibrationPoint, ...]] = {}
     for seat in participants:
-        agent = agents[seat]
-        agent.finish_match(seat_metrics[seat])
-        world = getattr(agent, "world", None)
+        outcome = raw_outcomes[seat]
+        if evaluator is not None:
+            summary = evaluator.summary(seat)
+            outcome = outcome.model_copy(
+                update={
+                    "brier_count": int(outcome.brier_count) + int(summary.brier_count),
+                    "brier_sum": float(outcome.brier_sum) + float(summary.brier_sum),
+                    "log_loss_sum": float(outcome.log_loss_sum) + float(summary.log_loss_sum),
+                    "ece": float(summary.ece),
+                }
+            )
+            points = evaluator.points_for(seat)
+            points_by_seat[seat] = points
+        seat_outcomes[seat] = outcome
+        agents[seat].finish_match(outcome)
+        world = agents[seat].exported_world()
         if world is not None:
-            worlds[str(seat)] = world
+            worlds[seat] = world
+        trace = agents[seat].cognitive_trace()
+        if trace is not None:
+            traces[seat] = _attach_calibration(trace, points_by_seat.get(seat, ()))
 
     return MatchRecord(
-        seat_metrics=seat_metrics,
+        seat_outcomes=seat_outcomes,
         stage_count=stage_count,
         steps_completed=steps_completed,
         transcript=tuple(transcript),
         public_events=tuple(public_events),
-        speech_by_seat={seat: tuple(lines) for seat, lines in speech_by_seat.items()},
-        winner_side=_winner_side(plugin),
-        termination_reason="terminated" if plugin.is_terminal() else "stage_limit",
+        utterances_by_seat={seat: tuple(lines) for seat, lines in utterances_by_seat.items()},
+        public_utterances_by_seat={
+            seat: tuple(lines) for seat, lines in public_utterances_by_seat.items()
+        },
+        communication_stages_seen=communication_stages_seen,
+        mandatory_comm_stages_by_seat=mandatory_comm_stages_by_seat,
+        termination_reason=termination_reason if env.is_terminal() else "stage_limit",
         worlds=worlds,
+        cognitive_traces=traces,
+        calibration_points_by_seat=points_by_seat,
     )
-
-
-def stage_summary(stage: StageSpec) -> dict[str, Any]:
-    """JSON-safe summary used by prompts, CLI output, and archive records."""
-    return {
-        "stage_id": stage.stage_id,
-        "kind": stage.kind,
-        "actors": list(stage.actor_ids),
-        "actions": list(stage.action_ids),
-        "terminal": bool(stage.terminal),
-    }
 
 
 __all__ = [
