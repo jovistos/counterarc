@@ -57,18 +57,33 @@ class ParallelMatchExecutor:
         *,
         client: LLMClient | None = None,
         concurrency: int = 1,
+        actor_concurrency: int | None = None,
         base_seed: int = 0,
         max_tokens_per_deal: int | None = None,
         max_calls_per_deal: int | None = None,
     ) -> None:
         self.client = client
         self.concurrency = max(1, int(concurrency))
+        self.actor_concurrency = (
+            max(1, int(actor_concurrency))
+            if actor_concurrency is not None
+            else None
+        )
         self.base_seed = int(base_seed)
         self.max_tokens_per_deal = max_tokens_per_deal
         self.max_calls_per_deal = max_calls_per_deal
 
     def deal_seed(self, deal_index: int) -> int:
         return self.base_seed * 100_003 + int(deal_index) * 997
+
+    def per_match_actor_budget(self, num_deals: int) -> int:
+        """Concurrency budget usable for simultaneous-stage actor decide()."""
+        if self.actor_concurrency is not None:
+            return self.actor_concurrency
+        deals = max(1, int(num_deals))
+        if self.concurrency <= deals:
+            return 1
+        return max(1, self.concurrency // deals)
 
     def _run_one(
         self,
