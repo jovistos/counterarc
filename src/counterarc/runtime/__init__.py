@@ -1,8 +1,8 @@
-"""CounterArc online epistemic runtime."""
+"""CounterArc online epistemic runtime (6-slot cognitive agent)."""
 
 from __future__ import annotations
 
-from .agent import CounterArcAgent, SpeechDeltaExtractor, SpeechOutcome
+from .agent import CounterArcAgent
 from .belief_tracker import (
     VALID_GROUP_SPACE_MODES,
     ActionObservation,
@@ -16,27 +16,41 @@ from .belief_tracker import (
     belief_shift,
     normalize_group_space_mode,
 )
-from .coordinator import (
-    CommonKnowledgeCoordinator,
-    CoordinationPlan,
-    PublicHistoryCoordinator,
-    common_knowledge_roles,
+from .coordinator import CoordinationPlan, SymmetryCoordinator
+from .genome import (
+    DEFAULT_COGNITIVE_SCHEMA,
+    GEN0_GENOME,
+    GENOME_SLOT_NAMES,
+    HarnessGenome,
 )
-from .genome import GEN0_GENOME, GENOME_SLOT_NAMES, HarnessGenome
-from .persuasion import CrediblePersuasionFramer, GoalOption, PersuasionBrief
-from .speculative_planner import (
-    PlannedAction,
-    PlanningResult,
-    SpeculativeSignalingPlanner,
+from .memory import CommitmentParser, OpponentBreachEvent, WorldMemoryAdapter
+from .persuasion import (
+    CrediblePersuasionFramer,
+    DiscoursePosture,
+    GoalOption,
+    PersuasionBrief,
+)
+from .planner import PlannedAction, PlanningResult, SpeculativeSignalingPlanner
+from .selector import FrontierActionSelector, SelectionResult
+from .speech import SpeechOutcome, VerifiedSpeechPipeline
+from .trace import (
+    EpisodeCognitiveTrace,
+    PlannerTurnTrace,
+    PreflightAttemptTrace,
+    SpeechTurnTrace,
 )
 
 __all__ = [
     "ActionObservation",
     "ActorBeliefState",
-    "CommonKnowledgeCoordinator",
     "CoordinationPlan",
+    "CommitmentParser",
     "CounterArcAgent",
     "CrediblePersuasionFramer",
+    "DEFAULT_COGNITIVE_SCHEMA",
+    "DiscoursePosture",
+    "EpisodeCognitiveTrace",
+    "FrontierActionSelector",
     "GEN0_GENOME",
     "GENOME_SLOT_NAMES",
     "GoalOption",
@@ -46,16 +60,21 @@ __all__ = [
     "GroupSpaceSpec",
     "HarnessGenome",
     "HeterogeneousBeliefTracker",
-    "PersuasionBrief",
-    "PlannedAction",
+    "OpponentBreachEvent",
+    "PlannerTurnTrace",
     "PlanningResult",
-    "PublicHistoryCoordinator",
-    "SpeechDeltaExtractor",
+    "PlannedAction",
+    "PersuasionBrief",
+    "PreflightAttemptTrace",
+    "SelectionResult",
     "SpeechOutcome",
+    "SpeechTurnTrace",
     "SpeculativeSignalingPlanner",
+    "SymmetryCoordinator",
     "TrackerBeliefView",
     "VALID_GROUP_SPACE_MODES",
+    "VerifiedSpeechPipeline",
+    "WorldMemoryAdapter",
     "belief_shift",
-    "common_knowledge_roles",
     "normalize_group_space_mode",
 ]

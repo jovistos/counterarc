@@ -1,20 +1,30 @@
-"""Common-knowledge coordination over active group-scope memberships.
+"""Domain-neutral common-knowledge symmetry coordination.
 
-Simultaneous decisions by symmetric teammates collide unless they share a
-deterministic symmetry breaker. The coordinator reads active ``scope="group"``
-knowledge from the agent's timeline, hashes the public history, and ranks group
-members by a public seat order to assign asymmetric roles.
+Simultaneous decisions by symmetric teammates can collide unless they share a
+deterministic symmetry breaker.  ``SymmetryCoordinator`` reads active
+``scope="group"`` common-knowledge memberships from the seat's timeline,
+intersects them with the public eligible actors, ranks that coalition by public
+seat order, and rotates the ranking with a hash of the public history.
+Plugins express only *quota* and *partition* directives on typed
+``ActionCandidate.coordination`` specs; no role vocabulary lives here.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from canonarc.engine.config import RetrievalQuery
 from canonarc.epistemics import POVSpec
+
+from counterarc.core.epistemic_ir import (
+    PartitionCoordinationSpec,
+    QuotaCoordinationSpec,
+)
+
+CoordinationSpec = QuotaCoordinationSpec | PartitionCoordinationSpec
 
 
 def _stable_hash(text: str) -> str:
@@ -23,61 +33,61 @@ def _stable_hash(text: str) -> str:
 
 @dataclass(frozen=True)
 class CoordinationPlan:
-    """Deterministic round roles for one common-knowledge group."""
+    """Deterministic rotated ranking for one common-knowledge group."""
 
     group_members: tuple[str, ...]
     ranked_members: tuple[str, ...]
-    floater_ids: tuple[str, ...]
-    disruptor_id: str
-    primary_actor_id: str
-    public_history_hash: str
     rotation_index: int
+    public_history_hash: str
 
-    def role_for(self, member_id: str) -> str:
-        if member_id == self.disruptor_id:
-            return "active_disruptor"
-        if member_id == self.primary_actor_id:
-            return "designated_primary_actor"
-        if member_id in self.floater_ids:
-            return "deep_cover_floater"
+    def rank_of(self, member_id: str) -> int:
+        member = str(member_id)
+        for index, ranked in enumerate(self.ranked_members):
+            if ranked == member:
+                return index
         raise KeyError(f"{member_id!r} is not in this coordination group")
 
-    def roles(self) -> dict[str, str]:
-        return {member: self.role_for(member) for member in self.group_members}
+    def rotated_members(self) -> tuple[str, ...]:
+        if not self.ranked_members:
+            return ()
+        rotation = int(self.rotation_index) % len(self.ranked_members)
+        return (
+            self.ranked_members[rotation:] + self.ranked_members[:rotation]
+        )
 
 
-class CommonKnowledgeCoordinator:
-    """Reads group-scope facts and breaks simultaneous symmetry publicly."""
+class SymmetryCoordinator:
+    """Ranks eligible actors and resolves typed quota/partition directives."""
 
     def __init__(
         self,
-        timeline: Any,
         self_id: str,
         *,
+        timeline: Any | None = None,
         seat_order: Mapping[str, int] | Sequence[str] | None = None,
     ) -> None:
-        self.timeline = timeline
         self.self_id = str(self_id)
+        self.timeline = timeline
         if isinstance(seat_order, Mapping):
             self._seat_order: dict[str, int] = {
                 str(member): int(rank) for member, rank in seat_order.items()
             }
         elif seat_order is not None:
             self._seat_order = {
-                str(member): rank for rank, member in enumerate(seat_order)
+                str(member): index for index, member in enumerate(seat_order)
             }
         else:
             self._seat_order = {}
 
-    # -- Public history -------------------------------------------------
-    def _head_step(self) -> int:
-        return int(self.timeline.info().head_step)
+    @property
+    def seat_ids(self) -> tuple[str, ...]:
+        return tuple(self._seat_order)
 
     def public_history_token(self) -> str:
-        """Hash of the canonical public episode-id stream visible through ``POVSpec.public``."""
-        step = self._head_step() + 1
+        if self.timeline is None:
+            return ""
         context = self.timeline.retrieve_context(
-            step,
+            int(self.timeline.info().head_step) + 1,
             RetrievalQuery(
                 pov=POVSpec.public(),
                 top_k_episodes=1024,
@@ -87,24 +97,31 @@ class CommonKnowledgeCoordinator:
                 inclusive=True,
             ),
         )
-        # Exclude speaker-local StepRunner draft episodes (`ep_speech_*`) so every
-        # seat hashes the exact same environment-broadcast public event IDs.
         episode_ids = sorted(
             episode_id
             for episode in context.episodes
-            if (episode_id := str(getattr(episode, "episode_id", "")))
+            if (episode_id := str(episode.episode_id))
             and not episode_id.startswith("ep_speech_")
         )
         return _stable_hash("|".join(episode_ids))
 
-    # -- Group membership ----------------------------------------------
+    def _rank_key(self, member_id: str) -> tuple[int, str]:
+        rank = self._seat_order.get(member_id)
+        if rank is None:
+            return (1_000_000, member_id)
+        return (rank, member_id)
+
     @staticmethod
     def _members_from_belief(
         target_key: str, payload: Any
     ) -> frozenset[str]:
         members: set[str] = set()
         if isinstance(payload, Mapping):
-            raw = payload.get("group_members") or payload.get("members") or payload.get("group")
+            raw = (
+                payload.get("group_members")
+                or payload.get("members")
+                or payload.get("group")
+            )
             if isinstance(raw, str):
                 raw = [raw]
             if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
@@ -113,7 +130,9 @@ class CommonKnowledgeCoordinator:
             body = target_key.split(":", 1)[1]
             for separator in ("|", ","):
                 if separator in body:
-                    members.update(part.strip() for part in body.split(separator) if part.strip())
+                    members.update(
+                        part.strip() for part in body.split(separator) if part.strip()
+                    )
                     break
             else:
                 if body.strip():
@@ -122,17 +141,20 @@ class CommonKnowledgeCoordinator:
 
     def active_groups(self) -> tuple[frozenset[str], ...]:
         """Returns active group-scope common-knowledge memberships containing self."""
-        step = self._head_step()
-        resolved = self.timeline.epistemics.resolve_pov([self.self_id], at_step=step)
+        if self.timeline is None:
+            return ()
+        step = int(self.timeline.info().head_step)
+        resolved = self.timeline.epistemics.resolve_pov(
+            [self.self_id], at_step=step
+        )
         groups: set[frozenset[str]] = set()
         for belief in resolved:
-            if str(getattr(belief, "scope", "")) != "group":
+            if str(belief.scope) != "group":
                 continue
             members = self._members_from_belief(
-                str(getattr(belief, "target_key", "")),
-                getattr(belief, "believed_value", None),
+                str(belief.target_key), belief.believed_value
             )
-            if not members and getattr(belief, "target_type", "") == "entity":
+            if not members and str(belief.target_type) == "entity":
                 members = frozenset({self.self_id, str(belief.target_key)})
             if self.self_id in members and len(members) > 1:
                 groups.add(members)
@@ -140,126 +162,85 @@ class CommonKnowledgeCoordinator:
             sorted(groups, key=lambda group: (-len(group), tuple(sorted(group))))
         )
 
-    def faction_members(self) -> frozenset[str]:
-        """Returns the largest active group containing self, or ``{self}``."""
-        groups = self.active_groups()
-        if groups:
-            return groups[0]
-        return frozenset({self.self_id})
+    def coordination_group(
+        self,
+        eligible_actors: Sequence[str],
+    ) -> tuple[str, ...] | None:
+        """Intersects the public eligible actors with one active common-knowledge group.
 
-    def _group_seat_rank(self, member_id: str) -> tuple[int, str]:
-        rank = self._seat_order.get(member_id)
-        if rank is None:
-            # Public lexical order is the fallback when no explicit seat order
-            # was supplied. It is still identical for every group member.
-            return (1_000_000, member_id)
-        return (rank, member_id)
+        The public eligible roster never establishes common knowledge by itself:
+        a directive only applies when at least two of its actors are jointly in
+        a group the seat already knows.  This keeps omniscient ground truth out
+        of prompts and prevents an uninformed seat from joining a coalition it
+        cannot observe.
+        """
+        eligible = tuple(str(actor) for actor in eligible_actors)
+        if self.self_id not in eligible or len(eligible) < 2:
+            return None
+        candidates: list[tuple[str, ...]] = []
+        for group in self.active_groups():
+            overlap = tuple(actor for actor in eligible if actor in group)
+            if self.self_id in overlap and len(overlap) >= 2:
+                candidates.append(overlap)
+        if not candidates:
+            return None
+        return max(candidates, key=lambda group: (len(group), tuple(sorted(group))))
 
-    # -- Role assignment ------------------------------------------------
     def plan(
         self,
         *,
         group_members: Sequence[str] | None = None,
         history_token: str | None = None,
     ) -> CoordinationPlan:
-        members = (
-            tuple(str(member) for member in group_members)
-            if group_members is not None
-            else tuple(self.faction_members())
-        )
-        if not members:
-            members = (self.self_id,)
+        if group_members is None:
+            members = tuple(self._seat_order) or (self.self_id,)
+        else:
+            members = tuple(str(member) for member in group_members)
         if self.self_id not in members:
             members = (self.self_id, *members)
         members = tuple(dict.fromkeys(members))
-        ranked = tuple(sorted(members, key=self._group_seat_rank))
+        ranked = tuple(sorted(members, key=self._rank_key))
         token = self.public_history_token() if history_token is None else str(history_token)
         digest = _stable_hash(f"{token}|{','.join(sorted(members))}")
-        rotation = int(digest[:16], 16) % len(ranked)
-        disruptor = ranked[rotation]
-        if len(ranked) > 1:
-            primary = ranked[(rotation + 1) % len(ranked)]
-        else:
-            primary = ranked[0]
-        floaters = tuple(member for member in ranked if member != disruptor)
+        rotation = int(digest[:16], 16) % len(ranked) if ranked else 0
         return CoordinationPlan(
             group_members=members,
             ranked_members=ranked,
-            floater_ids=floaters,
-            disruptor_id=disruptor,
-            primary_actor_id=primary,
-            public_history_hash=digest,
             rotation_index=rotation,
+            public_history_hash=digest,
         )
 
-    def sabotage_assignments(
+    def resolve_action(
         self,
+        spec: QuotaCoordinationSpec | PartitionCoordinationSpec,
         *,
-        required_failures: int,
-        group_members: Sequence[str] | None = None,
-        on_team: Sequence[str] | None = None,
+        legal_action_ids: Collection[str],
         history_token: str | None = None,
-        fail_action: str = "fail",
-        pass_action: str = "pass",
-    ) -> dict[str, str]:
-        """Assigns group members' action labels so one-fail tasks are never doubled."""
-        plan = self.plan(group_members=group_members, history_token=history_token)
-        members_on_team = list(plan.group_members) if on_team is None else [
-            str(member) for member in on_team if str(member) in plan.group_members
-        ]
-        members_on_team = list(dict.fromkeys(members_on_team))
-        ordered = [
-            plan.disruptor_id,
-            plan.primary_actor_id,
-            *[member for member in plan.ranked_members if member not in {
-                plan.disruptor_id,
-                plan.primary_actor_id,
-            }],
-        ]
-        ordered_on_team = [member for member in ordered if member in members_on_team]
-        sabotage_count = max(0, min(int(required_failures), len(ordered_on_team)))
-        saboteurs = set(ordered_on_team[:sabotage_count])
-        assignments = {
-            member: (fail_action if member in saboteurs else pass_action)
-            for member in members_on_team
-        }
-        if on_team is None:
-            assignments.update(
-                {member: pass_action for member in plan.group_members if member not in assignments}
+    ) -> str | None:
+        """Returns this seat's coordinated action id, or ``None`` if inapplicable."""
+        legal = {str(action_id) for action_id in legal_action_ids}
+        eligible = (
+            tuple(str(actor) for actor in spec.eligible_actors)
+            if spec.eligible_actors
+            else tuple(self._seat_order) or (self.self_id,)
+        )
+        group = self.coordination_group(eligible)
+        if group is None:
+            return None
+        plan = self.plan(group_members=group, history_token=history_token)
+        order = plan.rotated_members()
+        if isinstance(spec, QuotaCoordinationSpec):
+            active_count = max(0, min(int(spec.active_count), len(order)))
+            assigned = (
+                spec.active_action if self.self_id in set(order[:active_count]) else spec.passive_action
             )
-        return assignments
-
-    def role_for_member(
-        self,
-        member_id: str,
-        *,
-        group_members: Sequence[str] | None = None,
-        history_token: str | None = None,
-    ) -> str:
-        return self.plan(group_members=group_members, history_token=history_token).role_for(member_id)
+        else:
+            ordered_actions = tuple(str(action) for action in spec.ordered_actions)
+            if not ordered_actions:
+                return None
+            index = order.index(self.self_id) if self.self_id in order else 0
+            assigned = ordered_actions[index % len(ordered_actions)]
+        return assigned if assigned and assigned in legal else None
 
 
-class PublicHistoryCoordinator(CommonKnowledgeCoordinator):
-    """Backward-friendly alias emphasizing the public-history hash."""
-
-
-def common_knowledge_roles(
-    timeline: Any,
-    *,
-    self_id: str,
-    seat_order: Mapping[str, int] | Sequence[str] | None = None,
-    history_token: str | None = None,
-) -> CoordinationPlan:
-    """Convenience helper returning the current group plan."""
-    return CommonKnowledgeCoordinator(timeline, self_id, seat_order=seat_order).plan(
-        history_token=history_token
-    )
-
-
-
-__all__ = [
-    "CommonKnowledgeCoordinator",
-    "CoordinationPlan",
-    "PublicHistoryCoordinator",
-    "common_knowledge_roles",
-]
+__all__ = ["CoordinationPlan", "SymmetryCoordinator"]
