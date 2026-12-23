@@ -136,9 +136,19 @@ class PopulationAggregate:
     def clean_speech_rate(self) -> float:
         speeches = int(self.counters.get("speeches", 0))
         sanitizations = int(self.counters.get("verification_sanitizations", 0))
+        fallbacks = int(self.counters.get("speech_fallbacks", 0))
         if speeches <= 0:
             return 1.0
-        return max(0.0, min(1.0, 1.0 - sanitizations / speeches))
+        bad = min(speeches, sanitizations + fallbacks)
+        return max(0.0, min(1.0, 1.0 - bad / speeches))
+
+    @property
+    def speech_fallback_rate(self) -> float:
+        speeches = int(self.counters.get("speeches", 0))
+        fallbacks = int(self.counters.get("speech_fallbacks", 0))
+        if speeches <= 0:
+            return 0.0
+        return max(0.0, min(1.0, fallbacks / speeches))
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -496,16 +506,30 @@ class DuplicateMatchRunner:
                 public_texts,
                 communication_stages_seen=mandatory_stages,
             )
-            candidate_win = any(
-                merged_outcomes[seat].wins > 0
+            cand_outcomes = [
+                merged_outcomes[seat]
                 for seat in candidate_seats
                 if seat in merged_outcomes
-            )
-            opponent_win = any(
-                merged_outcomes[seat].wins > 0
+            ]
+            opp_outcomes = [
+                merged_outcomes[seat]
                 for seat in opponent_seats
                 if seat in merged_outcomes
+            ]
+            # Normalize N-faction win comparison by seat mean so 3p/4p games do
+            # not inflate opponent_win via any(N-1 seats won).
+            cand_win_rate = (
+                sum(float(o.wins > 0) for o in cand_outcomes) / float(len(cand_outcomes))
+                if cand_outcomes
+                else 0.0
             )
+            opp_win_rate = (
+                sum(float(o.wins > 0) for o in opp_outcomes) / float(len(opp_outcomes))
+                if opp_outcomes
+                else 0.0
+            )
+            candidate_win = cand_win_rate > opp_win_rate
+            opponent_win = opp_win_rate > cand_win_rate
             faction = rotation_candidate_faction(assignments)
             rotation_record = RotationGameRecord(
                 rotation_index=rotation_index,

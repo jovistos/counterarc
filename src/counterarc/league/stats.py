@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from scipy.stats import binomtest
@@ -86,9 +88,70 @@ def paired_sign_flip_p(
     return float((extreme + 1) / (count + 1))
 
 
+@dataclass(frozen=True)
+class PairedComparisonReport:
+    """Paired deal-level statistical comparison between candidate A and B."""
+
+    deals: int
+    mean_utility_delta: float
+    ci_low: float
+    ci_high: float
+    sign_flip_p: float
+    mcnemar_p: float
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "deals": int(self.deals),
+            "mean_utility_delta": float(self.mean_utility_delta),
+            "ci_low": float(self.ci_low),
+            "ci_high": float(self.ci_high),
+            "sign_flip_p": float(self.sign_flip_p),
+            "mcnemar_p": float(self.mcnemar_p),
+        }
+
+
+def compare_deal_outcomes(
+    utilities_a: Sequence[float],
+    utilities_b: Sequence[float],
+    wins_a: Sequence[float] = (),
+    wins_b: Sequence[float] = (),
+    *,
+    confidence: float = 0.95,
+    resamples: int = 2_000,
+    seed: int = 0,
+) -> PairedComparisonReport:
+    """Compares two genomes evaluated on identical paired duplicate deals."""
+    if len(utilities_a) != len(utilities_b):
+        raise ValueError("paired utility sequences must have the same length")
+    deltas = [
+        float(left) - float(right)
+        for left, right in zip(utilities_a, utilities_b, strict=True)
+    ]
+    mean_delta, ci_low, ci_high = paired_bootstrap_ci(
+        deltas, confidence=confidence, resamples=resamples, seed=seed
+    )
+    sf_p = paired_sign_flip_p(deltas, seed=seed)
+    if wins_a and wins_b and len(wins_a) == len(wins_b):
+        mc_p = mcnemar_paired_p(wins_a, wins_b)
+    else:
+        mc_p = mcnemar_paired_p(
+            [1.0 if d > 0 else 0.0 for d in deltas],
+            [1.0 if d < 0 else 0.0 for d in deltas],
+        )
+    return PairedComparisonReport(
+        deals=len(deltas),
+        mean_utility_delta=mean_delta,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        sign_flip_p=sf_p,
+        mcnemar_p=mc_p,
+    )
+
+
 __all__ = [
+    "PairedComparisonReport",
+    "compare_deal_outcomes",
     "mcnemar_paired_p",
     "paired_bootstrap_ci",
     "paired_sign_flip_p",
-    "two_sided_mcnemar_p",
 ]
