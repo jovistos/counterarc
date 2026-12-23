@@ -54,6 +54,7 @@ from counterarc.core.epistemic_ir import (
     ActionLikelihoodOp,
     BeliefView,
     EpistemicSeed,
+    GoalOption,
     GroupSpaceSpec,
     ObservationEvent,
     OutcomeBranchSpec,
@@ -282,7 +283,13 @@ class DecryptoEnvPlugin:
         group_space_mode: str | None = None,
     ) -> None:
         if preset is not None:
-            preset_seed = int(preset.get("seed", 0)) if seed is None else int(seed)
+            # Preserve preset["seed"] across duplicate-deal rotations so every
+            # seat assignment faces the exact same secret code sequence (CRN).
+            preset_seed = int(
+                preset["seed"]
+                if preset.get("seed") is not None
+                else (0 if seed is None else seed)
+            )
             self._preset: dict[str, Any] = {
                 "variant": str(preset.get("variant", "standard_8t")),
                 "max_turns": int(preset.get("max_turns", max_turns or 8)),
@@ -705,9 +712,38 @@ class DecryptoEnvPlugin:
         _ = stage
         return ()
 
+    def communication_goals(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[GoalOption, ...]:
+        if stage.channel is None and stage.modality not in {"communication", "joint"}:
+            return ()
+        _ = (actor_id, belief_view)
+        return (
+            GoalOption(
+                goal_id="transmit_disambiguating_clues",
+                description="Give three clues that uniquely point the teammate to the code digits without repeating obvious associations.",
+                public_plausibility=0.75,
+                focal_utility=0.85,
+            ),
+            GoalOption(
+                goal_id="obfuscate_from_interceptor",
+                description="Vary semantic framing so the interceptor cannot cross-correlate past digit patterns.",
+                public_plausibility=0.65,
+                focal_utility=0.70,
+            ),
+        )
+
     # -- POV-strict code posteriors & legal actions ---------------------
     def _code_distribution_for(
-        self, actor: str, legal_codes: Sequence[str]
+        self,
+        actor: str,
+        legal_codes: Sequence[str],
+        *,
+        belief_view: BeliefView | None = None,
     ) -> dict[str, float]:
         """Computes a POV-strict code posterior for ``actor``.
 
@@ -723,7 +759,16 @@ class DecryptoEnvPlugin:
             ]
         else:
             references = [list(self.env.hint_history[idx]) for idx in range(4)]
-        temp = 0.22 if str(actor) == "decoder" else 0.10
+        base_temp = 0.22 if str(actor) == "decoder" else 0.10
+        temp = base_temp
+        if belief_view is not None:
+            marginals = belief_view.marginals("focal")
+            enc_probs = marginals.get("encoder", {})
+            p_direct = float(enc_probs.get("encoder_direct", 0.5))
+            p_cryptic = float(enc_probs.get("encoder_cryptic", 0.0))
+            # Modulate sharpness through tracked encoder style posteriors so
+            # likelihood_modulator.py directly governs Decrypto calibration.
+            temp = max(0.05, min(0.50, base_temp * (1.25 - 0.55 * p_direct + 0.35 * p_cryptic)))
         return score_code_distribution(
             self._current_hints,
             references,
@@ -750,7 +795,6 @@ class DecryptoEnvPlugin:
         *,
         belief_view: BeliefView | None = None,
     ) -> tuple[ActionCandidate, ...]:
-        _ = belief_view
         actor = str(actor_id)
         phase = str(stage.domain_context.get("phase", ""))
         if phase == _PHASE_HINT:
@@ -771,7 +815,9 @@ class DecryptoEnvPlugin:
             )
         if phase == _PHASE_GUESS:
             legal_codes = self.env.remaining_codes()
-            posterior = self._code_distribution_for(actor, legal_codes)
+            posterior = self._code_distribution_for(
+                actor, legal_codes, belief_view=belief_view
+            )
             self._last_round_posteriors[actor] = dict(posterior)
             is_match_point = bool(stage.domain_context.get("match_point", False))
             turn = int(stage.domain_context.get("turn", self.env.turn))

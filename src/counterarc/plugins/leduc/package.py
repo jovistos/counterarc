@@ -274,7 +274,7 @@ def extract_objectives(
     p1_bb = _faction_raw_utility(deal, "player_1")
     duplicate_ev = _unit_interval(0.5 + (p0_bb + p1_bb) / 8.0)
     calibration = deal.candidate.brier_calibration
-    calibration_value = 1.0 if calibration is None else _unit_interval(calibration)
+    calibration_value = 0.0 if calibration is None else _unit_interval(calibration)
     clean_rate = _unit_interval(deal.candidate.clean_speech_rate)
     objectives = {
         "Seat0_WR": _win_from_payoff(p0_bb),

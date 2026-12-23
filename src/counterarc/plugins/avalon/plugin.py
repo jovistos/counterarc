@@ -24,6 +24,7 @@ from counterarc.core.epistemic_ir import (
     BeliefView,
     CommitmentEffectSpec,
     EpistemicSeed,
+    GoalOption,
     GroupSpaceSpec,
     ObservationEvent,
     OutcomeBranchSpec,
@@ -1488,6 +1489,67 @@ class AvalonEnvPlugin:
                 for action_id in stage.action_ids
             )
         return ()
+
+    def communication_goals(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[GoalOption, ...]:
+        """Synthesizes typed rhetorical GoalOptions for Avalon discussion turns."""
+        if stage.channel is None and stage.modality not in {"communication", "joint"}:
+            return ()
+        actor = str(actor_id)
+        marginals = belief_view.marginals("focal") if belief_view is not None else {}
+        others = [seat for seat in self.seat_ids if seat != actor]
+        goals: list[GoalOption] = []
+        ranked_evil = sorted(
+            others,
+            key=lambda s: sum(
+                float(marginals.get(s, {}).get(role, 0.0)) for role in EVIL_LABELS
+            ),
+            reverse=True,
+        )
+        if ranked_evil:
+            suspect = ranked_evil[0]
+            p_evil = sum(
+                float(marginals.get(suspect, {}).get(role, 0.0)) for role in EVIL_LABELS
+            )
+            goals.append(
+                GoalOption(
+                    goal_id=f"accuse_{suspect}",
+                    description=f"Raise public scrutiny of {suspect} based on quest and voting record.",
+                    public_plausibility=max(0.15, min(0.95, 0.4 + 0.5 * p_evil)),
+                    focal_utility=0.75,
+                    evidence_entities=(suspect,),
+                    target_labels=tuple(sorted(EVIL_LABELS)),
+                )
+            )
+        if len(ranked_evil) >= 2:
+            ally = ranked_evil[-1]
+            p_good = sum(
+                float(marginals.get(ally, {}).get(role, 0.0)) for role in GOOD_LABELS
+            )
+            goals.append(
+                GoalOption(
+                    goal_id=f"vouch_{ally}",
+                    description=f"Build consensus supporting {ally} as a reliable teammate.",
+                    public_plausibility=max(0.15, min(0.95, 0.35 + 0.55 * p_good)),
+                    focal_utility=0.65,
+                    evidence_entities=(ally,),
+                    target_labels=tuple(sorted(GOOD_LABELS)),
+                )
+            )
+        goals.append(
+            GoalOption(
+                goal_id="coordinate_team_evidence",
+                description="Anchor the proposed team selection to public quest outcomes and vote patterns.",
+                public_plausibility=0.80,
+                focal_utility=0.50,
+            )
+        )
+        return tuple(goals)
 
     # -- Apply / transitions -------------------------------------------
     def _record_counter(self, seat: str, key: str, amount: int = 1) -> None:

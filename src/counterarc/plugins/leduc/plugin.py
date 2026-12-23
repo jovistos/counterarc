@@ -49,6 +49,7 @@ from counterarc.core.epistemic_ir import (
     ActionLikelihoodOp,
     BeliefView,
     EpistemicSeed,
+    GoalOption,
     ObservationEvent,
     OutcomeBranchSpec,
     PointLeafSpec,
@@ -561,8 +562,42 @@ class LeducEnvPlugin:
             fact_predicates=FACT_PREDICATES,
         )
 
-    def ground_truth_labels(self) -> Mapping[str, str]:
-        return {seat: self._seat_card_code(seat) for seat in self.seat_ids}
+    def ground_truth_labels(self) -> Mapping[str, frozenset[str]]:
+        """Score 3-rank equivalence classes (J, Q, K) rather than unobservable suits."""
+        targets: dict[str, frozenset[str]] = {}
+        for seat in self.seat_ids:
+            card_code = self._seat_card_code(seat)
+            rank = card_code[-1] if card_code else ""
+            same_rank = frozenset(
+                code for code in LEDUC_DECK_CODES if code.endswith(rank)
+            ) if rank else frozenset((card_code,))
+            targets[seat] = same_rank or frozenset((card_code,))
+        return targets
+
+    def communication_goals(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        *,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[GoalOption, ...]:
+        if stage.channel is None and stage.modality not in {"communication", "joint"}:
+            return ()
+        _ = (actor_id, belief_view)
+        return (
+            GoalOption(
+                goal_id="project_table_pressure",
+                description="Frame uncertainty over betting strength without revealing your private hole card.",
+                public_plausibility=0.75,
+                focal_utility=0.60,
+            ),
+            GoalOption(
+                goal_id="pot_control_neutral",
+                description="Keep commentary neutral and focused strictly on public action history and board texture.",
+                public_plausibility=0.85,
+                focal_utility=0.50,
+            ),
+        )
 
     # -- Stage construction --------------------------------------------
     def _next_stage_step(self) -> int:
