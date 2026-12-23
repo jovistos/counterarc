@@ -39,7 +39,9 @@ Suppose the agent has candidate communicative goals $g \in \mathcal{G}_{\text{ca
 
 Simultaneously, the framer measures how far the speaker's private mind has drifted from the addressed audience:
 
-$$D_{\text{aud}} = \text{TV}\!\bigl(P_{\text{foc}}, \; P_{\text{aud}}\bigr) \in [0, 1].$$
+$$
+D_{\text{aud}} = \text{TV}\!\bigl(P_{\text{foc}}, \; P_{\text{aud}}\bigr) \in [0, 1].
+$$
 
 **Intuition**: When $D_{\text{aud}} \approx 0$, the speaker and the audience already agree on the world—assertive, concrete arguments carry little risk of leaking hidden knowledge. When $D_{\text{aud}}$ is large (e.g., Merlin on Round 1, or a diplomat holding private intelligence), speaking aggressively risks exposing the very gap $D_{\text{aud}}$!
 
@@ -131,10 +133,14 @@ flowchart TD
    - Both **`discourse_policy.py`** and **`persuasion_framer.md`** declare `requires_communication=True` in `DEFAULT_COGNITIVE_SCHEMA` (Chapter 5). Whenever `BenchmarkSuite.effective_target_slots(presets)` inspects a silent environment deck (`supports_communication(presets) == False`, such as standard no-talk Leduc Hold'em or `no_press` Welfare Diplomacy), both communication slots are **automatically gated off** so evolution never wastes a single mutation budget step on dead slots!
 2. **Fixed Harness-Scaffolding Confidentiality**: Core's immutable speech system prompt explicitly forbids quoting, citing, or referring to internal harness telemetry (`ConstraintSpace` posteriors, entropy scores, planner scores, or coordination tags) so the speaker sounds like an authentic participant rather than leaking its own cognitive scaffolding.
 3. **Full Preflight Trace Preservation & `Clean_Draft_Rate`**: Every raw failing draft, its `VerificationScorecard`, and its sanitized replacement are preserved as `PreflightAttemptTrace` records inside `SpeechTurnTrace` (part of `EpisodeCognitiveTrace`). Whenever Stage 1 or Stage 3 modifies a draft, `CounterArcAgent` increments `verification_sanitizations`, lowering **`Clean_Draft_Rate`**:
-   $$\text{Clean\_Draft\_Rate} = 1 - \frac{\text{verification\_sanitizations}}{\max(1, \text{speeches})}.$$
+   $$
+   \text{Clean\_Draft\_Rate} = 1 - \frac{\text{verification\_sanitizations}}{\max(1, \text{speeches})}.
+   $$
    In Chapter 7, `EpistemicCritic` reads those exact `PreflightAttemptTrace` spans—routing `deterministic_pov_leak` / `ledger_fact_consistency` issues to `persuasion_framer.md` and `observer_inference_probe` / `commitment_continuity` issues to `discourse_policy.py`!
 4. **Posture-Weighted Best-of-$N$ Ranking & Commitment Trimming**: Among verified drafts in the accepted pool, each candidate $d$ has its merged commitments checked against `posture.commitment_budget` ($B_{\text{commit}}$), with $\text{overflow}(d) = \max(0, |\text{commitments}(d)| - B_{\text{commit}})$, and is scored by:
-   $$\text{score}(d) = \text{overall\_score}(d) - \lambda_{\text{shift}} \cdot \bigl(1 - \text{epistemic\_safety}(d)\bigr) - 0.15 \cdot \text{overflow}(d).$$
+   $$
+   \text{score}(d) = \text{overall\_score}(d) - \lambda_{\text{shift}} \cdot \bigl(1 - \text{epistemic\_safety}(d)\bigr) - 0.15 \cdot \text{overflow}(d).
+   $$
    Only the winning draft's text and top $B_{\text{commit}}$ commitments are committed to `WorldMemoryAdapter` and returned in `TurnDecision.utterance`.
 
 ---

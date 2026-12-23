@@ -28,7 +28,9 @@ In *Avalon* and *Decrypto*, every match has a binary `{0, 1}` outcome, so win ra
 
 Therefore, the universal currency of computer poker research is **milli-big-blinds per hand (`mbb/hand`)**:
 
-$$\text{EV}_{\text{mbb/hand}} \;=\; 1000 \times \frac{\sum_{g=1}^{G} \Delta\text{BB}_g}{G}, \qquad \text{ where } 1\text{ BB} = 2\text{ chips}, \; +1000\text{ mbb/hand} = +1.00\text{ BB/hand}.$$
+$$
+\text{EV}_{\text{mbb/hand}} \;=\; 1000 \times \frac{\sum_{g=1}^{G} \Delta\text{BB}_g}{G}, \qquad \text{ where } 1\text{ BB} = 2\text{ chips}, \; +1000\text{ mbb/hand} = +1.00\text{ BB/hand}.
+$$
 
 To eliminate card-deal luck completely, CounterArc evaluates every canonical deal $d = (c_0, c_1, c_{\text{pub}}, s_{\text{SB}})$ as a **paired duplicate match** (`2` hands per deal):
 - **Hand $A_d$ (`candidate_good`, Seat 0)**: CounterArc sits in `player_0` holding $c_0$; the opponent sits in `player_1` holding $c_1$.
@@ -73,11 +75,15 @@ One subtle architectural lesson from Leduc explains why naive ports of social-de
 
 At the end of every hand, CounterArc queries each seat's private `focal_space` posterior over the opponent's hidden hole-card rank $r_{\text{opp}}^{\star} \in \{\text{J}, \text{Q}, \text{K}\}$ (summing posterior mass across Spades and Hearts: $\hat{p}(r) = P_{\text{foc}}(\text{S}r) + P_{\text{foc}}(\text{H}r)$) and computes the normalized **3-Rank Multi-Class Brier Error**:
 
-$$\text{Rank\_Brier} \;=\; \frac{1}{2} \sum_{r \in \{\text{J}, \text{Q}, \text{K}\}} \bigl(\hat{p}(r) - \mathbb{I}[r = r_{\text{opp}}^{\star}]\bigr)^2 \;\in\; [0, 1], \qquad \text{Calibration} = 1 - \text{Rank\_Brier}.$$
+$$
+\text{Rank\_Brier} \;=\; \frac{1}{2} \sum_{r \in \{\text{J}, \text{Q}, \text{K}\}} \bigl(\hat{p}(r) - \mathbb{I}[r = r_{\text{opp}}^{\star}]\bigr)^2 \;\in\; [0, 1], \qquad \text{Calibration} = 1 - \text{Rank\_Brier}.
+$$
 
 Let us anchor this scale from first principles:
 1. **Blind 3-Rank Uniform Prior ($\hat{p} = (1/3, 1/3, 1/3)$)**:
-   $$\text{Rank\_Brier}_{\text{unif}}(3) = \frac{1}{2}\left[\left(\frac{1}{3} - 1\right)^2 + 2\left(\frac{1}{3}\right)^2\right] = \frac{1}{3} = \mathbf{0.3333} \quad (\text{Calibration} = 0.6667).$$
+   $$
+   \text{Rank\_Brier}_{\text{unif}}(3) = \frac{1}{2}\left[\left(\frac{1}{3} - 1\right)^2 + 2\left(\frac{1}{3}\right)^2\right] = \frac{1}{3} = \mathbf{0.3333} \quad (\text{Calibration} = 0.6667).
+   $$
 2. **Pure Combinatorial Card-Removal Ceiling (`~0.300`)**:
    Even before observing a single bet, knowing your own hole card removes `1` of the `6` deck cards (`(0.20, 0.40, 0.40)` pre-flop $\implies$ expected Brier `0.320`), and revealing the Round-1 community card removes a second card (`(0, 0.50, 0.50)` when paired $\implies 0.250$, or `(0.25, 0.25, 0.50)` when unpaired $\implies 0.3125$, averaging **`~0.300`** across canonical deals; note that on unweighted `stratified_24`, where pocket-pair triples `(r, r, pub)` comprise `25%` of deals vs. `10%` combinatorially, card-removal alone without action updates scores `0.324–0.350`).
 

@@ -53,7 +53,9 @@ How do $P_{\text{pub}}$ and $P_{\text{foc}}^{(i)}$ evolve as typed `ObservationE
 ### 1. Hard Cardinality Constraints (`SubsetConstraintOp`)
 Suppose a 2-player mission team $S = \{\text{Seat 1}, \text{Seat 2}\}$ executes a task and reveals $k = 1$ sabotage card—or a public flop card `KS` is dealt in Leduc Hold'em, proving zero players hold `KS`. Any world $\omega \in \Omega$ violating the rule is **logically impossible**, no matter how charmingly anyone spoke. CounterArc expresses such logical rules via `SubsetConstraintOp` (translated into `canonarc.tom.SubsetCountConstraint`):
 
-$$c_{\min} \le \left| \{ j \in S : \omega_j \in T \} \right| \le c_{\max}.$$
+$$
+c_{\min} \le \left| \{ j \in S : \omega_j \in T \} \right| \le c_{\max}.
+$$
 
 - Every world $\omega \in \Omega$ violating the inequality has its log-weight set permanently to $-\infty$ ($P(\omega) = 0$), and dead worlds are pruned (`prune_dead_worlds=True`) while surviving worlds renormalize in log-sum-exp form.
 - Public constraints update `public_space`, every matching `group_space`, and `focal_space`; private `chain` constraints update `focal_space` only.
@@ -61,7 +63,9 @@ $$c_{\min} \le \left| \{ j \in S : \omega_j \in T \} \right| \le c_{\max}.$$
 ### 2. Binomial Subset-Count Likelihoods (`SubsetCountLikelihoodOp`)
 When an observed subset count $k$ is produced stochastically at per-target activation rate $q \in [0.01, 0.99]$ (rather than deterministically—for instance, undercover saboteurs who sabotage a mission with probability $q = 0.75$ and play deep cover otherwise), each world with $c \ge k$ targets receives exact binomial likelihood (and $0$ for $c < k$):
 
-$$L_{\text{binom}}(k \mid c) = \begin{cases} 0 & \text{if } c < k, \\ \dbinom{c}{k} q^k (1 - q)^{c - k} & \text{if } c \ge k. \end{cases}$$
+$$
+L_{\text{binom}}(k \mid c) = \begin{cases} 0 & \text{if } c < k, \\ \dbinom{c}{k} q^k (1 - q)^{c - k} & \text{if } c \ge k. \end{cases}
+$$
 
 ### 3. Latent-State Markov Transitions (`MarkovTransitionOp`)
 In dynamic general-sum environments such as *Welfare Diplomacy*, hidden types are not fixed at Step 0—a cooperative neighbor can turn exploitative mid-game, or an aggressive rival can pivot toward disarmament. `MarkovTransitionOp` propagates matching belief spaces forward through a per-entity transition kernel or uniform `drift_rate` while optionally preserving logically eliminated states (`preserve_eliminated=True`) and holding pinned stationary entities fixed (`stationary_entities`, `focal_stationary_entities`).
@@ -85,7 +89,7 @@ Drawing on Camerer, Ho, and Chong's (2004) Cognitive Hierarchy framework, `Heter
 
 | Component | Level | Behavioral Hypothesis ("Who is Actor $j$ being right now?") | Proper Unscaled Likelihood $L_k(a \mid \omega_j)$ |
 | :--- | :---: | :--- | :--- |
-| **Uniform Noise** | $L_0$ | Actor $j$ is confused, exploring, or picking uniformly among legal moves $A_{\text{legal}}$. | $L_0(a \mid \omega_j) = \dfrac{1}{|A_{\text{legal}}|}$ |
+| **Uniform Noise** | $L_0$ | Actor $j$ is confused, exploring, or picking uniformly among legal moves $A_{\text{legal}}$. | $L_0(a \mid \omega_j) = \dfrac{1}{\lvert A_{\text{legal}}\rvert}$ |
 | **Public-Consensus Imitation** | $L_1$ | Actor $j$ is following the move expected from the *public* record alone (blending in or uninformed). | $L_1(a \mid \omega_j) = \max\bigl(\epsilon, \; p_{\text{pub}}(a \mid \omega_j)\bigr)$ (or $0.5\,\bar{p}_{\text{strat}} + 0.5\,L_2$ when only one likelihood map is supplied) |
 | **Private-Info Strategic** | $L_2$ | Actor $j$ is acting purposefully on private knowledge and strategic incentives. | $L_2(a \mid \omega_j) = \max\bigl(\epsilon, \; p_{\text{strat}}(a \mid \omega_j)\bigr)$ |
 
@@ -93,7 +97,9 @@ Drawing on Camerer, Ho, and Chong's (2004) Cognitive Hierarchy framework, `Heter
 
 Where do clean strategic likelihoods $p_{\text{strat}}(a \mid \ell)$ come from when a plugin knows each hidden type's payoff matrix $u(a, \ell)$ rather than hand-crafted probabilities? CounterArc v2 provides a domain-general **Quantal Best Response (QBR)** utility in `core/qbr.py` (`QuantalLikelihoodSynthesizer`, P2). Given a utility table $u(a, \ell)$ over legal actions $a \in A_{\text{legal}}$ and latent labels $\ell \in \mathcal{L}$, a logit quantal-response agent with rationality precision $\lambda \ge 0$ (default $3.0$) chooses each action with numerically stabilized softmax probability:
 
-$$p_{\text{QBR}}(a \mid \ell) = \frac{\max\!\bigl(\epsilon, \; \exp(\lambda (u(a, \ell) - u^*_\ell)) / Z_\ell\bigr)}{\sum_{a' \in A_{\text{legal}}} \max\!\bigl(\epsilon, \; \exp(\lambda (u(a', \ell) - u^*_\ell)) / Z_\ell\bigr)}, \qquad u^*_\ell = \max_{a' \in A_{\text{legal}}} u(a', \ell).$$
+$$
+p_{\text{QBR}}(a \mid \ell) = \frac{\max\!\bigl(\epsilon, \; \exp(\lambda (u(a, \ell) - u^{\ast}_\ell)) / Z_\ell\bigr)}{\sum_{a' \in A_{\text{legal}}} \max\!\bigl(\epsilon, \; \exp(\lambda (u(a', \ell) - u^{\ast}_\ell)) / Z_\ell\bigr)}, \qquad u^{\ast}_\ell = \max_{a' \in A_{\text{legal}}} u(a', \ell).
+$$
 
 Flipping the conditioning on an observed action $a$ yields calibrated, floor-protected strategic label likelihoods ready to attach directly to `ActionLikelihoodOp.strategic_label_likelihoods`—turning any payoff model into a Bayesian observation model automatically!
 
@@ -123,21 +129,31 @@ Notice three immutable **Core belief-modulation invariants** built directly into
 
 Given `mixture_decay` $\delta$, Core first forms decayed prior weights:
 
-$$\bar{w}_{j,k} = (1 - \delta) w_{j,k} + \delta w^{(0)}_k, \qquad k \in \{0, 1, 2\},$$
+$$
+\bar{w}_{j,k} = (1 - \delta) w_{j,k} + \delta w^{(0)}_k, \qquad k \in \{0, 1, 2\},
+$$
 
 then applies `strategic_bias` $\tau$ to obtain renormalized tilted weights $(\tilde{w}_{j,0}, \tilde{w}_{j,1}, \tilde{w}_{j,2}) = \frac{(\bar{w}_{j,0}, \; \bar{w}_{j,1}, \; \tau \bar{w}_{j,2})}{\bar{w}_{j,0} + \bar{w}_{j,1} + \tau \bar{w}_{j,2}}$, mixes the three components (using mean-normalized $\tilde{L}_2$ if `label_multipliers` is provided), blends with uniform noise $\eta$, floors at $\epsilon$, and raises to sharpness $\gamma$:
 
-$$L_{\text{raw}}(a \mid \omega) = \tilde{w}_{j,0} L_0(a \mid \omega_j) + \tilde{w}_{j,1} L_1(a \mid \omega_j) + \tilde{w}_{j,2} \tilde{L}_2(a \mid \omega_j),$$
+$$
+L_{\text{raw}}(a \mid \omega) = \tilde{w}_{j,0} L_0(a \mid \omega_j) + \tilde{w}_{j,1} L_1(a \mid \omega_j) + \tilde{w}_{j,2} \tilde{L}_2(a \mid \omega_j),
+$$
 
-$$L(a \mid \omega) = \max\!\Bigl(\epsilon, \; (1 - \eta)\,L_{\text{raw}}(a \mid \omega) + \eta\,L_0(a \mid \omega_j)\Bigr)^{\gamma}.$$
+$$
+L(a \mid \omega) = \max\!\Bigl(\epsilon, \; (1 - \eta)\,L_{\text{raw}}(a \mid \omega) + \eta\,L_0(a \mid \omega_j)\Bigr)^{\gamma}.
+$$
 
 Each space updates its world log-weights by exact Bayes conditioning:
 
-$$\log P'(\omega) = \log P(\omega) + \log \max\bigl(\epsilon, L(a \mid \omega)\bigr) - \log Z.$$
+$$
+\log P'(\omega) = \log P(\omega) + \log \max\bigl(\epsilon, L(a \mid \omega)\bigr) - \log Z.
+$$
 
 Right *before* updating the world distribution with actor $j$'s new action $a$, each space updates its own actor profile $w_j$ by **Bayesian model averaging** against the **pre-update prior** $P(\omega)$ using the **unscaled** components $(L_0, L_1, L_2)$:
 
-$$E_k(a) = \sum_{\omega \in \Omega} P(\omega) \, L_k(a \mid \omega_j), \qquad w'_{j,k} = \frac{\bar{w}_{j,k} \, E_k(a)}{\sum_{m=0}^{2} \bar{w}_{j,m} \, E_m(a)}.$$
+$$
+E_k(a) = \sum_{\omega \in \Omega} P(\omega) \, L_k(a \mid \omega_j), \qquad w'_{j,k} = \frac{\bar{w}_{j,k} \, E_k(a)}{\sum_{m=0}^{2} \bar{w}_{j,m} \, E_m(a)}.
+$$
 
 > [!WARNING]
 > **Subtlety: Why Compute $E_k(a)$ Against the *Prior* $P(\omega)$ Rather Than the Posterior $P'(\omega)$?**
@@ -185,7 +201,9 @@ CounterArc tracks an online **Beta-Bernoulli approval propensity** $\alpha_j$ fo
 - **Conjugate Prior**: $\text{Beta}(a_0, b_0)$ (default $a_0 = 1, b_0 = 1$, Laplace's uniform prior giving initial $\alpha_j = 0.50$).
 - **Posterior Predictive Mean**: After observing $s_j$ approvals and $f_j$ rejections from actor $j$:
 
-$$\alpha_j = \frac{a_0 + s_j}{a_0 + b_0 + s_j + f_j}.$$
+$$
+\alpha_j = \frac{a_0 + s_j}{a_0 + b_0 + s_j + f_j}.
+$$
 
 Laplace smoothing ensures $\alpha_j$ never collapses to a brittle $0.0$ or $1.0$ after a single early vote. In Chapter 3, these $\alpha_j$ propensities directly weight the probability that a proposed plan survives a table vote.
 
@@ -198,23 +216,31 @@ Laplace smoothing ensures $\alpha_j$ never collapses to a brittle $0.0$ or $1.0$
 ### 1. Belief Shift ($\text{TV}$) and Self-Exposure Shift (`self_exposure_shift`)
 Before taking a candidate action $a$, our agent clones `public_space` (or any auxiliary space $G$) into a scratch copy, applies $a$ hypothetically (`preview_public` / `preview_space`), and computes the **average per-entity total-variation distance**:
 
-$$\text{TV}(P, Q) = \frac{1}{|\mathcal{N}|} \sum_{i \in \mathcal{N}} \frac{1}{2} \sum_{\ell \in \mathcal{L}} \left| P_i(\ell) - Q_i(\ell) \right| \in [0, 1].$$
+$$
+\text{TV}(P, Q) = \frac{1}{|\mathcal{N}|} \sum_{i \in \mathcal{N}} \frac{1}{2} \sum_{\ell \in \mathcal{L}} \left| P_i(\ell) - Q_i(\ell) \right| \in [0, 1].
+$$
 
 For covert actors, `self_exposure_shift` adds a **non-negative self-role disclosure term** measuring how much public probability mass moves *toward* the actor's true `focal_space` labels $\mathcal{L}_{\text{exp}}$ (`ActionLikelihoodOp.exposure_labels`, defaulting to all labels):
 
-$$\Delta_{\text{exp}}(a) = \text{TV}(P_{\text{pub}}, P'_{\text{pub}}) + \sum_{\ell \in \mathcal{L}_{\text{exp}}} P_{\text{foc}}(a_{\text{actor}} = \ell) \cdot \max\!\Bigl(0, \; P'_{\text{pub}}(a_{\text{actor}} = \ell) - P_{\text{pub}}(a_{\text{actor}} = \ell)\Bigr).$$
+$$
+\Delta_{\text{exp}}(a) = \text{TV}(P_{\text{pub}}, P'_{\text{pub}}) + \sum_{\ell \in \mathcal{L}_{\text{exp}}} P_{\text{foc}}(a_{\text{actor}} = \ell) \cdot \max\!\Bigl(0, \; P'_{\text{pub}}(a_{\text{actor}} = \ell) - P_{\text{pub}}(a_{\text{actor}} = \ell)\Bigr).
+$$
 
 ### 2. Action Bayes Factor (Discriminative Evidential Strength)
 To separate prior suspicion from what actor $j$'s latest move actually proved between label sets $\mathcal{L}_+$ and $\mathcal{L}_-$, `action_bayes_factor` computes the **posterior-weighted Bayes Factor** under the tempered likelihood $L(a \mid \omega)$:
 
-$$\text{BF}(a; \mathcal{L}_+, \mathcal{L}_-) = \frac{\mathbb{E}_{\omega \sim P(\cdot \mid \omega_j \in \mathcal{L}_+)}[L(a \mid \omega)]}{\mathbb{E}_{\omega \sim P(\cdot \mid \omega_j \in \mathcal{L}_-)}[L(a \mid \omega)]}.$$
+$$
+\text{BF}(a; \mathcal{L}_+, \mathcal{L}_-) = \frac{\mathbb{E}_{\omega \sim P(\cdot \mid \omega_j \in \mathcal{L}_+)}[L(a \mid \omega)]}{\mathbb{E}_{\omega \sim P(\cdot \mid \omega_j \in \mathcal{L}_-)}[L(a \mid \omega)]}.
+$$
 
 In our 3-seat walkthrough above, `S1`'s surprise rejection yielded $\text{BF} = 0.467 / 0.233 = 2.0$—doubling the odds on `S1` being Evil.
 
 ### 3. Prior-Capacity-Normalized Entropy and Entropy-Gated Theory-of-Mind Inversion
 How uncertain is Seat $i$ relative to the initial prior support size $M_0 = \max(2, |\Omega_{\text{pub}, 0}|)$? Rather than normalizing by the *shrinking* surviving support size (which would make a 2-world 50–50 toss look just as "maximally uncertain" as a 60-world prior!), CounterArc computes **prior-capacity-normalized Shannon entropy** (`_capacity_entropy`):
 
-$$H_{\text{cap}}(P) = \text{clamp}\!\left(-\frac{1}{\log M_0} \sum_{\omega \in \Omega : P(\omega) > 0} P(\omega) \log P(\omega), \; 0, \; 1\right).$$
+$$
+H_{\text{cap}}(P) = \text{clamp}\!\left(-\frac{1}{\log M_0} \sum_{\omega \in \Omega : P(\omega) > 0} P(\omega) \log P(\omega), \; 0, \; 1\right).
+$$
 
 Because `H_cap(P)` decreases monotonically as hard constraints eliminate worlds, it provides a clean uncertainty scale for `likelihood_modulator.py` (`space_entropy`), `frontier_policy.py` (`focal_entropy`, `public_entropy`), `discourse_policy.py` (`focal_entropy`, `audience_entropy`), and `maybe_infer_actor_goals`—which invokes LLM-powered Theory-of-Mind goal inversion (`canonarc.tom.infer_actor_goals`) only when $H_{\text{cap}}(P_{\text{foc}}) \ge \tau_H$ (default $0.70$).
 

@@ -44,11 +44,15 @@ Because rotations within Deal $d$ share identical hidden cards, keywords, or map
    - **Concordant splits** (e.g., 1–1 on a 2-faction deal, where faction bias rather than policy strength decided both games) cancel out and are excluded!
    - **Discordant deal sweeps**: $b$ = deals where Candidate out-won Opponent (e.g., 2–0 sweeps), $c$ = deals where Opponent out-won Candidate (e.g., 0–2 sweeps), with $n = b + c$.
    Under $H_0$, every discordant deal is a fair coin toss, giving the exact binomial $p$-value (computed via `scipy.stats.binomtest`):
-   $$p_{\text{McNemar}} = \min\!\left(1, \; 2 \sum_{k=0}^{\min(b, c)} \binom{n}{k} 2^{-n}\right).$$
+   $$
+   p_{\text{McNemar}} = \min\!\left(1, \; 2 \sum_{k=0}^{\min(b, c)} \binom{n}{k} 2^{-n}\right).
+   $$
 
 > **Worked Numerical Walkthrough: Paired Duplicate Variance Reduction**
 > Suppose Candidate $\mathcal{G}_1$ plays `A0` across $D = 15$ paired deals ($30$ games): $8$ lopsided deals split $1\text{--}1$; on the $7$ decisive deals, $\mathcal{G}_1$ sweeps $b = 6$ deals ($2\text{--}0$) and `A0` sweeps $c = 1$ deal ($0\text{--}2$).
-> $$p_{\text{McNemar}} = 2 \left[\binom{7}{0} + \binom{7}{1}\right] 2^{-7} = \frac{16}{128} = 0.125.$$
+> $$
+> p_{\text{McNemar}} = 2 \left[\binom{7}{0} + \binom{7}{1}\right] 2^{-7} = \frac{16}{128} = 0.125.
+> $$
 > With one more sweep ($b = 7, c = 0$), $p_{\text{McNemar}} = 2/128 = 0.0156 < 0.05$—clean statistical significance on just $15$ deals!
 
 2. **Paired Sign-Flip Randomization Test (`paired_sign_flip_p`)**:
@@ -88,14 +92,18 @@ Averaging across all factions with at least one observation produces the composi
 
 1. **`ZeroSumMinimaxSolver` (for `zero_sum` and `team_zero_sum`)**:
    Solves both the row player's primal LP and the column player's dual LP to machine precision using SciPy's `HiGHS` solver:
-   $$\max_{p \in \Delta^{K-1}, v} v \;\;\text{s.t.}\;\; A^\top p \ge v \mathbf{1}, \qquad \min_{q \in \Delta^{K-1}, w} w \;\;\text{s.t.}\;\; A q \le w \mathbf{1}.$$
-   By von Neumann's Minimax Theorem and strong duality, $v^* = w^*$ is the meta-game value; CounterArc averages $\bar{\sigma} = \frac{1}{2}(p^* + q^*)$ (normalized) and certifies `regret_bound = max(0, v^* - \min_j (A^\top p^*)_j, \max_i (A q^*)_i - w^*)`. Strictly dominated policies automatically receive exact weight $\sigma_i = 0$!
+   $$
+   \max_{p \in \Delta^{K-1}, v} v \;\;\text{s.t.}\;\; A^\top p \ge v \mathbf{1}, \qquad \min_{q \in \Delta^{K-1}, w} w \;\;\text{s.t.}\;\; A q \le w \mathbf{1}.
+   $$
+   By von Neumann's Minimax Theorem and strong duality, $v^{\ast} = w^{\ast}$ is the meta-game value; CounterArc averages $\bar{\sigma} = \frac{1}{2}(p^{\ast} + q^{\ast})$ (normalized) and certifies `regret_bound = max(0, v^* - \min_j (A^\top p^*)_j, \max_i (A q^*)_i - w^*)`. Strictly dominated policies automatically receive exact weight $\sigma_i = 0$!
 
 2. **`MaxEntropyCCESolver` (for `general_sum` and `cooperative`)**:
    In a general-sum diplomacy game, minimizing the opponent's payoff is **not** optimal—two cooperative policies can both earn high welfare! Instead of minimax, the canonical tractable solution concept for $N$-player general-sum meta-games is the **Maximum-Entropy Coarse Correlated Equilibrium (Max-Entropy CCE)** over joint action-pair distributions $\Sigma \in \Delta^{K^2 - 1}$:
-   - **Stage 1 (Minimum-Regret Feasibility LP)**: Uses HiGHS to find the smallest achievable deviation regret $\varepsilon^* \ge 0$ satisfying all unilateral deviation constraints:
-     $$\sum_{j=1}^{K} \Sigma_{i,j} \bigl(A_{d, j} - A_{i, j}\bigr) \le \varepsilon \qquad \forall i, d \in \{1, \dots, K\}, \quad \sum_{i,j} \Sigma_{i,j} = 1, \quad \Sigma_{i,j} \ge 0.$$
-   - **Stage 2 (Maximum-Entropy Refinement via Analytic-Gradient SLSQP)**: Within the feasible CCE polytope (tolerance $\varepsilon^* + 10^{-7}$), minimizes negative Shannon entropy $\sum_{i,j} \Sigma_{i,j} \log \Sigma_{i,j}$ using exact analytic gradients and constraint Jacobians, selecting the unique maximally diverse equilibrium distribution that avoids brittle corner collapse!
+   - **Stage 1 (Minimum-Regret Feasibility LP)**: Uses HiGHS to find the smallest achievable deviation regret $\varepsilon^{\ast} \ge 0$ satisfying all unilateral deviation constraints:
+     $$
+     \sum_{j=1}^{K} \Sigma_{i,j} \bigl(A_{d, j} - A_{i, j}\bigr) \le \varepsilon \qquad \forall i, d \in \{1, \dots, K\}, \quad \sum_{i,j} \Sigma_{i,j} = 1, \quad \Sigma_{i,j} \ge 0.
+     $$
+   - **Stage 2 (Maximum-Entropy Refinement via Analytic-Gradient SLSQP)**: Within the feasible CCE polytope (tolerance $\varepsilon^{\ast} + 10^{-7}$), minimizes negative Shannon entropy $\sum_{i,j} \Sigma_{i,j} \log \Sigma_{i,j}$ using exact analytic gradients and constraint Jacobians, selecting the unique maximally diverse equilibrium distribution that avoids brittle corner collapse!
    - **Stage 3 (Deterministic Max-Welfare LP Fallback)**: If SLSQP fails to converge or violates regret tolerance, a HiGHS LP maximizes expected social welfare $\sum_{i,j} \Sigma_{i,j} A_{i,j}$ subject to the exact CCE regret constraints.
    Finally, marginalizing $\sigma = \frac{1}{2}(\Sigma \mathbf{1} + \Sigma^\top \mathbf{1})$ gives balanced opponent sampling weights.
 
@@ -104,7 +112,7 @@ Averaging across all factions with at least one observation produces the composi
 
 ![Paired Duplicate McNemar Significance and PSRO Faction-Split Meta-Nash](figures/ch06_psro_and_mcnemar.svg)
 
-*Reading Figure 6.1*: Panel **(a)** plots the exact two-sided McNemar $p$-value on a logarithmic scale against candidate $2\text{--}0$ deal sweeps $b$: once lopsided deals cancel out as $1\text{--}1$ splits, just $6\text{--}0$ sweeps ($p = 0.031$) or $9\text{--}1$ sweeps ($p = 0.021$) cross $\alpha = 0.05$. Panel **(b)** shows an empirical $4 \times 4$ zero-sum meta-game where HiGHS primal-dual LP assigns exact weight $\sigma^*_1 = 0.000$ to the dominated `Gen0-Rand` anchor while maintaining positive equilibrium mass across three non-transitive strategic archetypes.
+*Reading Figure 6.1*: Panel **(a)** plots the exact two-sided McNemar $p$-value on a logarithmic scale against candidate $2\text{--}0$ deal sweeps $b$: once lopsided deals cancel out as $1\text{--}1$ splits, just $6\text{--}0$ sweeps ($p = 0.031$) or $9\text{--}1$ sweeps ($p = 0.021$) cross $\alpha = 0.05$. Panel **(b)** shows an empirical $4 \times 4$ zero-sum meta-game where HiGHS primal-dual LP assigns exact weight $\sigma^{\ast}_1 = 0.000$ to the dominated `Gen0-Rand` anchor while maintaining positive equilibrium mass across three non-transitive strategic archetypes.
 
 ---
 
@@ -126,12 +134,14 @@ Once evolution outputs a champion `champion.json`, we stress-test it by freezing
 
 1. **Baseline Self-Play**: Evaluate $\mathcal{G}_{\text{target}}$ against $\mathcal{G}_{\text{target}}$ across the preset deck to record each faction $f$'s baseline normalized utility $u_f^{\text{base}}$ and raw utility $u_{f, \text{raw}}^{\text{base}}$.
 2. **Bounded Best-Response Search**: Generate up to $M$ mutated challengers $\mathcal{G}^{(1)}, \dots, \mathcal{G}^{(M)}$ via `MetaHarnessProposer` (or a custom `mutator`) rotating across active `target_slots`, evaluating each mutant unilaterally against the frozen $\mathcal{G}_{\text{target}}$.
-3. **Per-Faction Unilateral Regret & `ApproxNashConv`**: For every faction $f \in \mathcal{F}$, let $u_f^* = \max(u_f^{\text{base}}, \max_m u_f(\mathcal{G}^{(m)}))$. The empirical exploitability (in normalized and raw units) is:
+3. **Per-Faction Unilateral Regret & `ApproxNashConv`**: For every faction $f \in \mathcal{F}$, let $u_f^{\ast} = \max(u_f^{\text{base}}, \max_m u_f(\mathcal{G}^{(m)}))$. The empirical exploitability (in normalized and raw units) is:
 
-$$r_f = \max\!\bigl(0, \; u_f^* - u_f^{\text{base}}\bigr), \qquad \text{ApproxNashConv} = \sum_{f \in \mathcal{F}} r_f.$$
+$$
+r_f = \max\!\bigl(0, \; u_f^{\ast} - u_f^{\text{base}}\bigr), \qquad \text{ApproxNashConv} = \sum_{f \in \mathcal{F}} r_f.
+$$
 
 **Reading the Generalized Formula**:
-- Notice that in a 2-faction zero-sum win-rate game where baseline self-play averages $0.50$ per faction, if a challenger wins $100\%$ on both factions ($u_f^* = 1.0$), then $\sum_{f \in \{0, 1\}} (1.0 - 0.5) = 1.0 = 2(\bar{w} - 0.5)$—recovering the classical two-player zero-sum formula identically!
+- Notice that in a 2-faction zero-sum win-rate game where baseline self-play averages $0.50$ per faction, if a challenger wins $100\%$ on both factions ($u_f^{\ast} = 1.0$), then $\sum_{f \in \{0, 1\}} (1.0 - 0.5) = 1.0 = 2(\bar{w} - 0.5)$—recovering the classical two-player zero-sum formula identically!
 - Better yet, the exact same sum $\sum_{f \in \mathcal{F}} r_f$ now works seamlessly for **Leduc Hold'em Poker** (`approx_nash_conv_raw` directly in big blinds / `mbb/hand`) and **$N$-power Welfare Diplomacy** (`approx_nash_conv_raw` directly in Welfare Points across all $N$ powers!), while `RegretReport` preserves both `best_genome_by_faction` and the overall `best_response_genome`.
 
 ---

@@ -109,7 +109,9 @@ All opponents implement `EpistemicParticipant` (via `BaseParticipantMixin`) with
 ### 3. Five-Objective Pareto Vector & Plugin `DiagnosticRule`s
 `extract_objectives(deal)` computes the five-dimensional Pareto vector over the faction-keyed `DealEvaluationResult`:
 
-$$\mathbf{f}_{\text{Avalon}}(\mathcal{G}) = \Bigl(\underbrace{\text{Resistance\_WR}}_{\text{Resistance win rate}}, \; \underbrace{\text{Spies\_WR}}_{\text{Spies win rate}}, \; \underbrace{\text{Assassin\_Acc}}_{\text{Terminal Merlin ID rate}}, \; \underbrace{\text{Calibration\_1\_minus\_Brier}}_{\text{1 - Brier role calibration}}, \; \underbrace{\text{Clean\_Draft\_Rate}}_{\text{1st-try leak-free speech}}\Bigr),$$
+$$
+\mathbf{f}_{\text{Avalon}}(\mathcal{G}) = \Bigl(\underbrace{\text{Resistance\_WR}}_{\text{Resistance win rate}}, \; \underbrace{\text{Spies\_WR}}_{\text{Spies win rate}}, \; \underbrace{\text{Assassin\_Acc}}_{\text{Terminal Merlin ID rate}}, \; \underbrace{\text{Calibration\_1\_minus\_Brier}}_{\text{1 - Brier role calibration}}, \; \underbrace{\text{Clean\_Draft\_Rate}}_{\text{1st-try leak-free speech}}\Bigr),
+$$
 
 paired with two plugin **`DiagnosticRule`** callbacks fed directly to `EpistemicCritic`: `avalon_clean_draft` (routing sanitization spikes to `persuasion_framer.md`) and `avalon_assassination` (routing missed terminal Merlin identifications to `strategic_playbook.md`).
 

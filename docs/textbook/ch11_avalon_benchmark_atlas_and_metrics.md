@@ -36,7 +36,9 @@ From $M$ deals ($2M$ total games), three win rates are reported:
 
 Why is **`Good_WR`** systematically harder to push near `100%` than **`Evil_WR`**? Because Good must clear **two consecutive hurdles** in the same game, whereas Evil only needs to win *either* hurdle:
 
-$$\text{Good\_WR} \;=\; \underbrace{P(\text{Good passes 3 quests before Evil fails 3})}_{\text{Stage 1: Quest-Race Win Rate}} \;\times\; \underbrace{P(\text{Merlin evades the Assassin's shot} \mid \text{3 Good quests})}_{\text{Stage 2: Merlin Survival Rate}}.$$
+$$
+\text{Good\_WR} \;=\; \underbrace{P(\text{Good passes 3 quests before Evil fails 3})}_{\text{Stage 1: Quest-Race Win Rate}} \;\times\; \underbrace{P(\text{Merlin evades the Assassin's shot} \mid \text{3 Good quests})}_{\text{Stage 2: Merlin Survival Rate}}.
+$$
 
 > [!TIP]
 > **Intuitive Anchor — The `33.3%` Random Shot Floor and `66.7%` Survival Ceiling**
@@ -63,7 +65,9 @@ Look at the three possible outcomes on any single duplicate deal $d$:
 3. **`0–2` Opponent Sweep ($n_{01}$)**: The opponent wins both sides on the exact same cards.
 
 Under the null hypothesis that both agents are equally skilled, every decisive (`2–0` vs. `0–2`) deal is a fair `50/50` coin toss between $n_{10}$ and $n_{01}$:
-$$p_{\text{McNemar}} = 2 \sum_{k=0}^{\min(n_{10}, n_{01})} \binom{n_{10} + n_{01}}{k} 0.5^{\,n_{10} + n_{01}} \quad (\text{clamped to } 1.0).$$
+$$
+p_{\text{McNemar}} = 2 \sum_{k=0}^{\min(n_{10}, n_{01})} \binom{n_{10} + n_{01}}{k} 0.5^{\,n_{10} + n_{01}} \quad (\text{clamped to } 1.0).
+$$
 
 - *Intuitive takeaway*: Because tied `1–1` deals drop out, $p_{\text{McNemar}}$ is deliberately conservative on small deal counts. On $M = 5$ deals (10 games), even a commanding **`8–2` victory** (`3` CounterArc `2–0` sweeps, `2` `1–1` splits, and `0` opponent sweeps) has $n_{10} = 3, n_{01} = 0$, giving $p = 2 \times (0.5)^3 = \mathbf{0.25}$ purely from sample-size arithmetic (confirming why $p_{\text{McNemar}}$ should always be read alongside $M$ and multi-deck consistency).
 
@@ -91,10 +95,14 @@ In every CounterArc result JSON, you will see two related calibration numbers, a
 
 1. **`side_brier_score` (*Apples-to-Apples Binary Alignment Error*)**:
    External baselines (`Naive` and flat-transcript `A0`) only estimate a binary alignment probability for each player: *"Is Seat $j$ Good or Evil?"* To compare CounterArc on the **exact same binary question**, CounterArc sums its posterior probability mass across all Evil role cards, $P_{\text{Evil}}^{(i)}(j) = \sum_{\ell \in \mathcal{L}_{\text{Evil}}} P_{\text{foc}}^{(i)}(\omega_j = \ell)$, and computes mean squared error against each seat's true Good/Evil faction:
-   $$\text{Side\_Brier} = \frac{1}{|\mathcal{Q}|} \sum_{(i, j, t) \in \mathcal{Q}} \bigl(P_{\text{Evil}, t}^{(i)}(j) - \mathbb{I}[\omega_j^{\star} \in \mathcal{L}_{\text{Evil}}]\bigr)^2.$$
+   $$
+   \text{Side\_Brier} = \frac{1}{|\mathcal{Q}|} \sum_{(i, j, t) \in \mathcal{Q}} \bigl(P_{\text{Evil}, t}^{(i)}(j) - \mathbb{I}[\omega_j^{\star} \in \mathcal{L}_{\text{Evil}}]\bigr)^2.
+   $$
 2. **`brier_score` (*Full Multi-Role Card Error*, and `brier_role_calibration = 1 - brier_score`)**:
    Internally, CounterArc's `ConstraintSpace` solves a **strictly richer inference problem** than binary Good-versus-Evil: it tracks exact probability distributions over **every specific hidden role card** (`Merlin`, `Percival`, `Servant`, `Assassin`, `Morgana`, `Mordred`, `Oberon`, `Minion`):
-   $$\text{Role\_Brier} = \frac{1}{|\mathcal{Q}|} \sum_{(i, j, t) \in \mathcal{Q}} \frac{1}{|\mathcal{L}|} \sum_{\ell \in \mathcal{L}} \bigl(P_{\text{foc}, t}^{(i)}(\omega_j = \ell) - \mathbb{I}[\omega_j^{\star} = \ell]\bigr)^2.$$
+   $$
+   \text{Role\_Brier} = \frac{1}{|\mathcal{Q}|} \sum_{(i, j, t) \in \mathcal{Q}} \frac{1}{|\mathcal{L}|} \sum_{\ell \in \mathcal{L}} \bigl(P_{\text{foc}, t}^{(i)}(\omega_j = \ell) - \mathbb{I}[\omega_j^{\star} = \ell]\bigr)^2.
+   $$
    - *Why `Role Brier` is naturally larger than `Side Brier`*: Think about an Evil `Minion` at the start of a 5-player game. That Minion **already knows every player's Good/Evil faction with `100%` certainty** (`Evil Side_Brier = 0.000`!), yet still does not know *which* of the three Good players holds the `Merlin` card versus the two `Servant` cards (`Evil Role_Brier` $\approx 0.078$)! Tracking `Role Brier` rewards the Assassin for narrowing down *Merlin specifically*, while `Side Brier` provides the exact apples-to-apples yardstick against `A0` and `Naive`.
 
 ---

@@ -193,7 +193,9 @@ CounterArc enforces **physical epistemic isolation** at the driver boundary (`co
 2. **Epistemic Seeding (`initialize_epistemics`)**: Before step 0, `drive_match` calls `env.epistemic_seed(seat)` for each participant and passes the resulting `EpistemicSeed` (`public_space`, `focal_space`, `group_spaces`, `fact_predicates`) to `agents[seat].initialize_epistemics(seed)`.
 3. **Scope-Filtered Delivery (`observations_for_seat`)**: Whenever `env.initial_observations()`, `env.advance_chance(stage)`, or `env.apply(decisions)` emits a batch of `ObservationEvent`s, `drive_match` filters the batch independently for every seat $i \in \mathcal{N}$ via the pure visibility predicate `event_visible_to(event, seat_id)`:
 
-$$\text{visible}(e, i) \iff \begin{cases} \text{true} & \text{if } \text{scope}(e) = \texttt{public}, \\ i \in \text{group\_members}(e) & \text{if } \text{scope}(e) = \texttt{group}, \\ i \in \text{chain}(e) & \text{if } \text{scope}(e) = \texttt{chain}. \end{cases}$$
+$$
+\text{visible}(e, i) \iff \begin{cases} \text{true} & \text{if } \text{scope}(e) = \texttt{public}, \\ i \in \text{group\_members}(e) & \text{if } \text{scope}(e) = \texttt{group}, \\ i \in \text{chain}(e) & \text{if } \text{scope}(e) = \texttt{chain}. \end{cases}
+$$
 
 > **Worked Micro-Trace: Physical World Isolation Across Three Seats**
 > Suppose a 3-seat game (`seat_0`, `seat_1`, `seat_2`) initializes with four `ObservationEvent`s at Step 0:
@@ -212,7 +214,9 @@ $$\text{visible}(e, i) \iff \begin{cases} \text{true} & \text{if } \text{scope}(
 4. **Read-Only Seat `BeliefView` Injection**: On every decision stage, `drive_match` extracts each active seat's read-only **`BeliefView`** (`focal_id`, `marginals(space)`, `group_marginals(target_labels, space)`, `prob_subset_count(...)`, `entropies()`) and passes it into `env.legal_actions(actor, stage, belief_view=views[actor])`, alongside a `TurnContext(step, participants, sanitizer=env.sanitizer_for(actor, stage))`. Passing `BeliefView` allows plugins to build POV-strict lookahead branches directly from the acting seat's live, potentially evolved belief tracker without keeping stale shadow belief spaces inside the plugin!
 5. **Core Online Proper-Scoring Calibration (`CalibrationEvaluator`)**: After each step's observations are delivered, if `env.ground_truth_labels()` returns ground-truth hidden assignments (`GroundTruthTarget`s, excluding self-observation by default), `drive_match` scores every participant's live `BeliefView` inside `CalibrationEvaluator` (`core/calibration.py`), accumulating exact per-step **Brier error**, **logarithmic loss** ($-\log \max(10^{-6}, p_{\text{true}})$), and **10-bin Expected Calibration Error (ECE)**:
 
-$$\text{ECE} = \sum_{m=1}^{B} \frac{|I_m|}{N} \left| \text{conf}(I_m) - \text{acc}(I_m) \right|, \qquad B = 10.$$
+$$
+\text{ECE} = \sum_{m=1}^{B} \frac{|I_m|}{N} \left| \text{conf}(I_m) - \text{acc}(I_m) \right|, \qquad B = 10.
+$$
 
 When the episode ends, `drive_match` merges these calibration statistics into each seat's immutable **`SeatOutcome`**, notifies `agents[seat].finish_match(outcome)`, attaches per-step `CalibrationPoint`s onto each seat's `EpisodeCognitiveTrace`, and returns a complete **`MatchRecord`**—preserving `utterances_by_seat`, `public_utterances_by_seat`, `mandatory_comm_stages_by_seat`, `worlds`, and `cognitive_traces` for Chapters 6 and 7.
 
