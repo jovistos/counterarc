@@ -17,9 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from counterarc.core.genome_schema import HarnessGenome, ReflectiveCase
 from counterarc.critic.postmortem import CritiqueReport
-from counterarc.optimizers.protocol import ReflectiveCase
-from counterarc.runtime.genome import HarnessGenome
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -33,12 +32,10 @@ def _jsonable(value: Any) -> Any:
         return {str(key): _jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_jsonable(item) for item in value]
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        return _jsonable(model_dump())
-    as_dict = getattr(value, "as_dict", None)
-    if callable(as_dict):
-        return _jsonable(as_dict())
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        return _jsonable(value.model_dump())
+    if hasattr(value, "as_dict") and callable(value.as_dict):
+        return _jsonable(value.as_dict())
     return str(value)
 
 
@@ -104,7 +101,7 @@ class TraceArchive:
         self.root.mkdir(parents=True, exist_ok=True)
         (self.root / "candidates").mkdir(parents=True, exist_ok=True)
         self.ledger_path = self.root / "ledger.jsonl"
-        self.payoff_path = self.root / "psro_payoff_matrix.json"
+        self.metagame_path = self.root / "metagame_state.json"
         self.rejected_path = self.root / "rejected_diffs.jsonl"
         if not self.ledger_path.exists():
             self.ledger_path.touch()
@@ -144,7 +141,7 @@ class TraceArchive:
         candidate_id: str | None = None,
         objectives: Mapping[str, float] | None = None,
         primary_score: float | None = None,
-        metrics_by_seat: Mapping[str, Any] | None = None,
+        metrics_by_faction: Mapping[str, Any] | None = None,
         postmortems: str | CritiqueReport | Sequence[ReflectiveCase] | None = None,
         worlds: Mapping[str, Any] | None = None,
         metadata: Mapping[str, Any] | None = None,
@@ -172,7 +169,10 @@ class TraceArchive:
                 "slots": sorted(genome.slots),
             },
         )
-        _write_json(directory / "metrics_by_seat.json", _jsonable(metrics_by_seat or {}))
+        _write_json(
+            directory / "metrics_by_faction.json",
+            _jsonable(metrics_by_faction or {}),
+        )
         text, case_payloads = self._serialise_postmortems(postmortems)
         _write_text(directory / "epistemic_postmortems.md", text)
         _write_json(directory / "epistemic_postmortems.json", case_payloads)
@@ -214,9 +214,6 @@ class TraceArchive:
             objectives={str(key): float(value) for key, value in dict(objectives or {}).items()},
         )
 
-    # Backwards-friendly verb.
-    record_candidate = write_candidate
-
     def _export_world(self, worlds_dir: Path, name: str, source: Any) -> None:
         filename = Path(name).name
         if not filename.endswith(".sqlite"):
@@ -232,9 +229,17 @@ class TraceArchive:
         world = source
         if isinstance(source, tuple) and len(source) == 2:
             world, timeline_id = source
-        store = getattr(world, "store", None)
-        exporter = getattr(store, "timelines", store) if store is not None else None
-        if exporter is not None and callable(getattr(exporter, "export_snapshot", None)):
+        store = world.store if hasattr(world, "store") else None
+        exporter = (
+            store.timelines
+            if store is not None and hasattr(store, "timelines")
+            else store
+        )
+        if (
+            exporter is not None
+            and hasattr(exporter, "export_snapshot")
+            and callable(exporter.export_snapshot)
+        ):
             resolved_timeline = str(timeline_id or "main")
             timeline = world.timeline(resolved_timeline)
             at_step = int(timeline.info().head_step)
@@ -274,8 +279,6 @@ class TraceArchive:
             if isinstance(payload, dict):
                 rows.append(payload)
         return rows
-
-    read_ledger = ledger
 
     def candidate_record(self, candidate_id: str) -> dict[str, Any]:
         clean = _safe_id(candidate_id)
@@ -375,8 +378,6 @@ class TraceArchive:
             )
         return diffs
 
-    diff_candidate_genomes = diff_genomes
-
     def read_failure_turning_points(
         self,
         candidate_id: str,
@@ -395,8 +396,6 @@ class TraceArchive:
             if isinstance(item, Mapping)
         )
 
-    read_postmortem_cases = read_failure_turning_points
-
     def read_postmortem_text(self, candidate_id: str) -> str:
         path = self.candidate_dir(candidate_id) / "epistemic_postmortems.md"
         return path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -408,36 +407,15 @@ class TraceArchive:
             if int(case.get("step", 0)) == int(step)
         )
 
-    # -- Payoff matrices ------------------------------------------------
-    def write_psro_payoff_matrix(
-        self,
-        *,
-        good: Any = None,
-        evil: Any = None,
-        combined: Any = None,
-        meta_nash: Mapping[str, Any] | None = None,
-        policies: Sequence[Any] | None = None,
-        league: Any | None = None,
-    ) -> Path:
-        if league is not None:
-            payload = league.to_dict()
-        else:
-            payload = {
-                "good_payoff_matrix": _jsonable(good),
-                "evil_payoff_matrix": _jsonable(evil),
-                "combined_payoff_matrix": _jsonable(combined),
-                "meta_nash": _jsonable(meta_nash),
-                "policies": _jsonable(list(policies or ())),
-            }
-        _write_json(self.payoff_path, payload)
-        return self.payoff_path
+    # -- Metagame state ------------------------------------------------
+    def write_metagame_state(self, league: Any) -> Path:
+        _write_json(self.metagame_path, league.to_dict())
+        return self.metagame_path
 
-    write_league_matrix = write_psro_payoff_matrix
-
-    def read_psro_payoff_matrix(self) -> dict[str, Any]:
-        if not self.payoff_path.is_file():
+    def read_metagame_state(self) -> dict[str, Any]:
+        if not self.metagame_path.is_file():
             return {}
-        payload = json.loads(self.payoff_path.read_text(encoding="utf-8"))
+        payload = json.loads(self.metagame_path.read_text(encoding="utf-8"))
         return payload if isinstance(payload, dict) else {}
 
     # -- Rejected-diff memory ------------------------------------------
