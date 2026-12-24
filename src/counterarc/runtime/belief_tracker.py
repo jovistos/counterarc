@@ -170,6 +170,9 @@ class ActionObservation:
     legal_actions: tuple[str, ...] = ()
     public_label_likelihoods: Mapping[str, float] | None = None
     strategic_label_likelihoods: Mapping[str, float] | None = None
+    condition_entities: tuple[str, ...] = ()
+    condition_labels: tuple[str, ...] = ()
+    conditioned_label_likelihoods: Mapping[int, Mapping[str, float]] | None = None
     approval: bool | None = None
     exposure_labels: tuple[str, ...] | None = None
     domain_context: Mapping[str, Any] = field(default_factory=dict)
@@ -201,6 +204,25 @@ class ActionObservation:
                 self,
                 "strategic_label_likelihoods",
                 {str(k): float(v) for k, v in self.strategic_label_likelihoods.items()},
+            )
+        object.__setattr__(
+            self,
+            "condition_entities",
+            tuple(str(entity) for entity in self.condition_entities if str(entity)),
+        )
+        object.__setattr__(
+            self,
+            "condition_labels",
+            tuple(str(label) for label in self.condition_labels if str(label)),
+        )
+        if self.conditioned_label_likelihoods is not None:
+            object.__setattr__(
+                self,
+                "conditioned_label_likelihoods",
+                {
+                    int(k): {str(lbl): float(v) for lbl, v in mapping.items()}
+                    for k, mapping in self.conditioned_label_likelihoods.items()
+                },
             )
         object.__setattr__(self, "domain_context", dict(self.domain_context))
         object.__setattr__(self, "force_likelihood_update", bool(self.force_likelihood_update))
@@ -541,6 +563,116 @@ class HeterogeneousBeliefTracker:
         """Forced singleton moves carry zero voluntary choice signal."""
         return len(observation.legal_actions) == 1 and not observation.force_likelihood_update
 
+    def _conditioned_lookup(
+        self,
+        observation: ActionObservation,
+        space: ConstraintSpace,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int] | None:
+        """Builds ``(M, clamped_counts, actor_label_ids, k_max)`` for world-conditioned likelihoods.
+
+        Returns ``None`` when conditioning fields are absent or do not overlap ``space``.
+        """
+        table = observation.conditioned_label_likelihoods
+        if not table or not observation.condition_entities or not observation.condition_labels:
+            return None
+        actor_id = observation.actor_id
+        if actor_id not in space.entities:
+            return None
+        cond_cols = [
+            space.entities.index(entity)
+            for entity in observation.condition_entities
+            if entity in space.entities
+        ]
+        cond_label_ids = [
+            space.labels.index(label)
+            for label in observation.condition_labels
+            if label in space.labels
+        ]
+        if not cond_cols or not cond_label_ids:
+            return None
+        k_max = max(0, max(int(k) for k in table))
+        floor = self.likelihood_floor
+        base_map = (
+            observation.strategic_label_likelihoods
+            or observation.public_label_likelihoods
+        )
+        n_labels = len(space.labels)
+        matrix = np.full((k_max + 1, n_labels), floor, dtype=float)
+        last_row: Mapping[str, float] | None = None
+        for k in range(k_max + 1):
+            row_map = table.get(k)
+            if row_map is not None:
+                last_row = row_map
+            effective = row_map if row_map is not None else last_row
+            for l_idx, label in enumerate(space.labels):
+                if effective is not None and label in effective:
+                    val = float(effective[label])
+                elif base_map is not None and label in base_map:
+                    val = float(base_map[label])
+                else:
+                    val = floor
+                matrix[k, l_idx] = max(floor, val)
+        counts = np.isin(space.label_matrix[:, cond_cols], cond_label_ids).sum(axis=1)
+        clamped_counts = np.clip(counts, 0, k_max)
+        actor_col = space.entities.index(actor_id)
+        actor_label_ids = space.label_matrix[:, actor_col]
+        return matrix, clamped_counts, actor_label_ids, k_max
+
+    def _public_conditioned_by_label(
+        self,
+        observation: ActionObservation,
+        matrix: np.ndarray,
+        k_max: int,
+    ) -> np.ndarray:
+        """Marginalizes ``matrix`` strictly over ``self.public_space`` probabilities per actor label."""
+        floor = self.likelihood_floor
+        n_labels = matrix.shape[1]
+        pub_space = self.public_space
+        pub_actor_id = observation.actor_id
+        pub_cond_cols = [
+            pub_space.entities.index(entity)
+            for entity in observation.condition_entities
+            if entity in pub_space.entities
+        ]
+        pub_cond_label_ids = [
+            pub_space.labels.index(label)
+            for label in observation.condition_labels
+            if label in pub_space.labels
+        ]
+        if (
+            pub_actor_id not in pub_space.entities
+            or not pub_cond_cols
+            or not pub_cond_label_ids
+        ):
+            return np.maximum(floor, matrix.mean(axis=0))
+        pub_probs = _world_probabilities(pub_space)
+        pub_counts = np.clip(
+            np.isin(pub_space.label_matrix[:, pub_cond_cols], pub_cond_label_ids).sum(
+                axis=1
+            ),
+            0,
+            k_max,
+        )
+        pub_actor_ids = pub_space.label_matrix[:, pub_space.entities.index(pub_actor_id)]
+        pub_lik = np.maximum(floor, matrix[pub_counts, pub_actor_ids])
+        total_mass = float(np.sum(pub_probs))
+        fallback_mean = (
+            float(np.sum(pub_probs * pub_lik) / total_mass)
+            if total_mass > 0.0
+            else float(np.mean(matrix))
+        )
+        pub_by_label = np.full(n_labels, max(floor, fallback_mean), dtype=float)
+        for l_idx in range(n_labels):
+            mask = pub_actor_ids == l_idx
+            mass = float(np.sum(pub_probs[mask]))
+            if mass > 0.0:
+                pub_by_label[l_idx] = max(
+                    floor, float(np.sum(pub_probs[mask] * pub_lik[mask]) / mass)
+                )
+            else:
+                pub_by_label[l_idx] = max(floor, float(np.mean(matrix[:, l_idx])))
+        return pub_by_label
+
     @staticmethod
     def _intrinsic_diagnosticity(
         observation: ActionObservation, space: ConstraintSpace
@@ -609,7 +741,38 @@ class HeterogeneousBeliefTracker:
             observation.strategic_label_likelihoods
             or observation.public_label_likelihoods
         )
-        if source_likelihoods:
+        cond_lookup = self._conditioned_lookup(observation, space)
+        if cond_lookup is not None:
+            matrix, clamped_counts, actor_label_ids, _k_max = cond_lookup
+            world_lik = np.maximum(
+                self.likelihood_floor, matrix[clamped_counts, actor_label_ids]
+            )
+            probs = _world_probabilities(space)
+            label_likelihoods = {}
+            for l_idx, label in enumerate(labels):
+                mask = actor_label_ids == l_idx
+                mass = float(np.sum(probs[mask]))
+                if mass > 0.0:
+                    label_likelihoods[label] = max(
+                        self.likelihood_floor,
+                        float(np.sum(probs[mask] * world_lik[mask]) / mass),
+                    )
+                else:
+                    label_likelihoods[label] = max(
+                        self.likelihood_floor,
+                        float(np.mean(matrix[:, l_idx])),
+                    )
+            cond_vals = [label_likelihoods[label] for label in labels]
+            if len(cond_vals) >= 2:
+                spread = float(max(cond_vals) - min(cond_vals))
+                total_vals = float(sum(cond_vals))
+                if total_vals > 0.0 and math.isfinite(total_vals):
+                    uniform_p = 1.0 / float(len(cond_vals))
+                    tv_uniform = min(
+                        1.0,
+                        max(0.0, 0.5 * sum(abs((v / total_vals) - uniform_p) for v in cond_vals)),
+                    )
+        elif source_likelihoods:
             label_likelihoods = {
                 label: max(
                     self.likelihood_floor,
@@ -774,6 +937,14 @@ class HeterogeneousBeliefTracker:
         public_mapping = observation.public_label_likelihoods
         strategic_mapping = observation.strategic_label_likelihoods
         floor = self.likelihood_floor
+
+        cond_lookup = self._conditioned_lookup(observation, space)
+        if cond_lookup is not None:
+            matrix, clamped_counts, actor_label_ids, k_max = cond_lookup
+            strategic = np.maximum(floor, matrix[clamped_counts, actor_label_ids])
+            pub_by_label = self._public_conditioned_by_label(observation, matrix, k_max)
+            public = np.maximum(floor, pub_by_label[actor_label_ids])
+            return uniform, public, strategic
 
         if strategic_mapping is not None:
             strategic = np.asarray(
@@ -1137,6 +1308,9 @@ class HeterogeneousBeliefTracker:
                     legal_actions=tuple(str(action) for action in op.legal_actions),
                     public_label_likelihoods=op.public_label_likelihoods,
                     strategic_label_likelihoods=op.strategic_label_likelihoods,
+                    condition_entities=op.condition_entities,
+                    condition_labels=op.condition_labels,
+                    conditioned_label_likelihoods=op.conditioned_label_likelihoods,
                     approval=op.approval,
                     exposure_labels=op.exposure_labels,
                     domain_context=dict(op.domain_context),

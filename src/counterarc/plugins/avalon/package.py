@@ -403,7 +403,7 @@ PACKAGE = EnvironmentPackage(
         ),
     ),
     supports_communication=supports_communication,
-    default_group_space_mode="off",
+    default_group_space_mode="all",
 )
 
 __all__ = [

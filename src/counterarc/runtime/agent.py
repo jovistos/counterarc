@@ -62,7 +62,7 @@ class CounterArcAgent:
         intent_synthesizer: Any | None = None,
         use_llm_for_actions: bool = True,
         fact_predicates: Sequence[str] = (),
-        group_space_mode: str | bool = "off",
+        group_space_mode: str | bool = "all",
         enable_reasoning: bool = True,
     ) -> None:
         self.seat_id = str(seat_id)
