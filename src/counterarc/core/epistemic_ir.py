@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+import re
 from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
 from canonarc.tom import BeliefSpace
@@ -204,12 +205,31 @@ class CommitmentObservedOp(BaseModel):
     summary: str = ""
 
 
+class RelationalClaimOp(BaseModel):
+    """A text-grounded speaker-to-target claim over joint speaker x target beliefs."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    op_kind: Literal["relational_claim"] = "relational_claim"
+    speaker_id: str
+    target_id: str
+    claim_kind: Literal["accuse", "vouch", "include", "exclude"]
+    polarity: Literal["affirm", "deny", "include", "exclude"]
+    target_labels: tuple[str, ...]
+    informed_likelihoods: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    online_informed_likelihoods: dict[str, tuple[float, float]] | None = None
+    uninformed_speaker_labels: tuple[str, ...] = ()
+    scope: Literal["public", "group"] = "public"
+    group_members: tuple[str, ...] = ()
+
+
 BeliefUpdateOp = Annotated[
     ActionLikelihoodOp
     | SubsetConstraintOp
     | SubsetCountLikelihoodOp
     | MarkovTransitionOp
-    | CommitmentObservedOp,
+    | CommitmentObservedOp
+    | RelationalClaimOp,
     Field(discriminator="op_kind"),
 ]
 
@@ -397,6 +417,97 @@ class GoalOption:
     undominated: bool = True
     evidence_entities: tuple[str, ...] = ()
     target_labels: tuple[str, ...] = ()
+    implied_claims: tuple[RelationalClaimOp, ...] = ()
+    fragile_labels: tuple[str, ...] = ()
+
+
+def extract_relational_stances(
+    text: str,
+    *,
+    actor_id: str,
+    entities: Collection[str],
+) -> tuple[tuple[str, str, str], ...]:
+    """Extracts ``(claim_kind, polarity, target_id)`` stances from verified text.
+
+    Reused by both ``CommitmentParser`` and plugins so claim extraction stays
+    domain-agnostic and strictly grounded in the sanitized utterance text.
+    """
+    clean = str(text).strip()
+    if not clean:
+        return ()
+    clauses = [
+        part.strip()
+        for part in re.split(
+            r"[.!?;]+|\b(?:but|however|while|whereas)\b"
+            r"|\band\b(?=\s+(?:i|we|you|they|also|definitely|strongly|now|still|"
+            r"do|don't|won't|will|would|wouldn't|can't|cannot|not|never|"
+            r"support|approve|endorse|trust|vouch|protect|include|put|add|"
+            r"oppose|reject|distrust|accuse|suspect|exclude|leave|keep|remove)\b)",
+            clean,
+            flags=re.I,
+        )
+        if part.strip()
+    ]
+    entity_list = sorted(
+        (str(entity) for entity in entities if str(entity)),
+        key=lambda item: (-len(item), item),
+    )
+    speaker = str(actor_id)
+    results: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for clause in clauses:
+        targets = [
+            entity
+            for entity in entity_list
+            if entity != speaker
+            and re.search(
+                rf"(?<![A-Za-z0-9_]){re.escape(entity)}(?![A-Za-z0-9_])",
+                clause,
+                flags=re.I,
+            )
+        ]
+        if not targets:
+            continue
+        lowered = clause.casefold()
+        matches: list[tuple[str, str]] = []
+        negated_positive = re.search(
+            r"\b(?:won't|will not|wouldn't|would not|do not|don't|cannot|can't|never|not|no longer)\b"
+            r"[\w\s-]{0,24}"
+            r"\b(?:support|approve|trust|vouch|protect|include|put|add|endorse)\b",
+            lowered,
+        )
+        negated_hostile = re.search(
+            r"\b(?:won't|will not|wouldn't|would not|do not|don't|cannot|can't|never|not|no longer)\b"
+            r"[\w\s-]{0,24}"
+            r"\b(?:oppose|reject|distrust|accuse|suspect|exclude|leave out|keep out|remove)\b",
+            lowered,
+        )
+        if negated_positive is not None:
+            if re.search(r"\b(?:include|put|add)\b", lowered):
+                matches.append(("exclude", "exclude"))
+            else:
+                matches.append(("accuse", "deny"))
+        elif negated_hostile is not None:
+            if re.search(r"\b(?:exclude|leave out|keep out|remove)\b", lowered):
+                matches.append(("include", "include"))
+            else:
+                matches.append(("vouch", "affirm"))
+        elif re.search(r"\b(?:oppose|reject|distrust|accuse|suspect)\b", lowered):
+            matches.append(("accuse", "deny"))
+        elif re.search(r"\b(?:exclude|leave out|keep out|remove)\b", lowered):
+            matches.append(("exclude", "exclude"))
+        elif re.search(r"\b(?:include|put|add)\b", lowered):
+            matches.append(("include", "include"))
+        elif re.search(r"\b(?:support|approve|endorse|trust|vouch|protect)\b", lowered):
+            matches.append(("vouch", "affirm"))
+        for target in targets:
+            for claim_kind, polarity in matches:
+                key = (claim_kind, polarity, target)
+                if key in seen:
+                    continue
+                seen.add(key)
+                results.append(key)
+    return tuple(results)
 
 
 # Rebuild so the forward reference from ActionLikelihoodOp resolves.
@@ -424,6 +535,7 @@ __all__ = [
     "PartitionCoordinationSpec",
     "PointLeafSpec",
     "QuotaCoordinationSpec",
+    "RelationalClaimOp",
     "SpeechActSpec",
     "SubsetConstraintOp",
     "SubsetCountLikelihoodOp",
@@ -431,5 +543,6 @@ __all__ = [
     "SubsetThresholdLeafSpec",
     "SubsetZeroGuard",
     "VALID_GROUP_SPACE_MODES",
+    "extract_relational_stances",
     "normalize_group_space_mode",
 ]
