@@ -18,6 +18,7 @@ from .topology import SeatId
 ObservationScope = Literal["public", "group", "chain"]
 StageKind = Literal["sequential", "simultaneous", "chance", "terminal"]
 StageModality = Literal["action", "communication", "joint", "chance", "terminal"]
+CalibrationTiming = Literal["pre_observe", "post_observe", "none"]
 
 
 class ChannelSpec(BaseModel):
@@ -46,6 +47,7 @@ class StageSpec(BaseModel):
     channel: ChannelSpec | None = None
     stimulus: str = ""
     terminal: bool = False
+    calibration_timing: CalibrationTiming = "pre_observe"
     domain_context: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -101,11 +103,14 @@ class SeatOutcome(BaseModel):
     sums: dict[str, float] = Field(default_factory=dict)
     brier_count: int = 0
     brier_sum: float = 0.0
+    side_brier_count: int = 0
+    side_brier_sum: float = 0.0
     log_loss_sum: float = 0.0
     ece: float = 0.0
 
 
 __all__ = [
+    "CalibrationTiming",
     "ChannelSpec",
     "ObservationScope",
     "SeatOutcome",

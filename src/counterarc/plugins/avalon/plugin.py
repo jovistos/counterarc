@@ -185,6 +185,16 @@ class AvalonEnvPlugin:
     def ground_truth_labels(self) -> Mapping[str, str]:
         return self.seat_roles()
 
+    def coarse_ground_truth_labels(self) -> Mapping[str, frozenset[str]]:
+        """Coarse faction/side label sets for binary alignment (Side Brier) scoring."""
+        sides = self.seat_sides()
+        good_set = GOOD_LABELS | frozenset({"good", "resistance"})
+        evil_set = EVIL_LABELS | frozenset({"evil", "spies"})
+        return {
+            seat: (good_set if sides[seat] == "good" else evil_set)
+            for seat in self.seat_ids
+        }
+
     def winner_faction(self) -> str | None:
         if not self.env.done:
             return None
@@ -541,6 +551,7 @@ class AvalonEnvPlugin:
             actor_ids=(leader,),
             action_ids=action_ids,
             terminal=False,
+            calibration_timing="none",
             domain_context={
                 "phase": _PHASE_PROPOSAL,
                 "quest": int(self.env.turn),
@@ -562,6 +573,7 @@ class AvalonEnvPlugin:
             actor_ids=self.seat_ids,
             action_ids=("approve", "reject"),
             terminal=False,
+            calibration_timing="none",
             domain_context={
                 "phase": _PHASE_TEAM_VOTE,
                 "quest": int(self.env.turn),
@@ -583,6 +595,7 @@ class AvalonEnvPlugin:
             actor_ids=team,
             action_ids=("pass", "fail"),
             terminal=False,
+            calibration_timing="post_observe",
             domain_context={
                 "phase": _PHASE_QUEST_VOTE,
                 "quest": int(self.env.turn),
@@ -613,6 +626,7 @@ class AvalonEnvPlugin:
             # The terminal flag is on the action candidate, not the stage: the
             # driver must still call apply() to resolve the identification.
             terminal=False,
+            calibration_timing="none",
             domain_context={
                 "phase": _PHASE_ASSASSINATION,
                 "actors": [assassin],
@@ -648,6 +662,7 @@ class AvalonEnvPlugin:
                         mandatory=True,
                     ),
                     terminal=False,
+                    calibration_timing="none",
                     domain_context={
                         "phase": _PHASE_DISCUSSION,
                         "quest": int(self.env.turn),

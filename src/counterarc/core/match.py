@@ -17,7 +17,7 @@ from typing import Any, cast
 from .calibration import CalibrationEvaluator, CalibrationPoint, GroundTruthTarget
 from .channels import SeatOutcome, StageSpec, TurnDecision
 from .epistemic_ir import ObservationEvent
-from .ports import EpisodeEnv, EpistemicParticipant, TurnContext
+from .ports import CoarseLabelEnv, EpisodeEnv, EpistemicParticipant, TurnContext
 from .topology import SeatId
 
 
@@ -108,6 +108,21 @@ def _ground_truth_targets(env: EpisodeEnv) -> tuple[GroundTruthTarget, ...]:
     return tuple(targets)
 
 
+def _coarse_ground_truth_targets(env: CoarseLabelEnv) -> tuple[GroundTruthTarget, ...]:
+    targets: list[GroundTruthTarget] = []
+    for entity_id, labels in env.coarse_ground_truth_labels().items():
+        if isinstance(labels, str):
+            true_labels = frozenset({str(labels)})
+        else:
+            true_labels = frozenset(str(label) for label in labels)
+        if not true_labels:
+            continue
+        targets.append(
+            GroundTruthTarget(entity_id=str(entity_id), true_labels=true_labels)
+        )
+    return tuple(targets)
+
+
 def _attach_calibration(trace: Any, points: tuple[CalibrationPoint, ...]) -> Any:
     """Attaches per-step calibration points to a dataclass trace when it supports them."""
     if trace is None or not points or not is_dataclass(trace):
@@ -167,6 +182,27 @@ def drive_match(
     communication_stages_seen = 0
     mandatory_comm_stages_by_seat: dict[str, int] = {seat: 0 for seat in participants}
     evaluator = CalibrationEvaluator() if record_calibration else None
+    side_evaluator = (
+        CalibrationEvaluator()
+        if record_calibration and isinstance(env, CoarseLabelEnv)
+        else None
+    )
+
+    def _score_calibration(step: int) -> None:
+        if evaluator is not None:
+            targets = _ground_truth_targets(env)
+            if targets:
+                for seat in participants:
+                    view = agents[seat].belief_view()
+                    if view is not None:
+                        evaluator.evaluate_step(step, view, targets)
+        if side_evaluator is not None and isinstance(env, CoarseLabelEnv):
+            coarse_targets = _coarse_ground_truth_targets(env)
+            if coarse_targets:
+                for seat in participants:
+                    view = agents[seat].belief_view()
+                    if view is not None:
+                        side_evaluator.evaluate_step(step, view, coarse_targets)
 
     for seat in participants:
         agents[seat].initialize_epistemics(env.epistemic_seed(seat))
@@ -184,6 +220,8 @@ def drive_match(
 
     stage_count = 0
     steps_completed = 0
+    saw_deferred_calibration = False
+    saw_post_observe_calibration = False
     termination_reason = "terminated"
     while True:
         stage = env.current_stage()
@@ -354,22 +392,29 @@ def drive_match(
                 group_utterances_by_seat.setdefault(actor, []).append(text)
 
         # Score predictive beliefs *before* ingesting the current stage's
-        # observation batch so revealed labels never get scored against
-        # hindsight/post-drift posteriors (proper scoring rule).
-        if evaluator is not None:
-            targets = _ground_truth_targets(env)
-            if targets:
-                for seat in participants:
-                    view = agents[seat].belief_view()
-                    if view is not None:
-                        evaluator.evaluate_step(int(stage.step), view, targets)
+        # observation batch when calibration_timing == "pre_observe" (default),
+        # so revealed labels never get scored against hindsight posteriors.
+        if stage.calibration_timing == "pre_observe":
+            _score_calibration(int(stage.step))
+        elif stage.calibration_timing == "none":
+            saw_deferred_calibration = True
 
         for seat in participants:
             visible = observations_for_seat(events, seat)
             if visible:
                 agents[seat].observe(visible)
 
+        if stage.calibration_timing == "post_observe":
+            saw_post_observe_calibration = True
+            _score_calibration(int(stage.step))
+
         steps_completed += 1
+
+    # If an environment defers calibration to post-observe resolution stages
+    # and the match terminated before any such stage occurred, score the final
+    # predictive beliefs once so calibration is never silently empty.
+    if saw_deferred_calibration and not saw_post_observe_calibration:
+        _score_calibration(int(steps_completed))
 
     raw_outcomes = dict(env.seat_outcomes())
     final_ground_truth = dict(env.ground_truth_labels())
@@ -381,15 +426,24 @@ def drive_match(
         outcome = raw_outcomes[seat]
         if evaluator is not None:
             summary = evaluator.summary(seat)
+            side_summary = (
+                side_evaluator.summary(seat) if side_evaluator is not None else None
+            )
             outcome = outcome.model_copy(
                 update={
                     "brier_count": int(outcome.brier_count) + int(summary.brier_count),
                     "brier_sum": float(outcome.brier_sum) + float(summary.brier_sum),
+                    "side_brier_count": int(outcome.side_brier_count)
+                    + (int(side_summary.brier_count) if side_summary is not None else 0),
+                    "side_brier_sum": float(outcome.side_brier_sum)
+                    + (float(side_summary.brier_sum) if side_summary is not None else 0.0),
                     "log_loss_sum": float(outcome.log_loss_sum) + float(summary.log_loss_sum),
                     "ece": float(summary.ece),
                 }
             )
             points = evaluator.points_for(seat)
+            if not points and side_evaluator is not None:
+                points = side_evaluator.points_for(seat)
             points_by_seat[seat] = points
         seat_outcomes[seat] = outcome
         agents[seat].finish_match(outcome)

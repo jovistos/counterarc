@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from .engine import AvalonBasicConfig, AvalonGameEnvironment
@@ -567,8 +568,94 @@ __all__ = [
 
 # -- EpistemicParticipant v2 adapters used by the universal match driver ----
 from counterarc.core.channels import StageSpec, TurnDecision, UtteranceSubmission  # noqa: E402
-from counterarc.core.epistemic_ir import ActionCandidate, ObservationEvent  # noqa: E402
+from counterarc.core.epistemic_ir import ActionCandidate, BeliefView, ObservationEvent  # noqa: E402
+from counterarc.core.llm import LLMClient  # noqa: E402
 from counterarc.core.ports import BaseParticipantMixin, TurnContext  # noqa: E402
+
+_GOOD_SIDE_LABELS: frozenset[str] = frozenset(
+    {"Merlin", "Percival", "Servant", "good", "resistance"}
+)
+_EVIL_SIDE_LABELS: frozenset[str] = frozenset(
+    {"Assassin", "Morgana", "Mordred", "Oberon", "Minion", "evil", "spies"}
+)
+
+
+class _BinarySideBeliefView:
+    """Lightweight read-only ``BeliefView`` over binary Good/Evil seat marginals."""
+
+    def __init__(self, focal_id: str, good_probs: Mapping[str, float]) -> None:
+        self.focal_id = str(focal_id)
+        self._good_probs: dict[str, float] = {
+            str(seat): max(0.0, min(1.0, float(prob)))
+            for seat, prob in good_probs.items()
+        }
+
+    @classmethod
+    def from_side_probs(
+        cls, focal_id: str, probs: Sequence[float]
+    ) -> _BinarySideBeliefView:
+        return cls(
+            focal_id,
+            {f"seat_{index}": float(prob) for index, prob in enumerate(probs)},
+        )
+
+    def marginals(self, space: str = "focal") -> dict[str, dict[str, float]]:
+        _ = space
+        return {
+            seat: {"good": prob, "evil": 1.0 - prob}
+            for seat, prob in self._good_probs.items()
+        }
+
+    def group_marginals(
+        self, target_labels: Collection[str], *, space: str = "focal"
+    ) -> dict[str, float]:
+        _ = space
+        targets = {str(label) for label in target_labels}
+        has_good = bool(targets & _GOOD_SIDE_LABELS)
+        has_evil = bool(targets & _EVIL_SIDE_LABELS)
+        if has_good and has_evil:
+            return {seat: 1.0 for seat in self._good_probs}
+        if has_good:
+            return dict(self._good_probs)
+        if has_evil:
+            return {seat: 1.0 - prob for seat, prob in self._good_probs.items()}
+        return {seat: 0.0 for seat in self._good_probs}
+
+    def prob_subset_count(
+        self,
+        entities: Sequence[str],
+        target_labels: Collection[str],
+        *,
+        min_count: int = 0,
+        max_count: int | None = None,
+        space: str = "focal",
+    ) -> float:
+        gm = self.group_marginals(target_labels, space=space)
+        dp = [1.0]
+        for entity in entities:
+            p = max(0.0, min(1.0, float(gm.get(str(entity), 0.0))))
+            next_dp = [0.0] * (len(dp) + 1)
+            for count, weight in enumerate(dp):
+                next_dp[count] += weight * (1.0 - p)
+                next_dp[count + 1] += weight * p
+            dp = next_dp
+        upper = len(dp) - 1 if max_count is None else min(int(max_count), len(dp) - 1)
+        lower = max(0, int(min_count))
+        if lower > upper:
+            return 0.0
+        return max(0.0, min(1.0, sum(dp[lower : upper + 1])))
+
+    def entropies(self) -> dict[str, float]:
+        if not self._good_probs:
+            return {"public": 0.0, "focal": 0.0}
+        total = 0.0
+        for prob in self._good_probs.values():
+            if 0.0 < prob < 1.0:
+                total += -(
+                    prob * math.log2(prob) + (1.0 - prob) * math.log2(1.0 - prob)
+                )
+        mean_h = total / float(len(self._good_probs))
+        return {"public": mean_h, "focal": mean_h}
 
 
 def _stage_phase(stage: StageSpec) -> str:
@@ -703,6 +790,11 @@ class NaiveAgentParticipant(BaseParticipantMixin):
                     )
         self.opponent.history = list(self.transcript[-32:])
 
+    def belief_view(self) -> BeliefView:
+        return _BinarySideBeliefView.from_side_probs(
+            self.participant_id, self.opponent.get_believed_sides()
+        )
+
     def decide(
         self,
         stage: StageSpec,
@@ -729,6 +821,7 @@ class FlatTranscriptAgentParticipant(BaseParticipantMixin):
     ) -> None:
         self.opponent = opponent
         self.participant_id = participant_id or f"seat_{opponent.seat}"
+        self._cached_belief_view: _BinarySideBeliefView | None = None
 
     @classmethod
     def for_seat(
@@ -744,10 +837,40 @@ class FlatTranscriptAgentParticipant(BaseParticipantMixin):
             participant_id=participant_id,
         )
 
+    def _prior_belief_view(self) -> _BinarySideBeliefView:
+        probs = [
+            0.5 if side == -1 else float(side) for side in self.opponent.player_sides
+        ]
+        return _BinarySideBeliefView.from_side_probs(self.participant_id, probs)
+
+    def _refresh_belief_view(self) -> None:
+        client = self.opponent.client
+        if client is None or (
+            isinstance(client, LLMClient)
+            and bool(client.is_stub)
+            and client.stub_responder is None
+        ):
+            self._cached_belief_view = self._prior_belief_view()
+            return
+        probs = self.opponent.get_believed_sides()
+        self._cached_belief_view = _BinarySideBeliefView.from_side_probs(
+            self.participant_id, probs
+        )
+
+    def belief_view(self) -> BeliefView:
+        if self._cached_belief_view is None:
+            self._cached_belief_view = self._prior_belief_view()
+        return self._cached_belief_view
+
     def observe(self, events: Sequence[ObservationEvent]) -> None:
+        quest_resolved = False
         for event in events:
             if event.scope == "public" and event.summary:
                 self.opponent.observe_public_text(event.summary)
+            if event.kind == "quest_outcome":
+                quest_resolved = True
+        if quest_resolved:
+            self._refresh_belief_view()
 
     def decide(
         self,

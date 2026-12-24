@@ -140,7 +140,12 @@ def _build_embedder(provider: str, embedder_model: str | None) -> Any | None:
 def load_genome(source: str | Path) -> HarnessGenome:
     """Loads ``gen0``, a candidate/archive directory, or a JSON genome file."""
     text = str(source)
-    if text.strip().lower() in {"gen0", "gen-0", "seed"}:
+    if text.strip().lower() in {
+        "gen0",
+        "gen-0",
+        "seed",
+        GEN0_GENOME.genome_id.strip().lower(),
+    }:
         return GEN0_GENOME
     path = Path(source)
     if path.is_dir():

@@ -50,6 +50,8 @@ class PopulationAggregate:
     sums: Mapping[str, float] = field(default_factory=dict)
     brier_count: int = 0
     brier_sum: float = 0.0
+    side_brier_count: int = 0
+    side_brier_sum: float = 0.0
     log_loss_sum: float = 0.0
 
     def __post_init__(self) -> None:
@@ -82,6 +84,12 @@ class PopulationAggregate:
             sums=sums,
             brier_count=sum(int(outcome.brier_count) for outcome in outcomes),
             brier_sum=sum(float(outcome.brier_sum) for outcome in outcomes),
+            side_brier_count=sum(
+                int(outcome.side_brier_count) for outcome in outcomes
+            ),
+            side_brier_sum=sum(
+                float(outcome.side_brier_sum) for outcome in outcomes
+            ),
             log_loss_sum=sum(float(outcome.log_loss_sum) for outcome in outcomes),
         )
 
@@ -105,6 +113,8 @@ class PopulationAggregate:
             sums=sums,
             brier_count=self.brier_count + other.brier_count,
             brier_sum=self.brier_sum + other.brier_sum,
+            side_brier_count=self.side_brier_count + other.side_brier_count,
+            side_brier_sum=self.side_brier_sum + other.side_brier_sum,
             log_loss_sum=self.log_loss_sum + other.log_loss_sum,
         )
 
@@ -121,8 +131,18 @@ class PopulationAggregate:
         return self.normalized_utility_sum / self.games if self.games else 0.0
 
     @property
+    def side_brier_score(self) -> float | None:
+        return (
+            self.side_brier_sum / self.side_brier_count
+            if self.side_brier_count
+            else None
+        )
+
+    @property
     def brier_score(self) -> float | None:
-        return self.brier_sum / self.brier_count if self.brier_count else None
+        if self.brier_count:
+            return self.brier_sum / self.brier_count
+        return self.side_brier_score
 
     @property
     def brier_calibration(self) -> float | None:
@@ -163,6 +183,7 @@ class PopulationAggregate:
             "counters": dict(self.counters),
             "sums": dict(self.sums),
             "brier_score": self.brier_score,
+            "side_brier_score": self.side_brier_score,
             "brier_calibration": self.brier_calibration,
             "log_loss": self.log_loss,
             "clean_speech_rate": self.clean_speech_rate,
