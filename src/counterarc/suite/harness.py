@@ -58,6 +58,7 @@ class BenchmarkSuite:
         actor_concurrency: int | None = None,
         best_of_n: int = 1,
         group_space_mode: str | bool | None = None,
+        enable_claim_updates: bool = True,
         use_llm_for_actions: bool = True,
         enable_observer_probe: bool = False,
         archive: Any | None = None,
@@ -83,6 +84,7 @@ class BenchmarkSuite:
             if group_space_mode is not None
             else package.default_group_space_mode
         )
+        self.enable_claim_updates = bool(enable_claim_updates)
         self.use_llm_for_actions = bool(use_llm_for_actions)
         self.enable_observer_probe = bool(enable_observer_probe)
         self.archive = archive
@@ -97,7 +99,7 @@ class BenchmarkSuite:
         self._league_genomes: dict[str, HarnessGenome] = {}
         self._league_loaded = False
         self._deal_cache: dict[
-            tuple[str, str, str, int, bool, int, str], DealEvaluationResult
+            tuple[str, str, str, int, bool, int, str, bool], DealEvaluationResult
         ] = {}
         self._deal_cache_hits: int = 0
 
@@ -126,6 +128,7 @@ class BenchmarkSuite:
             fact_predicates=epistemic_seed.fact_predicates,
             best_of_n=self.best_of_n,
             group_space_mode=self.group_space_mode,
+            enable_claim_updates=self.enable_claim_updates,
             use_llm_for_actions=self.use_llm_for_actions,
         )
 
@@ -318,6 +321,7 @@ class BenchmarkSuite:
                 bool(self.use_llm_for_actions),
                 int(self.best_of_n),
                 str(self.group_space_mode),
+                bool(self.enable_claim_updates),
             )
             cached = self._deal_cache.get(cache_key)
             if cached is not None:

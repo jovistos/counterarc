@@ -26,7 +26,7 @@ from canonarc.models import (
 from counterarc.core.epistemic_ir import ActionCandidate, GoalOption
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float
 
-from .belief_tracker import HeterogeneousBeliefTracker, belief_shift
+from .belief_tracker import HeterogeneousBeliefTracker, UtterancePreview, belief_shift
 from .planner import PlanningResult, SpeculativeSignalingPlanner
 
 
@@ -72,6 +72,7 @@ class PersuasionBrief:
     discourse_posture: DiscoursePosture = field(default_factory=DiscoursePosture)
     focal_audience_divergence: float = 0.0
     max_observer_shift: float = 0.0
+    goal_metrics: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
 
 
 class CrediblePersuasionFramer:
@@ -119,7 +120,47 @@ class CrediblePersuasionFramer:
             undominated=goal.undominated,
             evidence_entities=goal.evidence_entities,
             target_labels=goal.target_labels,
+            implied_claims=goal.implied_claims,
+            fragile_labels=goal.fragile_labels,
         )
+
+    def _preview_goal(
+        self,
+        goal: GoalOption,
+        *,
+        audience_space: str = "public",
+        plausibility_weight: float = 0.55,
+        observer_penalty: float = 1.5,
+        lock_in_weight: float = 0.35,
+    ) -> tuple[UtterancePreview | None, dict[str, float]]:
+        if not goal.implied_claims:
+            plaus = float(goal.public_plausibility)
+            util = float(plausibility_weight) * plaus
+            return None, {
+                "persuasion_utility": util,
+                "expected_audience_shift": 0.0,
+                "identification_delta": 0.0,
+                "lock_in_cost": 0.0,
+            }
+        preview = self.tracker.preview_utterance(
+            goal.implied_claims,
+            fragile_labels=goal.fragile_labels,
+            audience_space=audience_space,
+        )
+        lock_in_cost = 0.15 * float(len(goal.implied_claims))
+        w_plaus = clamp(plausibility_weight, 0.0, 1.0)
+        persuasion_utility = (
+            w_plaus * float(preview.public_plausibility)
+            + (1.0 - w_plaus) * float(preview.audience_alignment_delta)
+            - float(observer_penalty) * float(preview.identification_delta)
+            - float(lock_in_weight) * lock_in_cost
+        )
+        return preview, {
+            "persuasion_utility": float(persuasion_utility),
+            "expected_audience_shift": float(preview.audience_alignment_delta),
+            "identification_delta": float(preview.identification_delta),
+            "lock_in_cost": float(lock_in_cost),
+        }
 
     def select_goal(
         self,
@@ -127,15 +168,33 @@ class CrediblePersuasionFramer:
         *,
         priority_scores: Mapping[str, float] | None = None,
         plausibility_weight: float = 0.55,
+        goal_metrics: Mapping[str, Mapping[str, float]] | None = None,
+        observer_shift_penalty: float = 0.5,
+        lock_in_weight: float = 0.35,
     ) -> tuple[GoalOption | None, tuple[GoalOption, ...]]:
         scores = dict(priority_scores or {})
+        metrics_map = dict(goal_metrics or {})
         weight = clamp(plausibility_weight, 0.0, 1.0)
+        beta_obs = max(0.0, float(observer_shift_penalty) * 2.5)
 
         def score(goal: GoalOption) -> float:
             if goal.goal_id in scores:
-                return float(scores[goal.goal_id])
-            return (1.0 - weight) * float(goal.focal_utility) + weight * float(
-                goal.public_plausibility
+                base = float(scores[goal.goal_id])
+            else:
+                base = (1.0 - weight) * float(goal.focal_utility) + weight * float(
+                    goal.public_plausibility
+                )
+            m = metrics_map.get(goal.goal_id)
+            if m is None or not goal.implied_claims:
+                return base
+            align_delta = float(m.get("expected_audience_shift", 0.0))
+            id_delta = float(m.get("identification_delta", 0.0))
+            lock_in = float(m.get("lock_in_cost", 0.0))
+            return (
+                base
+                + (1.0 - weight) * align_delta
+                - beta_obs * id_delta
+                - float(lock_in_weight) * lock_in
             )
 
         ranked = sorted(
@@ -251,6 +310,7 @@ class CrediblePersuasionFramer:
         recipients: Sequence[str] = (),
         planning: PlanningResult | None = None,
         domain_context: Mapping[str, Any] | None = None,
+        goal_metrics: Mapping[str, Mapping[str, float]] | None = None,
     ) -> tuple[DiscoursePosture, float]:
         divergence = (
             self._audience_shift(audience_space)
@@ -294,6 +354,7 @@ class CrediblePersuasionFramer:
             raw_features = top_plan.metadata.get("domain_features")
             if isinstance(raw_features, Mapping):
                 context = dict(raw_features)
+        metrics_map = dict(goal_metrics or {})
         payload = {
             "focal_audience_divergence": divergence,
             "focal_entropy": focal_entropy,
@@ -313,6 +374,21 @@ class CrediblePersuasionFramer:
                     "undominated": bool(goal.undominated),
                     "focal_utility": float(goal.focal_utility),
                     "public_plausibility": float(goal.public_plausibility),
+                    "persuasion_utility": float(
+                        metrics_map.get(goal.goal_id, {}).get(
+                            "persuasion_utility", goal.public_plausibility
+                        )
+                    ),
+                    "expected_audience_shift": float(
+                        metrics_map.get(goal.goal_id, {}).get(
+                            "expected_audience_shift", 0.0
+                        )
+                    ),
+                    "identification_delta": float(
+                        metrics_map.get(goal.goal_id, {}).get(
+                            "identification_delta", 0.0
+                        )
+                    ),
                 }
                 for goal in options
             ],
@@ -456,6 +532,14 @@ class CrediblePersuasionFramer:
             self._resolve_plausibility(goal, audience_space=audience_space)
             for goal in options
         )
+        goal_previews: dict[str, UtterancePreview | None] = {}
+        goal_metrics: dict[str, dict[str, float]] = {}
+        for goal in resolved_options:
+            preview, metrics = self._preview_goal(
+                goal, audience_space=audience_space
+            )
+            goal_previews[goal.goal_id] = preview
+            goal_metrics[goal.goal_id] = metrics
         if planning is None:
             planning = self.planner.evaluate(
                 candidates,
@@ -472,11 +556,14 @@ class CrediblePersuasionFramer:
             recipients=recipients,
             planning=planning,
             domain_context=domain_context,
+            goal_metrics=goal_metrics,
         )
         focal_goal, ranked = self.select_goal(
             resolved_options,
             priority_scores=posture.goal_priority_scores,
             plausibility_weight=posture.plausibility_weight,
+            goal_metrics=goal_metrics,
+            observer_shift_penalty=posture.observer_shift_penalty,
         )
         top_k = max(1, min(8, 1 + int(round(7.0 * posture.information_density))))
         evidence = self.public_evidence(terms=evidence_terms, limit=top_k)
@@ -489,11 +576,34 @@ class CrediblePersuasionFramer:
         )
         lines = ["Credible persuasion brief:"]
         if focal_goal is not None:
+            win_metrics = goal_metrics.get(focal_goal.goal_id, {})
+            win_id_delta = float(win_metrics.get("identification_delta", 0.0))
+            skipped_high_exposure = any(
+                goal.goal_id != focal_goal.goal_id
+                and float(goal_metrics.get(goal.goal_id, {}).get("identification_delta", 0.0))
+                > win_id_delta + 0.015
+                for goal in resolved_options
+            )
             lines.append(
                 f"Focal goal: {focal_goal.description} "
                 f"(public plausibility {focal_goal.public_plausibility:.2f}, "
                 f"focal utility {focal_goal.focal_utility:.2f})."
             )
+            if win_id_delta < -0.005:
+                lines.append(
+                    "Posture note: taking a confident, publicly grounded stance here shifts "
+                    "scrutiny favorably."
+                )
+            elif skipped_high_exposure:
+                lines.append(
+                    "Posture note: avoid early unsupported accusations or vouches that "
+                    "expose private information; keep remarks grounded in shared public evidence."
+                )
+            elif win_id_delta > 0.015:
+                lines.append(
+                    "Posture note: state claims cautiously and tie them strictly to "
+                    "publicly observed outcomes to limit unnecessary exposure."
+                )
         else:
             lines.append("No undominated focal goal is available; prefer a cautious statement.")
         lines.append(
@@ -538,6 +648,7 @@ class CrediblePersuasionFramer:
             discourse_posture=posture,
             focal_audience_divergence=float(divergence),
             max_observer_shift=float(max_observer_shift),
+            goal_metrics=goal_metrics,
         )
         if record_commitments and commitments:
             self.record_commitments(
