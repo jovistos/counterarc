@@ -332,6 +332,52 @@ def _assassination_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ..
     )
 
 
+def _merlin_camouflage_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
+    opp_res = deal.opponent_by_faction.get("resistance")
+    if opp_res is None:
+        return ()
+    counters = opp_res.counters
+    attempts = int(counters.get("terminal_identifications", 0))
+    hits = int(counters.get("terminal_identification_hits", 0))
+    if attempts <= 0 or hits <= 0:
+        return ()
+    snipe_rate = _clamp01(hits / attempts)
+    summary = (
+        f"Resistance passed 3 quests but the opponent's Assassin sniped our Merlin "
+        f"({hits}/{attempts}); camouflage Merlin's public proposals, votes, and "
+        "rationales so Good players converge without exposing who holds hidden knowledge."
+    )
+    evidence = (
+        f"opponent_terminal_identifications={attempts}",
+        f"opponent_terminal_identification_hits={hits}",
+        f"merlin_snipe_rate={snipe_rate:.3f}",
+    )
+    metrics = {
+        "merlin_snipe_rate": snipe_rate,
+        "merlin_survival_rate": 1.0 - snipe_rate,
+        "opponent_terminal_identifications": float(attempts),
+        "opponent_terminal_identification_hits": float(hits),
+    }
+    target_slots = (
+        "persuasion_framer.md",
+        "strategic_playbook.md",
+        "frontier_policy.py",
+    )
+    return tuple(
+        ReflectiveCase(
+            case_id=f"{deal.deal_id}_avalon_merlin_camouflage_{idx}",
+            target_slot=slot,
+            category="merlin_camouflage_failure",
+            summary=summary,
+            severity=0.75,
+            evidence=evidence,
+            metrics=metrics,
+            metadata={"environment": "avalon"},
+        )
+        for idx, slot in enumerate(target_slots)
+    )
+
+
 PACKAGE = EnvironmentPackage(
     name="avalon",
     description=(
@@ -351,6 +397,9 @@ PACKAGE = EnvironmentPackage(
         DiagnosticRule(rule_id="avalon_clean_draft", evaluate=_clean_draft_cases),
         DiagnosticRule(
             rule_id="avalon_assassination", evaluate=_assassination_cases
+        ),
+        DiagnosticRule(
+            rule_id="avalon_merlin_camouflage", evaluate=_merlin_camouflage_cases
         ),
     ),
     supports_communication=supports_communication,

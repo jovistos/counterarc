@@ -309,7 +309,15 @@ class OptimizationResult:
             if bool(record.metadata.get("feasible", True))
         ]
         if feasible:
-            return max(feasible, key=lambda record: record.score)
+            return max(
+                feasible,
+                key=lambda record: (
+                    round(float(record.score), 9),
+                    round(float(record.metadata.get("train_score", record.score)), 9),
+                    round(sum(float(v) for v in record.objective_scores.values()), 9),
+                    int(record.generation),
+                ),
+            )
         return min(
             self.pareto_front,
             key=lambda record: (
