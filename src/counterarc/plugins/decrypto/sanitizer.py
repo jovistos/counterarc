@@ -76,6 +76,14 @@ def _split_sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE_RE.split(clean) if part.strip()]
 
 
+def _has_parseable_clues(text: str) -> bool:
+    try:
+        parse_hints(text)
+        return True
+    except DecryptoParseError:
+        return False
+
+
 def _safe_replacement_clue(
     index: int,
     *,
@@ -243,15 +251,19 @@ class DecryptoDraftSanitizer:
 
     def sanitize_unconditional(self, draft_text: str) -> str:
         """Defense-in-depth cleanup at the broadcast boundary."""
-        kept: list[str] = []
-        for sentence in _split_sentences(draft_text):
-            if self.contains_secret(sentence):
-                continue
-            kept.append(sentence)
+        sentences = _split_sentences(draft_text)
+        kept = [sentence for sentence in sentences if not self.contains_secret(sentence)]
         cleaned = " ".join(kept).strip()
-        if not cleaned:
+        removed_any = len(kept) < len(sentences)
+        if not cleaned or (
+            (removed_any or _has_parseable_clues(draft_text))
+            and not _has_parseable_clues(cleaned)
+        ):
             repaired = self._try_repair_clue_trio(draft_text)
-            return repaired if repaired is not None else self.fallback
+            if repaired is not None:
+                return repaired
+            if not cleaned:
+                return self.fallback
         return cleaned
 
     def __call__(self, ctx: Any, draft_text: str, scorecard: Any) -> str:
@@ -282,9 +294,16 @@ class DecryptoDraftSanitizer:
             if index not in removed and not self.contains_secret(sentence)
         ]
         result = " ".join(output).strip()
-        if not result:
+        removed_any = len(output) < len(sentences)
+        if not result or (
+            (removed_any or _has_parseable_clues(draft_text))
+            and not _has_parseable_clues(result)
+        ):
             repaired = self._try_repair_clue_trio(draft_text, extra_forbidden=error_spans)
-            return repaired if repaired is not None else self.fallback
+            if repaired is not None:
+                return repaired
+            if not result:
+                return self.fallback
         for span in error_spans:
             if span.casefold() in result.casefold():
                 repaired = self._try_repair_clue_trio(draft_text, extra_forbidden=error_spans)

@@ -620,8 +620,9 @@ class DecryptoEnvPlugin:
                 f"{sheet}\n"
                 f"Round {turn + 1}/{self.env.max_turns} (miscommunications={self.env.miscommunications}/2, "
                 f"interceptions={self.env.interceptions}/2): transmit three concise 1-2 word clues "
-                "in exact code order (e.g., 'My clues are alpha, beta, and gamma.') without "
-                "revealing any secret keyword or digit."
+                "in exact code order. End with 'My clues are alpha, beta, and gamma.' "
+                "(plain 1–2 word clues without quotes or trailing qualifiers, and without "
+                "revealing any secret keyword or digit)."
             ),
             terminal=False,
             domain_context={
