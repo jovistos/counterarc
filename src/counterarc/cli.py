@@ -84,6 +84,16 @@ def _resolve_proposer_max_tokens(raw: int | None) -> int | None:
     return None if value <= 0 else value
 
 
+def _embedder_id(embedder: Any | None) -> str | None:
+    if embedder is None:
+        return None
+    try:
+        value = embedder.embedder_id
+    except AttributeError:
+        return None
+    return str(value) if value is not None else None
+
+
 def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -> LLMClient:
     if not any(
         item is not None
@@ -337,6 +347,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "provider": client.provider,
         "model": client.model,
         "reasoning_effort": client.reasoning_effort,
+        "embedder_model": _embedder_id(suite.embedder),
         **_summary_payload(summary, suite=suite, client=client),
     }
     if args.output:
@@ -668,6 +679,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "opponent_id": opponent,
         "provider": client.provider,
         "model": client.model,
+        "embedder_model": _embedder_id(suite.embedder),
         "split": split,
         "presets": (
             len(report_presets)

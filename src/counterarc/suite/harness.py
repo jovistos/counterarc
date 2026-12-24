@@ -20,7 +20,7 @@ from counterarc.core.genome_schema import (
     ReflectiveCase,
 )
 from counterarc.core.llm import LLMClient
-from counterarc.core.ports import EpisodeEnv, EpistemicParticipant
+from counterarc.core.ports import EmbedderAwareEnv, EpisodeEnv, EpistemicParticipant
 from counterarc.core.topology import SeatId
 from counterarc.critic.postmortem import EpistemicCritic
 from counterarc.league.anti_cipher import FrozenListenerGate
@@ -99,7 +99,7 @@ class BenchmarkSuite:
         self._league_genomes: dict[str, HarnessGenome] = {}
         self._league_loaded = False
         self._deal_cache: dict[
-            tuple[str, str, str, int, bool, int, str, bool], DealEvaluationResult
+            tuple[str, str, str, int, bool, int, str, bool, str], DealEvaluationResult
         ] = {}
         self._deal_cache_hits: int = 0
 
@@ -279,11 +279,15 @@ class BenchmarkSuite:
             genome, opponent_genome=opponent_genome
         )
         def env_factory(preset: Mapping[str, Any], seed: int) -> EpisodeEnv:
-            if self.group_space_mode != "off" and "group_space_mode" not in preset:
-                return self.package.env_factory(
-                    {**preset, "group_space_mode": self.group_space_mode}, seed
-                )
-            return self.package.env_factory(preset, seed)
+            effective_preset = (
+                {**preset, "group_space_mode": self.group_space_mode}
+                if (self.group_space_mode != "off" and "group_space_mode" not in preset)
+                else preset
+            )
+            env = self.package.env_factory(effective_preset, seed)
+            if self.embedder is not None and isinstance(env, EmbedderAwareEnv):
+                env.bind_embedder(self.embedder)
+            return env
 
         executor = ParallelMatchExecutor(
             client=self.client,
@@ -313,6 +317,18 @@ class BenchmarkSuite:
             preset_digest = hashlib.sha256(
                 json.dumps(dict(preset), sort_keys=True, default=str).encode()
             ).hexdigest()[:16]
+            if self.embedder is None:
+                embedder_cache_id = "none"
+            else:
+                try:
+                    raw_embedder_id = self.embedder.embedder_id
+                except AttributeError:
+                    raw_embedder_id = None
+                embedder_cache_id = (
+                    str(raw_embedder_id)
+                    if raw_embedder_id is not None
+                    else type(self.embedder).__qualname__
+                )
             cache_key = (
                 genome_hash,
                 opp_cache_id,
@@ -322,6 +338,7 @@ class BenchmarkSuite:
                 int(self.best_of_n),
                 str(self.group_space_mode),
                 bool(self.enable_claim_updates),
+                embedder_cache_id,
             )
             cached = self._deal_cache.get(cache_key)
             if cached is not None:
