@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -29,10 +29,12 @@ from canonarc.verify import (
 from canonarc.workflows import PreparedTurn, StepRunner
 
 from counterarc.core.channels import ChannelSpec, ObservationScope, SpeechActSpec
+from counterarc.core.epistemic_ir import BeliefUpdateOp
 from counterarc.core.genome_schema import HarnessGenome
 from counterarc.core.llm import LLMClient
 from counterarc.core.ports import DraftSanitizer
 
+from .belief_tracker import HeterogeneousBeliefTracker, SpeechEpistemicAppraisal
 from .memory import CommitmentParser, WorldMemoryAdapter, format_episodes
 from .persuasion import DiscoursePosture, PersuasionBrief
 from .trace import PreflightAttemptTrace, SpeechTurnTrace
@@ -481,6 +483,8 @@ class VerifiedSpeechPipeline:
         brief: PersuasionBrief | None = None,
         speech_scope: ObservationScope = "public",
         group_members: Sequence[str] = (),
+        speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None,
+        belief_tracker: HeterogeneousBeliefTracker | None = None,
     ) -> SpeechOutcome:
         effective_query = query or self._default_query()
         scope: ObservationScope = (
@@ -523,6 +527,21 @@ class VerifiedSpeechPipeline:
             )
             posture_payload["max_observer_shift"] = float(brief.max_observer_shift)
         budget = int(posture.commitment_budget) if brief is not None else 4
+        audience_space = (
+            channel.audience_space_id if channel is not None else "public"
+        )
+        fragile_labels: tuple[str, ...] = ()
+        if brief is not None and brief.focal_goal is not None:
+            fragile_labels = tuple(brief.focal_goal.fragile_labels)
+        elif brief is not None:
+            fragile_labels = tuple(
+                dict.fromkeys(
+                    label
+                    for goal in brief.ranked_goals
+                    for label in goal.fragile_labels
+                )
+            )
+        appraisal_cache: dict[str, SpeechEpistemicAppraisal] = {}
         evaluated: list[tuple[float, _Accepted]] = []
         for accepted in preflight.accepted:
             enriched = self._commitments_for(
@@ -532,10 +551,32 @@ class VerifiedSpeechPipeline:
                 enriched.scorecard.scores.get("epistemic_safety", 1.0)
             )
             observer_shift = 1.0 - epistemic_safety
+            appraisal = SpeechEpistemicAppraisal()
+            if speech_preview_fn is not None and belief_tracker is not None:
+                cached_appraisal = appraisal_cache.get(enriched.text)
+                if cached_appraisal is None:
+                    try:
+                        preview_ops = speech_preview_fn(enriched.text)
+                        cached_appraisal = (
+                            belief_tracker.appraise_speech_ops(
+                                preview_ops,
+                                audience_space=audience_space,
+                                fragile_labels=fragile_labels,
+                            )
+                            if preview_ops
+                            else SpeechEpistemicAppraisal()
+                        )
+                    except (KeyError, TypeError, ValueError):
+                        cached_appraisal = SpeechEpistemicAppraisal()
+                    appraisal_cache[enriched.text] = cached_appraisal
+                appraisal = cached_appraisal
             score = (
                 float(enriched.scorecard.overall_score)
-                - float(posture.observer_shift_penalty) * observer_shift
+                + float(posture.plausibility_weight) * float(appraisal.ally_alignment)
+                - float(posture.observer_shift_penalty)
+                * (observer_shift + float(appraisal.adversary_exposure))
                 - 0.15 * float(enriched.overflow)
+                - (0.25 if enriched.sanitized else 0.0)
             )
             evaluated.append((score, enriched))
         channel_id = (

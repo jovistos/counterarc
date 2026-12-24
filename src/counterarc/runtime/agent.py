@@ -460,6 +460,10 @@ class CounterArcAgent:
         if context.sanitizer is not None:
             self.speech.sanitizer = context.sanitizer
         try:
+            preview_fn = context.speech_preview_fn
+        except AttributeError:
+            preview_fn = None
+        try:
             outcome = self.speech.generate(
                 step,
                 stage_id=stage.stage_id,
@@ -471,6 +475,8 @@ class CounterArcAgent:
                 brief=brief,
                 speech_scope=scope,
                 group_members=group_members,
+                speech_preview_fn=preview_fn,
+                belief_tracker=self.belief_tracker,
             )
         finally:
             self.speech.sanitizer = previous_sanitizer
