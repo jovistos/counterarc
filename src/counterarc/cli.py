@@ -270,6 +270,7 @@ def _build_suite(
         actor_concurrency=args.actor_concurrency,
         best_of_n=args.best_of_n,
         group_space_mode=normalize_group_space_mode(args.group_spaces),
+        enable_claim_updates=not bool(args.disable_claim_updates),
         archive=archive,
         cost_objective=bool(args.cost_objective),
     )
@@ -941,6 +942,12 @@ def _common(parser: argparse.ArgumentParser, envs: Sequence[str]) -> None:
         choices=("off", "own", "all"),
         help="Auxiliary subgroup belief spaces: all (default: own + projected adversary), "
         "own, or off",
+    )
+    parser.add_argument(
+        "--disable-claim-updates",
+        action="store_true",
+        help="Ablation toggle: disable listener RelationalClaimOp belief updates "
+        "while preserving pre-draft utterance previews",
     )
     parser.add_argument(
         "--concurrency",

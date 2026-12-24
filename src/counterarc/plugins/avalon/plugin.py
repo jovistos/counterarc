@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import math
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
@@ -31,11 +32,13 @@ from counterarc.core.epistemic_ir import (
     OutcomeBranchSpec,
     PointLeafSpec,
     QuotaCoordinationSpec,
+    RelationalClaimOp,
     SubsetConstraintOp,
     SubsetCountLikelihoodOp,
     SubsetProbabilityTarget,
     SubsetThresholdLeafSpec,
     SubsetZeroGuard,
+    extract_relational_stances,
 )
 from counterarc.core.topology import GameTopology
 
@@ -1714,6 +1717,80 @@ class AvalonEnvPlugin:
             )
         return ()
 
+    def _build_relational_claim(
+        self,
+        *,
+        speaker_id: str,
+        target_id: str,
+        claim_kind: Literal["accuse", "vouch", "include", "exclude"],
+        polarity: Literal["affirm", "deny", "include", "exclude"],
+    ) -> RelationalClaimOp:
+        """Constructs a mild, role-symmetric RelationalClaimOp (zero hidden state)."""
+        labels, _counts = self._labels_and_counts()
+        is_hostile = claim_kind in {"accuse", "exclude"}
+        target_labels = tuple(sorted(EVIL_LABELS if is_hostile else GOOD_LABELS))
+        # Preview likelihood ratios (1.25 : 0.80 for Merlin, 0.85 : 1.15 for Evil)
+        # preserve full speaker-side exposure sensitivity, while conservative online
+        # ratios (1.10 : 0.91 for Merlin, 0.92 : 1.08 for Evil) prevent cheap-talk
+        # utterances from overriding world-conditioned voting posteriors.
+        informed: dict[str, tuple[float, float]] = {}
+        online_informed: dict[str, tuple[float, float]] = {}
+        uninformed: list[str] = []
+        for label in labels:
+            if label == "Merlin":
+                informed[label] = (1.25, 0.80)
+                online_informed[label] = (1.10, 0.91)
+            elif label in EVIL_LABELS:
+                informed[label] = (0.85, 1.15)
+                online_informed[label] = (0.92, 1.08)
+            else:
+                uninformed.append(label)
+        return RelationalClaimOp(
+            speaker_id=str(speaker_id),
+            target_id=str(target_id),
+            claim_kind=claim_kind,
+            polarity=polarity,
+            target_labels=target_labels,
+            informed_likelihoods=informed,
+            online_informed_likelihoods=online_informed,
+            uninformed_speaker_labels=tuple(sorted(uninformed)),
+            scope="public",
+        )
+
+    def _extract_discussion_claims(
+        self, speaker_id: str, public_text: str
+    ) -> tuple[RelationalClaimOp, ...]:
+        """Extracts RelationalClaimOps strictly from sanitized public speech text."""
+        clean = str(public_text or "").strip()
+        if not clean:
+            return ()
+        normalized = re.sub(
+            rf"\b(?:seat|player)\s+([0-{max(0, self.num_players - 1)}])\b",
+            r"seat_\1",
+            clean,
+            flags=re.I,
+        )
+        stances = extract_relational_stances(
+            normalized,
+            actor_id=str(speaker_id),
+            entities=self.seat_ids,
+        )
+        ops: list[RelationalClaimOp] = []
+        for claim_kind, polarity, target_id in stances:
+            if claim_kind not in {"accuse", "vouch", "include", "exclude"}:
+                continue
+            if polarity not in {"affirm", "deny", "include", "exclude"}:
+                continue
+            ops.append(
+                self._build_relational_claim(
+                    speaker_id=str(speaker_id),
+                    target_id=str(target_id),
+                    claim_kind=claim_kind,  # type: ignore[arg-type]
+                    polarity=polarity,  # type: ignore[arg-type]
+                )
+            )
+        return tuple(ops)
+
     def communication_goals(
         self,
         actor_id: str,
@@ -1726,43 +1803,119 @@ class AvalonEnvPlugin:
             return ()
         actor = str(actor_id)
         marginals = belief_view.marginals("focal") if belief_view is not None else {}
-        others = [seat for seat in self.seat_ids if seat != actor]
-        goals: list[GoalOption] = []
-        ranked_evil = sorted(
-            others,
-            key=lambda s: sum(
-                float(marginals.get(s, {}).get(role, 0.0)) for role in EVIL_LABELS
-            ),
-            reverse=True,
+        public_marginals = (
+            belief_view.marginals("public") if belief_view is not None else {}
         )
-        if ranked_evil:
-            suspect = ranked_evil[0]
-            p_evil = sum(
-                float(marginals.get(suspect, {}).get(role, 0.0)) for role in EVIL_LABELS
+        others = [seat for seat in self.seat_ids if seat != actor]
+        _labels, counts = self._labels_and_counts()
+
+        def _p_evil(marg: Mapping[str, Mapping[str, float]], seat: str) -> float:
+            return sum(float(marg.get(seat, {}).get(role, 0.0)) for role in EVIL_LABELS)
+
+        def _p_good(marg: Mapping[str, Mapping[str, float]], seat: str) -> float:
+            return sum(float(marg.get(seat, {}).get(role, 0.0)) for role in GOOD_LABELS)
+
+        actor_knows_self_evil = _p_evil(marginals, actor) >= 1.0 - 1e-9
+        goals: list[GoalOption] = []
+        suspect: str | None = None
+        ally: str | None = None
+        suspect_plaus = 0.5
+        ally_plaus = 0.5
+
+        if actor_knows_self_evil:
+            fragile: tuple[str, ...] = tuple(sorted(EVIL_LABELS))
+            known_evil_partners = [
+                seat for seat in others if _p_evil(marginals, seat) >= 1.0 - 1e-9
+            ]
+            non_spy_candidates = [
+                seat for seat in others if seat not in known_evil_partners
+            ]
+            accuse_pool = non_spy_candidates if non_spy_candidates else others
+            if accuse_pool:
+                suspect = sorted(
+                    accuse_pool,
+                    key=lambda s: (-_p_evil(public_marginals, s), s),
+                )[0]
+                suspect_plaus = max(
+                    0.15, min(0.95, 0.4 + 0.5 * _p_evil(public_marginals, suspect))
+                )
+            if len(others) >= 2:
+                unburned_partners = [
+                    seat
+                    for seat in known_evil_partners
+                    if seat != suspect and _p_good(public_marginals, seat) >= 0.55
+                ]
+                if unburned_partners:
+                    vouch_pool = unburned_partners
+                else:
+                    good_pool = [seat for seat in non_spy_candidates if seat != suspect]
+                    vouch_pool = (
+                        good_pool if good_pool else [s for s in others if s != suspect]
+                    )
+                if vouch_pool:
+                    ally = sorted(
+                        vouch_pool,
+                        key=lambda s: (-_p_good(public_marginals, s), s),
+                    )[0]
+                    ally_plaus = max(
+                        0.15, min(0.95, 0.35 + 0.55 * _p_good(public_marginals, ally))
+                    )
+        else:
+            fragile = ("Merlin",) if counts.get("Merlin", 0) > 0 else ()
+            ranked_evil = sorted(
+                others,
+                key=lambda s: _p_evil(marginals, s),
+                reverse=True,
             )
+            if ranked_evil:
+                suspect = ranked_evil[0]
+                suspect_plaus = max(
+                    0.15, min(0.95, 0.4 + 0.5 * _p_evil(marginals, suspect))
+                )
+            if len(ranked_evil) >= 2:
+                ally = ranked_evil[-1]
+                ally_plaus = max(
+                    0.15, min(0.95, 0.35 + 0.55 * _p_good(marginals, ally))
+                )
+
+        if suspect is not None:
             goals.append(
                 GoalOption(
                     goal_id=f"accuse_{suspect}",
                     description=f"Raise public scrutiny of {suspect} based on quest and voting record.",
-                    public_plausibility=max(0.15, min(0.95, 0.4 + 0.5 * p_evil)),
+                    public_plausibility=suspect_plaus,
                     focal_utility=0.75,
                     evidence_entities=(suspect,),
                     target_labels=tuple(sorted(EVIL_LABELS)),
+                    implied_claims=(
+                        self._build_relational_claim(
+                            speaker_id=actor,
+                            target_id=suspect,
+                            claim_kind="accuse",
+                            polarity="deny",
+                        ),
+                    ),
+                    fragile_labels=fragile,
                 )
             )
-        if len(ranked_evil) >= 2:
-            ally = ranked_evil[-1]
-            p_good = sum(
-                float(marginals.get(ally, {}).get(role, 0.0)) for role in GOOD_LABELS
-            )
+        if ally is not None:
             goals.append(
                 GoalOption(
                     goal_id=f"vouch_{ally}",
                     description=f"Build consensus supporting {ally} as a reliable teammate.",
-                    public_plausibility=max(0.15, min(0.95, 0.35 + 0.55 * p_good)),
+                    public_plausibility=ally_plaus,
                     focal_utility=0.65,
                     evidence_entities=(ally,),
                     target_labels=tuple(sorted(GOOD_LABELS)),
+                    implied_claims=(
+                        self._build_relational_claim(
+                            speaker_id=actor,
+                            target_id=ally,
+                            claim_kind="vouch",
+                            polarity="affirm",
+                        ),
+                    ),
+                    fragile_labels=fragile,
                 )
             )
         goals.append(
@@ -1771,6 +1924,8 @@ class AvalonEnvPlugin:
                 description="Anchor the proposed team selection to public quest outcomes and vote patterns.",
                 public_plausibility=0.80,
                 focal_utility=0.50,
+                implied_claims=(),
+                fragile_labels=fragile,
             )
         )
         return tuple(goals)
@@ -1780,7 +1935,12 @@ class AvalonEnvPlugin:
         self._metrics[seat]["counters"][key] += int(amount)
 
     def _speech_event(
-        self, decision: TurnDecision, step: int, *, text_override: str | None = None
+        self,
+        decision: TurnDecision,
+        step: int,
+        *,
+        text_override: str | None = None,
+        epistemic_ops: tuple[RelationalClaimOp, ...] = (),
     ) -> ObservationEvent:
         actor = str(decision.actor_id)
         if text_override is not None:
@@ -1799,6 +1959,7 @@ class AvalonEnvPlugin:
             scope="public",
             channel_id="discussion",
             utterance_text=text,
+            epistemic_ops=epistemic_ops,
             metadata={
                 "speaker": actor,
                 "speech": text,
@@ -1824,8 +1985,14 @@ class AvalonEnvPlugin:
                 else ""
             )
             public_text = sanitizer.sanitize_unconditional(raw_text)
+            claim_ops = self._extract_discussion_claims(actor, public_text)
             events.append(
-                self._speech_event(decision, step, text_override=public_text)
+                self._speech_event(
+                    decision,
+                    step,
+                    text_override=public_text,
+                    epistemic_ops=claim_ops,
+                )
             )
             self._record_counter(actor, "speech_actions")
         if not self._discussion_queue:
