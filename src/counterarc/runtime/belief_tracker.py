@@ -153,6 +153,16 @@ class UtterancePreview:
     space_id: str = "public"
 
 
+@dataclass(frozen=True)
+class SpeechEpistemicAppraisal:
+    """Zero-LLM hypothetical appraisal of candidate speech BeliefUpdateOps."""
+
+    ally_alignment: float = 0.0
+    adversary_exposure: float = 0.0
+    public_shift: float = 0.0
+    identification_delta: float = 0.0
+
+
 @dataclass
 class _ManagedGroupSpace:
     """Mutable runtime container keeping a group space's actor states isolated."""
@@ -1978,6 +1988,105 @@ class HeterogeneousBeliefTracker:
             space_id=observer_ids[0],
         )
 
+    def appraise_speech_ops(
+        self,
+        ops: Sequence[BeliefUpdateOp],
+        *,
+        audience_space: str = "public",
+        fragile_labels: Sequence[str] = (),
+    ) -> SpeechEpistemicAppraisal:
+        """Zero-LLM hypothetical appraisal of candidate speech ops on a forked tracker."""
+        if not ops:
+            return SpeechEpistemicAppraisal()
+
+        action_ops = [op for op in ops if isinstance(op, ActionLikelihoodOp)]
+        claim_ops = [op for op in ops if isinstance(op, RelationalClaimOp)]
+        if not action_ops and not claim_ops:
+            return SpeechEpistemicAppraisal()
+
+        forked = self.fork()
+        ally_ids = forked.group_space_ids(role="ally_audience")
+        adv_ids = forked.group_space_ids(role="adversary_observer")
+
+        ally_shift_samples: list[float] = []
+        adv_exposure_total = 0.0
+        pub_shift_total = 0.0
+        for op in action_ops:
+            is_public = op.scope == "public"
+            op_group = () if is_public else tuple(op.group_members)
+            obs = ActionObservation(
+                actor_id=str(op.actor_id),
+                action=str(op.action),
+                legal_actions=tuple(str(action) for action in op.legal_actions),
+                public_label_likelihoods=op.public_label_likelihoods,
+                strategic_label_likelihoods=op.strategic_label_likelihoods,
+                condition_entities=op.condition_entities,
+                condition_labels=op.condition_labels,
+                conditioned_label_likelihoods=op.conditioned_label_likelihoods,
+                approval=op.approval,
+                exposure_labels=op.exposure_labels,
+                domain_context=dict(op.domain_context),
+                public=is_public,
+                group_members=op_group,
+                force_likelihood_update=op.force_likelihood_update,
+            )
+            step_pub_shift = 0.0
+            if is_public:
+                step_pub_shift = float(forked.public_shift(obs))
+                pub_shift_total += step_pub_shift
+            step_ally_shifts = [
+                float(forked.space_shift(space_id, obs))
+                for space_id in ally_ids
+                if _space_receives_scope(
+                    forked.group_space_specs[space_id],
+                    scope=op.scope,
+                    group_members=op_group,
+                )
+            ]
+            if step_ally_shifts:
+                ally_shift = sum(step_ally_shifts) / float(len(step_ally_shifts))
+                if is_public:
+                    ally_shift = max(0.0, ally_shift - step_pub_shift)
+                ally_shift_samples.append(ally_shift)
+            step_adv_exposures = [
+                float(forked.space_exposure_shift(space_id, obs))
+                for space_id in adv_ids
+                if _space_receives_scope(
+                    forked.group_space_specs[space_id],
+                    scope=op.scope,
+                    group_members=op_group,
+                )
+            ]
+            if step_adv_exposures:
+                adv_exposure_total += max(step_adv_exposures)
+            elif is_public:
+                adv_exposure_total += float(forked.self_exposure_shift(obs))
+            forked.observe(obs)
+
+        claim_alignment = 0.0
+        id_delta = 0.0
+        if claim_ops:
+            preview = forked.preview_utterance(
+                claim_ops,
+                fragile_labels=fragile_labels,
+                audience_space=audience_space,
+            )
+            claim_alignment = float(preview.audience_alignment_delta)
+            id_delta = float(preview.identification_delta)
+
+        ally_total = (
+            (sum(ally_shift_samples) / float(len(ally_shift_samples)))
+            if ally_shift_samples
+            else 0.0
+        ) + claim_alignment
+        adv_total = adv_exposure_total + max(0.0, id_delta)
+        return SpeechEpistemicAppraisal(
+            ally_alignment=float(ally_total),
+            adversary_exposure=float(adv_total),
+            public_shift=float(pub_shift_total),
+            identification_delta=float(id_delta),
+        )
+
     def apply_markov_transition(
         self,
         transition_matrix: (
@@ -2256,6 +2365,7 @@ __all__ = [
     "GroupSpaceRole",
     "GroupSpaceSpec",
     "HeterogeneousBeliefTracker",
+    "SpeechEpistemicAppraisal",
     "TrackerBeliefView",
     "TrackerSnapshot",
     "UtterancePreview",

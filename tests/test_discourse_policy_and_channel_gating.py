@@ -454,3 +454,199 @@ def test_discourse_payload_scopes_listeners_and_exposes_context() -> None:
         "phase": "press",
         "recipient": "p1",
     }
+
+
+def test_best_of_n_prefers_clean_draft_over_sanitized_draft(
+    monkeypatch: Any,
+) -> None:
+    pipeline = _pipeline(
+        responder=lambda prompt, system: {"speech": "I follow the public record."}
+    )
+    equal_card = VerificationScorecard(
+        passed=True,
+        overall_score=1.0,
+        scores={"epistemic_safety": 1.0},
+    )
+
+    def fake_preflight(
+        prepared: Any,
+        drafts: Any,
+        query: Any,
+        *,
+        observer_povs: Any,
+    ) -> _PreflightOutcome:
+        _ = (prepared, drafts, query, observer_povs)
+        return _PreflightOutcome(
+            accepted=[
+                _Accepted(
+                    text="Sanitized draft.",
+                    scorecard=equal_card,
+                    attempts=(),
+                    speech_acts=(),
+                    sanitized=True,
+                ),
+                _Accepted(
+                    text="Clean untouched draft.",
+                    scorecard=equal_card,
+                    attempts=(),
+                    speech_acts=(),
+                    sanitized=False,
+                ),
+            ],
+            attempts=[],
+        )
+
+    monkeypatch.setattr(pipeline, "_preflight", fake_preflight)
+    outcome = pipeline.generate(
+        0,
+        stage_id="speech",
+        stimulus="Speak.",
+        channel=ChannelSpec(channel_id="discussion", mandatory=True),
+        candidates=["sanitized", "clean"],
+        brief=_brief(4),
+    )
+    assert outcome.text == "Clean untouched draft."
+    assert outcome.sanitized is False
+
+
+def test_best_of_n_epistemic_reranking_prefers_high_ally_low_adversary_ops() -> None:
+    from canonarc.tom import ConstraintSpace
+
+    from counterarc.core.epistemic_ir import (
+        ActionLikelihoodOp,
+        GroupSpaceSpec,
+        RelationalClaimOp,
+    )
+    from counterarc.runtime.belief_tracker import HeterogeneousBeliefTracker
+
+    entities = ("p0", "p1", "p2")
+    counts = {"role_a": 1, "role_b": 1, "role_c": 1}
+    pub = ConstraintSpace.from_label_counts(entities, counts)
+    focal = ConstraintSpace.from_label_counts(
+        entities, counts, pinned_labels={"p0": ("role_a",)}
+    )
+    ally_space = pub.copy()
+    adv_space = pub.copy()
+    runner = SandboxedSlotRunner(
+        {"likelihood_modulator.py": GEN0_GENOME.slot("likelihood_modulator.py")},
+        expected_functions={"likelihood_modulator.py": "modulate_observation"},
+    )
+    tracker = HeterogeneousBeliefTracker(
+        pub,
+        focal,
+        focal_id="p0",
+        slot_runner=runner,
+        actor_ids=entities,
+        group_spaces=(
+            GroupSpaceSpec(
+                space_id="group:allies",
+                space=ally_space,
+                members=frozenset({"p0", "p1"}),
+                kind="own",
+                role="ally_audience",
+                keep_when_equal=True,
+            ),
+            GroupSpaceSpec(
+                space_id="group:adv",
+                space=adv_space,
+                members=frozenset({"p2"}),
+                kind="projected",
+                role="adversary_observer",
+                keep_when_equal=True,
+            ),
+        ),
+        group_space_mode="all",
+    )
+
+    def preview_action_ops(draft_text: str) -> tuple[ActionLikelihoodOp, ...]:
+        if "leaky" in draft_text:
+            return (
+                ActionLikelihoodOp(
+                    actor_id="p0",
+                    action="speak",
+                    legal_actions=("speak",),
+                    public_label_likelihoods={
+                        "role_a": 0.95,
+                        "role_b": 0.05,
+                        "role_c": 0.05,
+                    },
+                    scope="public",
+                    force_likelihood_update=True,
+                ),
+            )
+        return (
+            ActionLikelihoodOp(
+                actor_id="p0",
+                action="speak",
+                legal_actions=("speak",),
+                public_label_likelihoods={
+                    "role_a": 0.34,
+                    "role_b": 0.33,
+                    "role_c": 0.33,
+                },
+                scope="public",
+                force_likelihood_update=True,
+            ),
+            ActionLikelihoodOp(
+                actor_id="p0",
+                action="speak",
+                legal_actions=("speak",),
+                public_label_likelihoods={
+                    "role_a": 0.90,
+                    "role_b": 0.10,
+                    "role_c": 0.10,
+                },
+                scope="group",
+                group_members=("p0", "p1"),
+                force_likelihood_update=True,
+            ),
+        )
+
+    leaky_appraisal = tracker.appraise_speech_ops(preview_action_ops("leaky"))
+    guarded_appraisal = tracker.appraise_speech_ops(preview_action_ops("guarded"))
+    assert leaky_appraisal.adversary_exposure > guarded_appraisal.adversary_exposure
+    assert leaky_appraisal.ally_alignment == 0.0
+    assert guarded_appraisal.ally_alignment > 0.0
+
+    pipeline = _pipeline(
+        responder=lambda prompt, system: {"speech": "guarded draft"},
+        best_of_n=2,
+    )
+    brief = PersuasionBrief(
+        focal_goal=None,
+        ranked_goals=(),
+        planning=PlanningResult(candidates=(), pruned_action_ids=(), posteriors={}),
+        discourse_posture=DiscoursePosture(
+            plausibility_weight=0.6,
+            commitment_budget=4,
+            observer_shift_penalty=1.0,
+        ),
+    )
+    outcome = pipeline.generate(
+        0,
+        stage_id="speech",
+        stimulus="Speak.",
+        channel=ChannelSpec(channel_id="discussion", mandatory=True),
+        candidates=["leaky draft.", "guarded draft."],
+        brief=brief,
+        speech_preview_fn=preview_action_ops,
+        belief_tracker=tracker,
+    )
+    assert outcome.text == "guarded draft."
+
+    # Verify RelationalClaimOp fragile-label exposure also penalizes risky claims.
+    claim_op = RelationalClaimOp(
+        speaker_id="p0",
+        target_id="p2",
+        claim_kind="accuse",
+        polarity="affirm",
+        target_labels=("role_c",),
+        informed_likelihoods={"role_a": (1.9, 1.1), "role_c": (0.3, 0.5)},
+        uninformed_speaker_labels=("role_b",),
+        scope="public",
+    )
+    claim_appraisal = tracker.appraise_speech_ops(
+        (claim_op,), fragile_labels=("role_a",)
+    )
+    assert claim_appraisal.identification_delta > 0.0
+    assert claim_appraisal.adversary_exposure >= claim_appraisal.identification_delta

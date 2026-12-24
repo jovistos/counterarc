@@ -1791,6 +1791,23 @@ class AvalonEnvPlugin:
             )
         return tuple(ops)
 
+    def preview_speech_ops(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        draft_text: str,
+    ) -> tuple[RelationalClaimOp, ...]:
+        """Translates a candidate discussion draft into standard RelationalClaimOps."""
+        if stage.domain_context.get("phase") != _PHASE_DISCUSSION:
+            return ()
+        team_size = stage.domain_context.get("team_size")
+        sanitizer = AvalonDraftSanitizer(
+            self.num_players,
+            None if team_size is None else int(team_size),
+        )
+        public_text = sanitizer.sanitize_unconditional(draft_text)
+        return self._extract_discussion_claims(str(actor_id), public_text)
+
     def communication_goals(
         self,
         actor_id: str,

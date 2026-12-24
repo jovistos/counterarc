@@ -9,15 +9,21 @@ environment vocabulary.
 from __future__ import annotations
 
 import contextvars
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, is_dataclass, replace
 from typing import Any, cast
 
 from .calibration import CalibrationEvaluator, CalibrationPoint, GroundTruthTarget
 from .channels import SeatOutcome, StageSpec, TurnDecision
-from .epistemic_ir import ObservationEvent
-from .ports import CoarseLabelEnv, EpisodeEnv, EpistemicParticipant, TurnContext
+from .epistemic_ir import BeliefUpdateOp, ObservationEvent
+from .ports import (
+    CoarseLabelEnv,
+    EpisodeEnv,
+    EpistemicParticipant,
+    SpeechPreviewEnv,
+    TurnContext,
+)
 from .topology import SeatId
 
 
@@ -254,16 +260,33 @@ def drive_match(
                     raise ValueError(
                         f"stage {stage.stage_id!r} has no legal actions for actor {actor!r}"
                     )
+                is_comm_stage = (
+                    stage.channel is not None
+                    or stage.modality in {"communication", "joint"}
+                )
                 comm_goals = (
                     tuple(env.communication_goals(actor, stage, belief_view=views[actor]))
-                    if (stage.channel is not None or stage.modality in {"communication", "joint"})
+                    if is_comm_stage
                     else ()
                 )
+                speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None
+                if is_comm_stage and isinstance(env, SpeechPreviewEnv):
+                    def _make_preview_fn(
+                        preview_env: SpeechPreviewEnv,
+                        preview_actor: SeatId,
+                        preview_stage: StageSpec,
+                    ) -> Callable[[str], tuple[BeliefUpdateOp, ...]]:
+                        return lambda draft_text: preview_env.preview_speech_ops(
+                            preview_actor, preview_stage, draft_text
+                        )
+
+                    speech_preview_fn = _make_preview_fn(env, actor, stage)
                 context = TurnContext(
                     step=int(stage.step),
                     participants=participants,
                     sanitizer=env.sanitizer_for(actor, stage),
                     communication_goals=comm_goals,
+                    speech_preview_fn=speech_preview_fn,
                 )
                 legal_ids = {candidate.action_id for candidate in legal}
                 prepared.append((actor, legal, context, legal_ids))

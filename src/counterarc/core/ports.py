@@ -7,13 +7,14 @@ implementing the protocol is the entire contract.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from .channels import SeatOutcome, StageSpec, TurnDecision
 from .epistemic_ir import (
     ActionCandidate,
+    BeliefUpdateOp,
     BeliefView,
     EpistemicSeed,
     GoalOption,
@@ -41,6 +42,7 @@ class TurnContext:
     preferred_action_id: str | None = None
     speech_draft_override: str | None = None
     communication_goals: tuple[GoalOption, ...] = ()
+    speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None
 
 
 @runtime_checkable
@@ -194,15 +196,36 @@ class CompositionalActionEnv(Protocol):
     ) -> Mapping[str, tuple[str, ...]]: ...
 
 
+@runtime_checkable
+class EmbedderAwareEnv(Protocol):
+    """Optional sub-protocol for environments that accept an embedding model."""
+
+    def bind_embedder(self, embedder: Any) -> None: ...
+
+
+@runtime_checkable
+class SpeechPreviewEnv(Protocol):
+    """Optional sub-protocol translating candidate speech into standard belief ops."""
+
+    def preview_speech_ops(
+        self,
+        actor_id: SeatId,
+        stage: StageSpec,
+        draft_text: str,
+    ) -> tuple[BeliefUpdateOp, ...]: ...
+
+
 __all__ = [
     "BaseParticipantMixin",
     "CheckpointableEnv",
     "CoarseLabelEnv",
     "CompositionalActionEnv",
     "DraftSanitizer",
+    "EmbedderAwareEnv",
     "EpisodeEnv",
     "EpistemicParticipant",
     "InfoSetSimulatorEnv",
     "ProjectedFrontierEnv",
+    "SpeechPreviewEnv",
     "TurnContext",
 ]
