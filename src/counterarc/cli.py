@@ -85,6 +85,10 @@ def _resolve_proposer_max_tokens(raw: int | None) -> int | None:
 
 
 def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -> LLMClient:
+    try:
+        proposer_effort = args.proposer_reasoning_effort
+    except AttributeError:
+        proposer_effort = None
     if not any(
         item is not None
         for item in (
@@ -92,6 +96,7 @@ def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -
             args.proposer_model,
             args.proposer_max_tokens,
             args.proposer_base_url,
+            proposer_effort,
         )
     ):
         return player_client
@@ -104,6 +109,7 @@ def _build_proposer_client(args: argparse.Namespace, player_client: LLMClient) -
         effective_model,
         _resolve_proposer_max_tokens(args.proposer_max_tokens),
         base_url=args.proposer_base_url,
+        reasoning_effort=proposer_effort,
         timeout=240.0,
     )
 
@@ -395,7 +401,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
     proposer_max_tokens = _resolve_proposer_max_tokens(args.proposer_max_tokens)
     if proposer_max_tokens is None:
         player_max = int(client.max_tokens or 0)
-        proposer_max_tokens = max(4096, player_max)
+        proposer_max_tokens = max(16384, player_max)
     proposer = MetaHarnessProposer(
         proposer_client,
         archive=archive,
@@ -668,6 +674,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "opponent_id": opponent,
         "provider": client.provider,
         "model": client.model,
+        "reasoning_effort": client.reasoning_effort,
         "split": split,
         "presets": (
             len(report_presets)
@@ -711,6 +718,7 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "proposer": {
             "provider": proposer_client.provider,
             "model": proposer_client.model,
+            "reasoning_effort": proposer_client.reasoning_effort,
             "target_slots": list(target_slots),
             "usage": _usage_dict(proposer_client.usage_by_stage.get("proposal")),
         },
@@ -753,7 +761,7 @@ def _cmd_exploit(args: argparse.Namespace) -> int:
     proposer_max_tokens = _resolve_proposer_max_tokens(args.proposer_max_tokens)
     if proposer_max_tokens is None:
         player_max = int(client.max_tokens or 0)
-        proposer_max_tokens = max(4096, player_max)
+        proposer_max_tokens = max(16384, player_max)
     proposer = MetaHarnessProposer(
         proposer_client,
         archive=archive,
@@ -985,6 +993,12 @@ def _proposer_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--proposer-model", default=None)
     parser.add_argument("--proposer-max-tokens", type=int, default=None)
     parser.add_argument("--proposer-base-url", default=None)
+    parser.add_argument(
+        "--proposer-reasoning-effort",
+        default=None,
+        help="Optional reasoning effort override for MetaHarnessProposer "
+        "(e.g. none, low, medium, high)",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
