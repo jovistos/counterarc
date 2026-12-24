@@ -650,3 +650,15 @@ def test_best_of_n_epistemic_reranking_prefers_high_ally_low_adversary_ops() -> 
     )
     assert claim_appraisal.identification_delta > 0.0
     assert claim_appraisal.adversary_exposure >= claim_appraisal.identification_delta
+
+
+def test_plugins_implement_structural_preview_and_embedder_protocols() -> None:
+    from counterarc.core.ports import EmbedderAwareEnv, SpeechPreviewEnv
+    from counterarc.plugins.avalon.plugin import AvalonEnvPlugin
+    from counterarc.plugins.decrypto.plugin import DecryptoEnvPlugin
+
+    avalon = AvalonEnvPlugin(seed=0)
+    decrypto = DecryptoEnvPlugin(seed=0)
+    assert isinstance(avalon, SpeechPreviewEnv)
+    assert isinstance(decrypto, SpeechPreviewEnv)
+    assert isinstance(decrypto, EmbedderAwareEnv)
