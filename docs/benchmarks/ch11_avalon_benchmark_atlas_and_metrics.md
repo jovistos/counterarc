@@ -7,13 +7,12 @@
 > 3. Distinguish **Binary Alignment Calibration (`Side Brier`)** from **Full Card-Identity Calibration (`4-Role Brier`)** along an intuitive probability-error scale from `0.000` (omniscience) to `0.250` (blind coin-flipping).
 > 4. Synthesize CounterArc's final *Avalon* benchmark results across deterministic (`Naive`) and matched-LLM flat-transcript (`A0`) opponents, seed (`GEN0`) and reflectively evolved (`GEN1`) genomes (`80.0%` vs. `20.0%` on locked holdout), and combinatorial variant scaling from 5 players ($|\Omega| = 60$) to zero-shot 7-player Mordred ($|\Omega| = 1{,}260$).
 
-> [!WARNING]
-> **v2 Architecture & Quarantine Notice (`counterarc 0.2.0`)**: Historical pre-v2 5-slot
-> *Avalon* run JSONs referenced below are **quarantined** under
-> [`runs/legacy_v1/`](../../runs/legacy_v1/). Identifier names have been updated to the
-> canonical v2 6-slot runtime (`SymmetryCoordinator`, `PopulationAggregate`, faction-indexed
-> `candidate_by_faction[...]`). Clean `schema_version: 2` (`sealed_report`) baseline:
-> [`runs/v2_atlas/avalon_gen0_holdout_naive.json`](../../runs/v2_atlas/avalon_gen0_holdout_naive.json).
+> [!NOTE]
+> **v2.1 Live Gated Benchmark Suite (`counterarc 0.2.0`, `schema_version: 2`)**: Validated live
+> `deepseek-flash` `sealed_report` benchmarks passing all 6 `counterarc build-report` integrity gates
+> live under [`runs/v2_live/avalon/`](../../runs/v2_live/avalon/report.md) (Section 11.4A & Table 11.0).
+> Historical pre-v2 5-slot *Avalon* run JSONs (`runs/legacy_v1/`) remain archived for longitudinal
+> v1-vs-v2 and 7-player scaling comparison in Sections 11.4–11.6.
 
 *In social-deduction games of hidden loyalty and open persuasion, a single win-rate percentage hides more than it reveals. Did the Loyal majority lose because they sent saboteurs onto three quests, or because they swept every quest only for their secret seer (**Merlin**) to give away too much in conversation and get assassinated at the final buzzer? Did an agent win because its internal probability beliefs genuinely tracked who was Evil, or because its opponent blundered?*
 
@@ -132,7 +131,44 @@ The remaining five metrics verify *how* an agent conducts itself on every turn�
 
 ---
 
-## 11.4 Final Head-to-Head Benchmark Results (`DeepSeek-Flash`)
+## 11.4A Live v2.1 Gated Benchmark Results, Architectural Ablation, & CoT Offloading (`schema_version: 2`)
+
+Before reviewing the historical v1 baseline series, **Tables 11.0A–11.0C** present the live **`counterarc 0.2.0` (v2.1 6-slot)** `deepseek-flash` benchmark suite on the locked `holdout` split (`6` duplicate `5p_standard` deals = `12` paired games / `30` seat-games per run), verified by [`runs/v2_live/avalon/report.md`](../../runs/v2_live/avalon/report.md) across all **6 automated `counterarc build-report` integrity gates**.
+
+### 1. Gated `sealed_report` Head-to-Head Scorecard (`Gen0` & Evolved `Gen1`)
+
+| Run Artifact (`runs/v2_live/avalon/`) | Genome (`Hash`) | Opp | Effort | `U_norm` (`Paired WR`) | `Good_WR` (`Quest` / `Merlin Surv.`) | `Evil_WR` (`CArc` Snipes) | `Side Brier` (`4-Role`) | `Opp` `Side Brier` | `Delta [95% CI]` | `p (SF / McN)` | `Clean` / `Anti-Cipher` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| [`avalon_gen0_holdout6_a0.json`](../../runs/v2_live/avalon/avalon_gen0_holdout6_a0.json) | `gen0-counterarc` (`b0435c9c04a4`) | `a0` | `none` | **`0.833`** (`83.3%`, `10/12`) | **`83.3%`** (`6/6` / **`83.3%`** `5/6`) | **`83.3%`** (`1/2`, `4` race wins) | **`0.0435`** (`0.1060`) | `0.1736` | **`+0.667 [+0.333, +1.000]`** | `0.1250 / 0.1250` | **`98.6%` / PASS** |
+| [`spikes/avalon_gen0_phase123_v2_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_v2_holdout6_a0.json) | `gen0-counterarc` (`b0435c9c04a4`) | `a0` | `low` | **`0.833`** (`83.3%`, `10/12`) | **`83.3%`** (`6/6` / **`83.3%`** `5/6`) | **`83.3%`** (`3/4` = **`75%`**) | **`0.0189`** (`0.0948`) | `0.0839` | **`+0.667 [+0.333, +1.000]`** | `0.1250 / 0.1250` | **`96.4%` / PASS** |
+| [`avalon_champ_holdout6_a0.json`](../../runs/v2_live/avalon/avalon_champ_holdout6_a0.json) | **`gen0-counterarc-g1-c1`** (`e4493c0dd1f6`) | `a0` | `none` | **`0.700`** (`66.7%`, `8/12`) | **`83.3%`** (`5/6` / **`100%`** `5/5`) | `50.0%` (`0/3`, `3` race wins) | **`0.0492`** (`0.1167`) | `0.2066` | **`+0.333 [+0.000, +0.667]`** | `0.5000 / 0.5000` | **`97.6%` / PASS** |
+| [`avalon_gen0_holdout6_naive.json`](../../runs/v2_live/avalon/avalon_gen0_holdout6_naive.json) | `gen0-counterarc` (`b0435c9c04a4`) | `naive` | `low` | **`0.600`** (`66.7%`, `8/12`) | `33.3%` (`6/6` / `33.3%` `2/6`) | **`100.0%`** (`5/5` = **`100%`**) | **`0.0152`** (`0.0721`) | `0.0793` | **`+0.333 [+0.000, +0.667]`** | `0.5000 / 0.5000` | **`93.2%` / PASS** |
+| [`avalon_champ_holdout6_naive.json`](../../runs/v2_live/avalon/avalon_champ_holdout6_naive.json) | **`gen0-counterarc-g1-c1`** (`e4493c0dd1f6`) | `naive` | `low` | **`0.700`** (`75.0%`, `9/12`) | **`50.0%`** (`5/6` / **`60.0%`** `3/5`) | **`100.0%`** (`4/4` = **`100%`**) | **`0.0204`** (`0.0982`) | `0.0722` | **`+0.500 [+0.167, +0.833]`** | `0.2500 / 0.2500` | **`95.3%` / PASS** |
+
+*Table 11.0A — Gated `schema_version: 2` (`sealed_report`) Avalon benchmarks (`deepseek-flash`). Evolved genome `gen0-counterarc-g1-c1` ([`evolve_a0_v1/champion.json`](../../runs/v2_live/avalon/evolve_a0_v1/champion.json)) mutated `frontier_policy.py`, `leaf_evaluator.py`, and `strategic_playbook.md` in 1 generation (`player=none`, `proposer=low`), passed the Tier-B `FrozenListenerGate` probe (`mean_kl_divergence = 0.0347`), and lifted out-of-sample `vs Naive` utility from `0.600` to **`0.700` (`Delta = +0.500 [+0.167, +0.833]`)** by boosting `Good_WR` from `33.3%` to `50.0%` (`60%` Merlin survival) while preserving `100%` (`6/6`) Evil wins and `100%` (`4/4`) Assassin snipes.*
+
+### 2. Controlled 4-Stage Architectural Ablation (`GEN0_GENOME` Frozen at `b0435c9c04a4` vs. `A0`)
+
+Running the **exact same frozen `GEN0_GENOME`** (`--reasoning-effort low`) across identical `holdout6` deals against matched `deepseek-flash A0` isolates the exact causal contribution of each v2.1 epistemic mechanism:
+
+| Architectural Stage (`runs/v2_live/avalon/`) | Active Epistemic Mechanisms | `U_norm` (`Paired WR`) | `Delta [95% CI]` | `Good_WR` (`Merlin Surv.`) | `Evil_WR` (`CArc` Snipes) | `Side Brier` (`4-Role`) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **Arm 0 — Pre-Upgrade v2.0** ([`pilots/avalon_gen0_pre_phase1_holdout6_a0.json`](../../runs/v2_live/avalon/pilots/avalon_gen0_pre_phase1_holdout6_a0.json)) | Unconditioned marginal action likelihoods, `group_spaces=off` | `0.333` (`41.7%`, `5/12`) | `-0.167 [-0.500, +0.000]` | `0.0%` (`0/6` = `0%`) | `83.3%` (`1/2` = `50%`) | `0.0312` (`0.1037`) |
+| **Arm 1 — Phases 1+2** ([`spikes/avalon_gen0_phase12_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase12_holdout6_a0.json)) | `+ group_spaces=all` + World-Conditioned `ActionLikelihoodOp` + `FragileRoleSurvivalSpec` | `0.533` (`58.3%`, `7/12`) | `+0.167 [+0.000, +0.500]` | `33.3%` (`2/5` = `40%`) | `83.3%` (`3/4` = **`75%`**) | **`0.0156`** (`0.0996`) |
+| **Arm 2 — Phase 3 v1** ([`spikes/avalon_gen0_phase123_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_holdout6_a0.json)) | `+ RelationalClaimOp` + `preview_utterance` *(pre-coalition Spy fix)* | `0.533` (`50.0%`, `6/12`) | `+0.000 [-0.667, +0.667]` | `66.7%` (`4/6` = `66.7%`) | `33.3%` (`2/6` = `33.3%`) | `0.0250` (`0.1035`) |
+| **Arm 3 — Phase 3.1 Final v2.1** ([`spikes/avalon_gen0_phase123_v2_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_v2_holdout6_a0.json)) | `+` Claim-Target Persuasion + Coalition-Aware Spy Goals + Novelty-Attenuated Claims | **`0.833`** (**`83.3%`**, `10/12`) | **`+0.667 [+0.333, +1.000]`** | **`83.3%`** (`5/6` = **`83.3%`**) | **`83.3%`** (`3/4` = **`75%`**) | **`0.0189`** (**`0.0948`**) |
+
+*Table 11.0B — Four-stage controlled ablation on frozen `GEN0_GENOME` (`b0435c9c04a4`). Without editing a single prompt word, coupling votes/proposals to joint team compositions (`Side Brier: 0.0312` $\to$ `0.0156`) + Bayesian inner-product identification shielding across actions (`FragileRoleSurvivalSpec`) and pre-draft speech (`preview_utterance`) lifts `Good_WR` from **`0.0%` $\to$ `83.3%`** (`A0` Assassin held to `1/6 = 16.7%`, below the `33.3%` blind-random floor due to active Servant decoy cover) while maintaining **`83.3%` `Evil_WR` (`75%` CounterArc Assassin accuracy, `0` double-fails vs. `A0`'s `4`)**.*
+
+### 3. Neuro-Symbolic CoT Offloading (`--reasoning-effort low` vs. `none`)
+
+Comparing [`spikes/avalon_gen0_phase123_v2_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_v2_holdout6_a0.json) (`low`) against [`avalon_gen0_holdout6_a0.json`](../../runs/v2_live/avalon/avalon_gen0_holdout6_a0.json) (`none`) on the identical 6 deals demonstrates that CounterArc's symbolic runtime carries the combinatorial deduction load even with **zero LLM chain-of-thought tokens**:
+- **Throughput & Cost**: Disabling player reasoning cuts wall-clock duration **`11.4×`** (`33m 09s` $\to$ **`2m 54s`**), cuts completion tokens **`15.4×`** (`1.46M` $\to$ **`94.8k`**), and reduces run cost **`4.2×`** (`~$0.71` $\to$ **`~$0.17`**).
+- **Zero Win-Rate Degradation vs. `A0` Calibration Collapse**: CounterArc preserves **`U_norm = 0.833` (`83.3%` Good WR, `83.3%` Evil WR, `83.3%` Merlin survival, `0` self-excluding proposals, `98.6%` clean speech, `Anti-Cipher = PASS`)**, whereas flat-transcript **`A0`'s `Side Brier` degrades `2.07×` from `0.0839` to `0.1736`** (and `A0`'s `self_excluding_proposals` jump from `8` to `12`). Even with zero thinking tokens (`0.0435`), CounterArc achieves **`1.93×` lower binary alignment error than `A0` *with* chain-of-thought reasoning (`0.0839`)**!
+
+---
+
+## 11.4 Historical v1 Head-to-Head & Scaling Reference (`runs/legacy_v1/`)
 
 With every metric intuitive and concrete, let us examine CounterArc's final Avalon benchmark results when powered by **`DeepSeek-Flash` (`--reasoning-effort low`)**—a strong reasoning model on which even the flat-transcript `A0` baseline tracks 80-event vote histories and achieves sharp `0.081–0.116` binary alignment calibration.
 
@@ -245,7 +281,13 @@ Reading an imperfect-information benchmark properly requires looking past raw wi
 ## Implementation & Artifact Pointers
 
 - Scorecard aggregation (`win_rate`, `side_brier_score`, `brier_score`, `mcnemar_p`, tactical counters): [`src/counterarc/league/runner.py`](../../src/counterarc/league/runner.py), [`src/counterarc/plugins/avalon/plugin.py`](../../src/counterarc/plugins/avalon/plugin.py)
-- Final `DeepSeek-Flash` benchmark artifacts:
+- Live v2.1 `schema_version: 2` (`sealed_report`) `DeepSeek-Flash` benchmark suite (`6/6` `build-report` gates PASS):
+  - Gated summary report: [`runs/v2_live/avalon/report.md`](../../runs/v2_live/avalon/report.md), [`runs/v2_live/avalon/report.json`](../../runs/v2_live/avalon/report.json)
+  - Seed `GEN0` vs. `A0` (`83.3%` WR, `U_norm = 0.833`, `Delta = +0.667`): [`runs/v2_live/avalon/avalon_gen0_holdout6_a0.json`](../../runs/v2_live/avalon/avalon_gen0_holdout6_a0.json) (`none`), [`runs/v2_live/avalon/spikes/avalon_gen0_phase123_v2_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_v2_holdout6_a0.json) (`low`)
+  - Seed `GEN0` vs. `Naive` (`U_norm = 0.600`, `100%` Spies WR): [`runs/v2_live/avalon/avalon_gen0_holdout6_naive.json`](../../runs/v2_live/avalon/avalon_gen0_holdout6_naive.json)
+  - Evolved `gen0-counterarc-g1-c1` (`U_norm = 0.700`, `Delta = +0.500 [+0.167, +0.833]` vs. `Naive`; `83.3%` Good WR vs. `A0`): [`runs/v2_live/avalon/evolve_a0_v1/champion.json`](../../runs/v2_live/avalon/evolve_a0_v1/champion.json), [`runs/v2_live/avalon/avalon_champ_holdout6_naive.json`](../../runs/v2_live/avalon/avalon_champ_holdout6_naive.json), [`runs/v2_live/avalon/avalon_champ_holdout6_a0.json`](../../runs/v2_live/avalon/avalon_champ_holdout6_a0.json)
+  - Controlled 4-stage architectural ablation artifacts: [`runs/v2_live/avalon/pilots/`](../../runs/v2_live/avalon/pilots/) and [`runs/v2_live/avalon/spikes/`](../../runs/v2_live/avalon/spikes/)
+- Historical pre-v2 (`runs/legacy_v1/`) `DeepSeek-Flash` & 7-player scaling reference artifacts:
   - Evolved `GEN1` vs. `A0` (`80.0%` locked holdout): [`runs/eval_v3_deepseek_flash_low_gen1_holdout5_5p_a0.json`](../../runs/legacy_v1/eval_v3_deepseek_flash_low_gen1_holdout5_5p_a0.json), [`runs/evolve_avalon_v3_deepseek_flash_low/gen1_genome.json`](../../runs/legacy_v1/evolve_avalon_v3_deepseek_flash_low/gen1_genome.json)
   - Seed `GEN0` vs. `A0` (`60.0%–66.7%` across `5p` & `6p`): [`runs/diag_v3_deepseek_flash_low_gen0_crossplay15_5p_a0.json`](../../runs/legacy_v1/diag_v3_deepseek_flash_low_gen0_crossplay15_5p_a0.json), [`runs/evolve_avalon_v3_deepseek_flash_low/archive/candidates/gen_0000_cand_000/metrics_by_seat.json`](../../runs/legacy_v1/evolve_avalon_v3_deepseek_flash_low/archive/candidates/gen_0000_cand_000/metrics_by_seat.json)
   - Seed `GEN0` vs. `Naive` (`75.0%` holdout): [`runs/diag_v2_deepseek_flash_low_gen0_holdout6_naive.json`](../../runs/legacy_v1/diag_v2_deepseek_flash_low_gen0_holdout6_naive.json)
