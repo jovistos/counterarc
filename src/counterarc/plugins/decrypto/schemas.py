@@ -20,19 +20,46 @@ _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)
 _UNCLOSED_THINK_RE = re.compile(r"<think>.*", flags=re.IGNORECASE | re.DOTALL)
 _CODE_PATTERN = re.compile(r"\b([1-4])\s*[-,/\s]\s*([1-4])\s*[-,/\s]\s*([1-4])\b")
 _COMPACT_CODE_PATTERN = re.compile(r"\b([1-4])([1-4])([1-4])\b")
-_COLON_CLUE_PREFIX_RE = re.compile(
-    r"(?:clues?|hints?|in\s+(?:code\s+)?order|transmission)[^:\n]{0,48}:\s*(.+)",
-    flags=re.IGNORECASE | re.DOTALL,
+_EDGE_STRIP_CHARS = " \t\r\n.,;:!?\"'`()[]{}-—–"
+_TRAILING_QUALIFIER_RE = re.compile(
+    r"(?:\s*(?:—|–|--)\s*.*$|\s*\([^)]*\)\s*$|\s*,?\s*\b(?:in\s+(?:that|this|code|exact|strict)\s+order|respectively)\b.*$)",
+    flags=re.IGNORECASE,
 )
-_CLUE_PREFIX_RE = re.compile(
-    r"(?:"
-    r"(?:clues?|hints?)"
-    r"(?:\s*,?\s*(?:for\s+[^,:;.]{1,28}|in\s+(?:code\s+)?order|\(in\s+(?:code\s+)?order\)))*"
-    r"\s*,?\s*(?:are|is|:)\s*:?"
-    r"|(?:brings\s+clues|highlights|points\s+toward|offers|pairs|features|conveys|sends|suggests|reads)"
-    r")\s*(.+)",
-    flags=re.IGNORECASE | re.DOTALL,
+_LEADING_CLUE_NOISE_RE = re.compile(
+    r"^(?:"
+    r"(?:and|or)\s+"
+    r"|(?:clue|hint|slot|position)\s*[1-3abcABC]?[.):-]\s*"
+    r"|[1-3abcABC][.):-]\s*"
+    r"|(?:(?:my|our|the|these|round\s+\d+(?:'s)?)\s+)*(?:three\s+)?(?:clues?|hints?)\s+(?:are|is)\s*:?\s*"
+    r")",
+    flags=re.IGNORECASE,
 )
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])[\"')\]}]?\s+")
+_SENTENCE_END_RE = re.compile(r"[.!?][\"')\]}]?(?:\s|$)")
+_META_CLAUSE_RE = re.compile(
+    r"\b(?:digit\s+[1-4]|round\s+\d+|public\s+record\s+(?:shows|confirms))\b",
+    flags=re.IGNORECASE,
+)
+_PRESENT_CLUE_DECL_RE = re.compile(
+    r"(?:my\s+|our\s+|this\s+round(?:'s)?\s+|round\s+\d+\s+)*"
+    r"(?:three\s+)?(?:clues|hints)"
+    r"(?:[^:;.\!?\n]{0,48})?"
+    r"\b(?:are|is)\s*:?\s*([^.!?\n]+)",
+    flags=re.IGNORECASE,
+)
+_CLUE_COLON_DECL_RE = re.compile(
+    r"(?:my\s+|our\s+|this\s+round(?:'s)?\s+|round\s+\d+\s+)*"
+    r"(?:three\s+)?(?:clues|hints)"
+    r"(?:\s*,?\s*(?:for\s+[^,:;.\n]{1,28}|in\s+(?:code\s+|exact\s+|strict\s+|that\s+|this\s+)?order|\(in\s+(?:code\s+)?order\)))*"
+    r"\s*:\s*([^.!?\n]+)",
+    flags=re.IGNORECASE,
+)
+_BROADCAST_VERB_RE = re.compile(
+    r"(?:brings\s+clues|highlights|points\s+toward|offers|pairs|features|conveys|sends|suggests|reads)"
+    r"\s*:?\s*([^.!?\n]+)",
+    flags=re.IGNORECASE,
+)
+_COLON_CLAUSE_RE = re.compile(r":\s*([^.!?\n]+)")
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")
 
 
@@ -178,19 +205,41 @@ def _extract_json_object(raw: str) -> dict[str, Any] | None:
 
 
 def _clean_hint_phrase(raw: str) -> str:
-    text = str(raw or "").strip().strip(".,;:!?\"'`()[]{}")
-    text = re.sub(
-        r"^(?:and\s+|or\s+|(?:clue|hint|slot|position)\s*[1-3abcABC]?[.):-]\s*|[1-3abcABC][.):-]\s*)",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    ).strip()
+    text = str(raw or "").strip(_EDGE_STRIP_CHARS)
+    for _ in range(4):
+        prev = text
+        text = _TRAILING_QUALIFIER_RE.sub("", text).strip(_EDGE_STRIP_CHARS)
+        text = _LEADING_CLUE_NOISE_RE.sub("", text).strip(_EDGE_STRIP_CHARS)
+        if text == prev:
+            break
     words = _WORD_TOKEN_RE.findall(text)
     if not words:
         return ""
     if len(words) >= 3 and words[0].casefold() in {"a", "an", "the"}:
         words = words[1:]
     return " ".join(words[:2])
+
+
+def _extract_three_hints_from_body(body: str) -> tuple[str, str, str] | None:
+    clause = _SENTENCE_END_RE.split(str(body or "").strip(), maxsplit=1)[0].strip()
+    clause = _TRAILING_QUALIFIER_RE.sub("", clause).strip(_EDGE_STRIP_CHARS)
+    if not clause or _META_CLAUSE_RE.search(clause):
+        return None
+    if "," not in clause and ";" not in clause and "\n" not in clause:
+        return None
+    parts = [
+        part.strip()
+        for part in re.split(r"\s*,\s*and\s+|\s*,\s*|\s*;\s*|\n+", clause)
+        if part.strip()
+    ]
+    if len(parts) == 2 and re.search(r"\band\b", parts[1], re.IGNORECASE):
+        left, right = re.split(r"\band\b", parts[1], maxsplit=1, flags=re.IGNORECASE)
+        parts = [parts[0], left.strip(), right.strip()]
+    cleaned = [_clean_hint_phrase(part) for part in parts]
+    cleaned = [item for item in cleaned if item]
+    if len(cleaned) >= 3:
+        return (cleaned[0], cleaned[1], cleaned[2])
+    return None
 
 
 def parse_hints(raw: str) -> HintsOutput:
@@ -209,32 +258,31 @@ def parse_hints(raw: str) -> HintsOutput:
         if isinstance(obj.get("speech"), str):
             clean = obj["speech"].strip()
 
-    # Check natural-language phrasing, stripping preambles like
-    # "Round 1, my three clues, in order, are: A, B, and C."
-    body = clean
-    colon_match = _COLON_CLUE_PREFIX_RE.search(clean)
-    if colon_match:
-        body = colon_match.group(1).strip()
-    else:
-        prefix_match = _CLUE_PREFIX_RE.search(clean)
-        if prefix_match:
-            body = prefix_match.group(1).strip()
-    body = re.split(r"[.!?](?:\s|$)", body, maxsplit=1)[0].strip()
+    # Build prioritized candidate clauses, preferring the last active clue
+    # declaration over earlier past-tense recaps or stylistic colons.
+    candidates: list[str] = []
+    candidates.extend(
+        match.group(1) for match in reversed(list(_PRESENT_CLUE_DECL_RE.finditer(clean)))
+    )
+    candidates.extend(
+        match.group(1) for match in reversed(list(_CLUE_COLON_DECL_RE.finditer(clean)))
+    )
+    candidates.extend(
+        match.group(1) for match in reversed(list(_BROADCAST_VERB_RE.finditer(clean)))
+    )
+    candidates.extend(
+        match.group(1) for match in reversed(list(_COLON_CLAUSE_RE.finditer(clean)))
+    )
+    candidates.extend(
+        sentence.strip()
+        for sentence in reversed(_SENTENCE_SPLIT_RE.split(clean))
+        if sentence.strip()
+    )
 
-    # Numbered or lettered list: "1: alpha, 2: beta, 3: gamma" or lines
-    if "," in body or ";" in body or "\n" in body:
-        parts = [
-            part.strip()
-            for part in re.split(r"\s*,\s*and\s+|\s*,\s*|\s*;\s*|\n+", body)
-            if part.strip()
-        ]
-        if len(parts) == 2 and re.search(r"\band\b", parts[1], re.IGNORECASE):
-            left, right = re.split(r"\band\b", parts[1], maxsplit=1, flags=re.IGNORECASE)
-            parts = [parts[0], left.strip(), right.strip()]
-        cleaned = [_clean_hint_phrase(part) for part in parts]
-        cleaned = [item for item in cleaned if item]
-        if len(cleaned) >= 3:
-            return HintsOutput(hints=(cleaned[0], cleaned[1], cleaned[2]))
+    for candidate in candidates:
+        parsed_trio = _extract_three_hints_from_body(candidate)
+        if parsed_trio is not None:
+            return HintsOutput(hints=parsed_trio)
 
     raise DecryptoParseError(f"Could not parse 3 Decrypto hints from {raw!r}")
 

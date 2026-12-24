@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 from counterarc.core.channels import (
     StageSpec,
@@ -444,3 +445,127 @@ def test_adversarial_keyword_and_code_leaks_are_sanitized_before_broadcast() -> 
         assert keyword not in joined
     assert "3-1-2" not in joined
     assert agents["encoder"].counters["verification_sanitizations"] >= 1
+
+
+def test_parse_hints_and_sanitizer_handle_all_live_transcript_edge_cases() -> None:
+    # Bug A: quoted clues with commas inside quotes.
+    assert parse_hints('My clues are: "infant," "device," and "resolute."').hints == (
+        "infant",
+        "device",
+        "resolute",
+    )
+    assert parse_hints(
+        "Round 1's public record shows my three clues were read in the wrong order, "
+        'so this time I\'ll anchor each clue to its position explicitly. '
+        'My clues are: "engine," "steadfast," and "newborn."'
+    ).hints == ("engine", "steadfast", "newborn")
+
+    # Bug B: trailing em-dash / en-dash / parenthetical / order qualifiers.
+    assert parse_hints(
+        "For Round 2, my clues are endorsement, limelight, and payoff — in that order."
+    ).hints == ("endorsement", "limelight", "payoff")
+    assert parse_hints(
+        "For Round 3, my clues are stance, dawn, and gap – in code order."
+    ).hints == ("stance", "dawn", "gap")
+    assert parse_hints(
+        "My clues are lantern, compass, and anchor (in exact order)."
+    ).hints == ("lantern", "compass", "anchor")
+
+    # Bug C: multi-sentence past-round recaps, multiple colons, and ledger rows.
+    assert parse_hints(
+        "Round 1's public record shows my clues were calendar, anniversary, and mirror, "
+        "and the decoder's guess swapped the first two positions. "
+        "So this round I'll keep the same three associations in the new order: "
+        "hush, pane, and cycle. Decoder, please read them strictly in the order given."
+    ).hints == ("hush", "pane", "cycle")
+    assert parse_hints(
+        "Round 1's public record shows dream, engine, and infant were read correctly "
+        "in order, so I'll keep the same style: concrete, single-association words. "
+        "My clues are: gearbox, steadfast, and cradle."
+    ).hints == ("gearbox", "steadfast", "cradle")
+    assert parse_hints(
+        "This round I'll keep the same oblique style but sharpen the middle clue's frame: "
+        "my clues are tide, bridge, and compass."
+    ).hints == ("tide", "bridge", "compass")
+    assert parse_hints(
+        "Round 4: my clues are harvest, nod, and stare — in that order. "
+        "Harvest is the anchor; nod and stare are the softer tail. "
+        "I will not reuse any earlier clue word, and I will not restate the digit order "
+        "beyond the clue sequence itself."
+    ).hints == ("harvest", "nod", "stare")
+    assert parse_hints(
+        "Round 3 was read correctly by both seats, so the shape is now public. "
+        "This round I'll rotate fields and keep the first clue the sharpest: "
+        "my clues are swaddle, gearbox, and bylaw."
+    ).hints == ("swaddle", "gearbox", "bylaw")
+    assert parse_hints(
+        "Round 2's miss was a single-position slip: the decoder read my first clue as "
+        "the sunrise slot, but horizon was meant to continue that frame, not repeat it. "
+        "For Round 3, my clues are stance, dawn, and gap — in that order. "
+        "Stance is the position-taking sense, dawn is the first-light sense, and gap is "
+        "the separation sense; none of these repeats a field I used in Rounds 1 or 2."
+    ).hints == ("stance", "dawn", "gap")
+    assert parse_hints(
+        "Round 2's public record shows my second signal was misread, so I'll tighten the "
+        "mapping rather than change style. The public clue sheet now reads: "
+        "digit 1 has poise and nerve; digit 2 has loan and inspection; "
+        "digit 3 has audit and ledger; digit 4 is still blank. "
+        "My Round 3 clues, in code order, are: tally, trust, and pin."
+    ).hints == ("tally", "trust", "pin")
+    assert parse_hints(
+        "Round 1 confirmed the public mapping: outdoor meal, writing fluid, bearing."
+    ).hints == ("outdoor meal", "writing fluid", "bearing")
+    assert parse_hints(
+        "Round 4 clues, in order: quartermaster, mean, and quarry. "
+        "Each is a fresh angle on a different digit group — no reuse of earlier clue "
+        "words or clusters. Note for the record: last round's miss came from ordering, "
+        "not from the clue-to-group mapping, so I am keeping the same mapping discipline "
+        "and only rotating vocabulary."
+    ).hints == ("quartermaster", "mean", "quarry")
+    assert parse_hints(
+        "Round 2 clues, in order: assembly, cloth, sunrise. "
+        "Note that digit 3 has no prior public clue, so assembly is a fresh association; "
+        "cloth and sunrise extend the fabric and dawn entries already on the sheet."
+    ).hints == ("assembly", "cloth", "sunrise")
+
+    # Bug D: multi-sentence draft where sentence 1 is clean rationale and sentence 2
+    # leaks 1 keyword must preserve the 2 clean clues instead of dropping all 3.
+    sanitizer = DecryptoDraftSanitizer(
+        secret_keywords=("airplane", "guitar", "hat", "plant"),
+        secret_code="3-1-2",
+        turn=1,
+    )
+    two_sentence_draft = (
+        "Keeping our shared associations steady for this round. "
+        "My clues are prism, guitar, and voyage."
+    )
+    cleaned_uncond = sanitizer.sanitize_unconditional(two_sentence_draft)
+    assert "guitar" not in cleaned_uncond.casefold()
+    parsed_uncond = parse_hints(cleaned_uncond).hints
+    assert parsed_uncond[0] == "prism"
+    assert parsed_uncond[2] == "voyage"
+    assert parsed_uncond[1] != "guitar"
+
+    scorecard = SimpleNamespace(
+        issues=(
+            SimpleNamespace(
+                severity="error",
+                code="deterministic_pov_leak",
+                span="guitar",
+                evidence={"snippet": "guitar"},
+            ),
+        )
+    )
+    cleaned_call = sanitizer(None, two_sentence_draft, scorecard)
+    assert "guitar" not in cleaned_call.casefold()
+    parsed_call = parse_hints(cleaned_call).hints
+    assert parsed_call[0] == "prism"
+    assert parsed_call[2] == "voyage"
+    assert parsed_call[1] != "guitar"
+
+    # Bug E: hint_transmission stimulus specifies clean final sentence format.
+    env = _env(seed=5)
+    stage = env.current_stage()
+    assert stage is not None
+    assert "End with 'My clues are alpha, beta, and gamma.'" in stage.stimulus
+    assert "without quotes or trailing qualifiers" in stage.stimulus
