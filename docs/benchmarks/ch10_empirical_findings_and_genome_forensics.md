@@ -7,14 +7,16 @@
 > 3. Perform **evolved genome forensics**—reading actual symbolic Python diffs (`likelihood_modulator.py`, `leaf_evaluator.py`) and natural-language protocol diffs (`strategic_playbook.md`) synthesized autonomously from epistemic post-mortems.
 > 4. Articulate the **Base-Model Capacity Co-Adaptation Principle** discovered during zero-shot cross-model genome transfer (`DeepSeek-Flash` $\to$ `Gemma-4-12B`) and explain how `FrozenListenerGate` catches low-entropy templating in practice.
 
-> [!WARNING]
-> **v2 Architecture & Quarantine Notice (`counterarc 0.2.0`)**: This chapter documents
-> the migrated **6-slot** cognitive runtime (`likelihood_modulator.py`, `leaf_evaluator.py`,
+> [!NOTE]
+> **v2.1 Live Gated Benchmark & Forensics Notice (`counterarc 0.2.0`)**: This chapter documents
+> the **6-slot** cognitive runtime (`likelihood_modulator.py`, `leaf_evaluator.py`,
 > `frontier_policy.py`, `discourse_policy.py`, `strategic_playbook.md`, `persuasion_framer.md`).
-> Historical pre-v2 5-slot run artifacts and un-gated GEPA minibatch narratives are
-> **quarantined** under [`runs/legacy_v1/`](../../runs/legacy_v1/) and must not be cited as
-> v2 benchmark results. Validated `schema_version: 2` (`sealed_report`) records live under
-> [`runs/v2_atlas/`](../../runs/v2_atlas/report.md) (see Section 10.6).
+> Live `schema_version: 2` (`sealed_report`) Avalon evaluations, the 4-stage v2.1 architectural
+> ablation, and 6-slot `champion.json` forensics (`gen0-counterarc-g1-c1`) live under
+> [`runs/v2_live/avalon/`](../../runs/v2_live/avalon/report.md) (Section 10.6), alongside the
+> offline deterministic multi-environment atlas under [`runs/v2_atlas/`](../../runs/v2_atlas/report.md).
+> Historical pre-v2 5-slot run artifacts in Sections 10.2–10.5 remain quarantined under
+> [`runs/legacy_v1/`](../../runs/legacy_v1/) for longitudinal reference.
 
 *Chapters 1 through 9 developed CounterArc from first principles—deriving its physical world isolation, dual belief spaces, silent public-hash coordination, two-step signaling shield, verified speech boundary, PSRO equilibrium solver, and archive-grounded reflective proposer. A rigorous graduate treatment, however, cannot stop at elegant equations and architectural diagrams. We must put the system on the bench and ask four empirical questions:*
 
@@ -221,12 +223,32 @@ Chapter 10 grounded CounterArc's theoretical architecture in concrete forensic e
 
 ---
 
-## 10.6 Clean v2 (`counterarc 0.2.0`) Gated Baseline & Legacy Quarantine
+## 10.6 Clean v2.1 (`counterarc 0.2.0`) Gated Benchmarks, Live Avalon Ablations, & 6-Slot Forensics
 
 > [!NOTE]
-> All pre-v2 5-slot run JSONs and archives have been quarantined under `runs/legacy_v1/`. Every new artifact written by `counterarc` carries `"schema_version": 2`, full 6-slot canonical `"genome_hash"`, and `"split"` provenance (`train | select | sealed_report`), and passes through the 6 hard gates in `counterarc build-report` (`scripts/generate_benchmark_tables.py`).
+> All pre-v2 5-slot run JSONs and archives are quarantined under `runs/legacy_v1/`. Every v2 artifact carries `"schema_version": 2`, full 6-slot canonical `"genome_hash"`, and `"split"` provenance (`train | select | sealed_report`), and passes all 6 hard integrity gates in `counterarc build-report` (`scripts/generate_benchmark_tables.py`).
 
-### Offline Deterministic v2 (`--provider stub`, `sealed_report` Holdout)
+### 1. Live `DeepSeek-Flash` Avalon `sealed_report` Table ([`runs/v2_live/avalon/report.md`](../../runs/v2_live/avalon/report.md))
+
+| Env | Genome | Hash | Opp | Provider | Split | U_norm | Delta Ref | Delta [95% CI] | p (SF / McN) | Anti-Cipher | Fallback |
+| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- | --- | --- | :---: | ---: |
+| `avalon` | `gen0-counterarc` | `b0435c9c04a4` | `a0` | `deepseek` | `sealed_report` | **0.833** | `vs a0` | **`+0.667 [+0.333, +1.000]`** | `0.1250 / 0.1250` | **PASS** | `0.000` |
+| `avalon` | `gen0-counterarc` | `b0435c9c04a4` | `naive` | `deepseek` | `sealed_report` | **0.600** | `vs naive` | **`+0.333 [+0.000, +0.667]`** | `0.5000 / 0.5000` | **PASS** | `0.000` |
+| `avalon` | **`gen0-counterarc-g1-c1`** | `e4493c0dd1f6` | `naive` | `deepseek` | `sealed_report` | **0.700** | `vs naive` | **`+0.500 [+0.167, +0.833]`** | `0.2500 / 0.2500` | **PASS** | `0.000` |
+| `avalon` | **`gen0-counterarc-g1-c1`** | `e4493c0dd1f6` | `a0` | `deepseek` | `sealed_report` | **0.700** | `vs a0` | **`+0.333 [+0.000, +0.667]`** | `0.5000 / 0.5000` | **PASS** | `0.000` |
+
+- **4-Stage v2.1 Epistemic Ablation (`GEN0_GENOME` Frozen at `b0435c9c04a4` vs. `A0`, `holdout6`, `--reasoning-effort low`)**:
+  1. *Pre-upgrade v2.0 (`group_spaces=off`)* ([`pilots/avalon_gen0_pre_phase1_holdout6_a0.json`](../../runs/v2_live/avalon/pilots/avalon_gen0_pre_phase1_holdout6_a0.json)): `U_norm = 0.333`, `Good_WR = 0.0%` (`0/6` Merlin survival), `Evil_WR = 83.3%`, `Side Brier = 0.0312`, `4-Role Brier = 0.1037`.
+  2. *Phases 1+2 (`group_spaces=all` + World-Conditioned `ActionLikelihoodOp` + `FragileRoleSurvivalSpec`)* ([`spikes/avalon_gen0_phase12_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase12_holdout6_a0.json)): `U_norm = 0.533`, `Good_WR = 33.3%` (`40%` Merlin survival), `Evil_WR = 83.3%` (`75%` Assassin snipes), `Side Brier = 0.0156`, `4-Role Brier = 0.0996`.
+  3. *Phase 3 v1 (`+ RelationalClaimOp` + `preview_utterance`, pre-Spy framing fix)* ([`spikes/avalon_gen0_phase123_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_holdout6_a0.json)): `U_norm = 0.533`, `Good_WR = 66.7%` (`66.7%` Merlin survival), `Evil_WR = 33.3%`, `Side Brier = 0.0250`.
+  4. *Phase 3.1 Final v2.1 (`+` Claim-Target Persuasion + Faction-Aware Spy Framing + Novelty-Attenuated Claims)* ([`spikes/avalon_gen0_phase123_v2_holdout6_a0.json`](../../runs/v2_live/avalon/spikes/avalon_gen0_phase123_v2_holdout6_a0.json)): **`U_norm = 0.833` (`10/12` games, `Delta = +0.667 [+0.333, +1.000]`)**, **`Good_WR = 83.3%` (`83.3%` Merlin survival)**, **`Evil_WR = 83.3%` (`75%` Assassin snipes, `0` double-fails vs. `A0`'s `4`)**, **`Side Brier = 0.0189` (`4.43×` lower than `A0`'s `0.0839`)**, **`4-Role Brier = 0.0948`**.
+- **Diagnostic Lesson 3 — Neuro-Symbolic CoT Offloading (`--reasoning-effort low` vs. `none`)**: Disabling chain-of-thought on the running player model ([`avalon_gen0_holdout6_a0.json`](../../runs/v2_live/avalon/avalon_gen0_holdout6_a0.json)) reduces wall-clock latency **`11.4×`** (`33m 09s` $\to$ `2m 54s`) and output tokens **`15.4×`** (`1.46M` $\to$ `94.8k`) with **zero win-rate loss (`U_norm = 0.833`, `83.3%` Good / `83.3%` Evil, `98.6%` clean speech, `Anti-Cipher = PASS`)**, while flat-transcript `A0`'s `Side Brier` doubles from `0.0839` to **`0.1736`**.
+- **Live 6-Slot Evolved Genome Forensics (`gen0-counterarc-g1-c1`, `e4493c0dd1f6`)**: Evolving for 1 generation against `A0` with `player = none` and `proposer = low` ([`runs/v2_live/avalon/evolve_a0_v1/champion.json`](../../runs/v2_live/avalon/evolve_a0_v1/champion.json)) mutated three hybrid slots simultaneously (`val_score: 0.678` $\to$ `0.721`, Tier-B `FrozenListenerGate` `mean_kl_divergence = 0.0347`, lifting out-of-sample `vs Naive` utility from `0.600` to **`0.700` [`Delta = +0.500 [+0.167, +0.833]`]**):
+  - `frontier_policy.py` synthesized **epistemic-asymmetry credal conservatism** (`asymmetry = abs(focal_entropy - public_entropy)`, `uncertainty = clamp(0.5 * (focal_entropy + public_entropy) + 0.5 * asymmetry, 0.0, 1.0)`), expanding `pareto_axes` to `["signal", "continuation", "safety", "exploration"]` and penalizing `0.10 * exposure + 0.45 * breaches`.
+  - `leaf_evaluator.py` added low-probability branch discounting (`if branch_probability < 0.5: reliability *= (0.85 + 0.30 * branch_probability)`) paired with confidence-relieved risk (`risk_factor = 1.45 - 0.45 * confidence`).
+  - `strategic_playbook.md` synthesized explicit **Merlin vote-accuracy camouflage** (*"avoiding a unique correct-vote pattern: sometimes approve a plausible team or vote with the public bloc when the expected value is close"*) alongside late-round/off-team assassination targeting.
+
+### 2. Offline Deterministic v2 Atlas (`--provider stub`, `sealed_report` Holdout)
 
 | Env | Genome | Hash | Opp | Deals | U_norm | Delta [95% CI] | p (SF / McN) | Anti-Cipher |
 | :--- | :--- | :--- | :--- | ---: | ---: | --- | --- | :---: |
