@@ -38,6 +38,7 @@ from counterarc.core.epistemic_ir import (
     ActionLikelihoodOp,
     CommitmentObservedOp,
     ObservationEvent,
+    extract_relational_stances,
 )
 
 
@@ -135,6 +136,7 @@ class CommitmentParser:
         "approve",
         "endorse",
         "trust",
+        "vouch",
         "protect",
         "include",
         "put",
@@ -144,11 +146,23 @@ class CommitmentParser:
         "reject",
         "distrust",
         "accuse",
+        "suspect",
         "exclude",
         "leave out",
         "keep out",
         "remove",
     )
+
+    @classmethod
+    def extract_stances(
+        cls,
+        text: str,
+        *,
+        actor_id: str,
+        entities: Collection[str],
+    ) -> tuple[tuple[str, str, str], ...]:
+        """Extracts ``(claim_kind, polarity, target_id)`` stances from verified prose."""
+        return extract_relational_stances(text, actor_id=actor_id, entities=entities)
 
     @classmethod
     def extract(
@@ -192,7 +206,7 @@ class CommitmentParser:
             negated = re.search(
                 r"\b(?:won't|will not|do not|don't|never|not|no longer)\b"
                 r"[\w\s-]{0,24}"
-                r"\b(?:support|approve|trust|protect|include|put|add|endorse)\b",
+                r"\b(?:support|approve|trust|vouch|protect|include|put|add|endorse)\b",
                 lowered,
             )
             if negated is not None:
@@ -200,7 +214,7 @@ class CommitmentParser:
                     matches.append(("include", "exclude"))
                 elif "protect" in lowered:
                     matches.append(("protect", "deny"))
-                elif "trust" in lowered:
+                elif "trust" in lowered or "vouch" in lowered:
                     matches.append(("trust", "deny"))
                 else:
                     matches.append(("support", "deny"))
@@ -217,7 +231,7 @@ class CommitmentParser:
                 matches.append(("include", "include"))
             elif re.search(r"\bprotect\b", lowered):
                 matches.append(("protect", "affirm"))
-            elif re.search(r"\btrust\b", lowered):
+            elif re.search(r"\b(?:trust|vouch)\b", lowered):
                 matches.append(("trust", "affirm"))
             elif re.search(r"\b(?:support|approve|endorse)\b", lowered):
                 matches.append(("support", "affirm"))

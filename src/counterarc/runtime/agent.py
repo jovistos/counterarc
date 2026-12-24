@@ -64,6 +64,7 @@ class CounterArcAgent:
         fact_predicates: Sequence[str] = (),
         group_space_mode: str | bool = "all",
         enable_reasoning: bool = True,
+        enable_claim_updates: bool = True,
     ) -> None:
         self.seat_id = str(seat_id)
         self.participant_id = self.seat_id
@@ -74,6 +75,7 @@ class CounterArcAgent:
             ordered_seats.append(self.seat_id)
         self._seat_ids = tuple(dict.fromkeys(ordered_seats))
         self.enable_reasoning = bool(enable_reasoning)
+        self.enable_claim_updates = bool(enable_claim_updates)
         self.client = client or LLMClient(provider="stub")
         self.use_llm_for_actions = bool(use_llm_for_actions)
         self.fact_predicates = tuple(str(item) for item in fact_predicates)
@@ -178,6 +180,7 @@ class CounterArcAgent:
                 actor_ids=self._seat_ids,
                 group_spaces=seed.group_spaces,
                 group_space_mode=self.group_space_mode,
+                enable_claim_updates=self.enable_claim_updates,
             )
         except (KeyError, TypeError, ValueError) as exc:
             self.counters["reasoning_fallbacks"] = (
@@ -270,6 +273,7 @@ class CounterArcAgent:
         clone.group_space_mode = self.group_space_mode
         clone._seat_ids = self._seat_ids
         clone.enable_reasoning = self.enable_reasoning
+        clone.enable_claim_updates = self.enable_claim_updates
         clone.client = self.client
         clone.use_llm_for_actions = self.use_llm_for_actions
         clone.fact_predicates = self.fact_predicates

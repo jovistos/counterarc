@@ -40,6 +40,7 @@ from counterarc.core.epistemic_ir import (
     GroupSpaceRole,
     GroupSpaceSpec,
     MarkovTransitionOp,
+    RelationalClaimOp,
     SubsetConstraintOp,
     SubsetCountLikelihoodOp,
     normalize_group_space_mode,
@@ -89,6 +90,70 @@ class _ActionHistoryLedger:
 
 
 @dataclass
+class _ClaimHistoryLedger:
+    """Rolling per-space cheap-talk claim counts for echo-chamber discounting."""
+
+    speaker_target_counts: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    table_target_counts: dict[tuple[str, str], int] = field(default_factory=dict)
+
+    def counts(self, speaker_id: str, target_id: str, polarity: str) -> tuple[int, int]:
+        spk = str(speaker_id)
+        tgt = str(target_id)
+        pol = str(polarity)
+        return (
+            int(self.speaker_target_counts.get((spk, tgt, pol), 0)),
+            int(self.table_target_counts.get((tgt, pol), 0)),
+        )
+
+    def record(self, speaker_id: str, target_id: str, polarity: str) -> None:
+        spk = str(speaker_id)
+        tgt = str(target_id)
+        pol = str(polarity)
+        self.speaker_target_counts[(spk, tgt, pol)] = (
+            self.speaker_target_counts.get((spk, tgt, pol), 0) + 1
+        )
+        self.table_target_counts[(tgt, pol)] = (
+            self.table_target_counts.get((tgt, pol), 0) + 1
+        )
+
+    def decay_table_counts(self, factor: float = 0.5) -> None:
+        """Decays table-wide echo counts after hard evidence while preserving speaker saturation."""
+        scale = clamp(float(factor), 0.0, 1.0)
+        if scale <= 0.0:
+            self.table_target_counts.clear()
+            return
+        decayed: dict[tuple[str, str], int] = {}
+        for key, count in self.table_target_counts.items():
+            new_count = int(math.floor(float(count) * scale))
+            if new_count > 0:
+                decayed[key] = new_count
+        self.table_target_counts = decayed
+
+    def reset(self) -> None:
+        self.speaker_target_counts.clear()
+        self.table_target_counts.clear()
+
+    def copy(self) -> _ClaimHistoryLedger:
+        return _ClaimHistoryLedger(
+            speaker_target_counts=dict(self.speaker_target_counts),
+            table_target_counts=dict(self.table_target_counts),
+        )
+
+
+@dataclass(frozen=True)
+class UtterancePreview:
+    """Zero-LLM hypothetical belief outcome of emitting RelationalClaimOps."""
+
+    audience_shift: float
+    audience_alignment_delta: float
+    public_plausibility: float
+    identification_before: float
+    identification_after: float
+    identification_delta: float
+    space_id: str = "public"
+
+
+@dataclass
 class _ManagedGroupSpace:
     """Mutable runtime container keeping a group space's actor states isolated."""
 
@@ -96,6 +161,7 @@ class _ManagedGroupSpace:
     space: ConstraintSpace
     states: dict[str, ActorBeliefState]
     ledger: _ActionHistoryLedger = field(default_factory=_ActionHistoryLedger)
+    claim_ledger: _ClaimHistoryLedger = field(default_factory=_ClaimHistoryLedger)
 
     def copy(self) -> _ManagedGroupSpace:
         return _ManagedGroupSpace(
@@ -103,6 +169,7 @@ class _ManagedGroupSpace:
             space=self.space.copy(),
             states=dict(self.states),
             ledger=self.ledger.copy(),
+            claim_ledger=self.claim_ledger.copy(),
         )
 
 
@@ -118,6 +185,8 @@ class TrackerSnapshot:
     public_states: dict[str, ActorBeliefState]
     public_ledger: _ActionHistoryLedger
     focal_ledger: _ActionHistoryLedger
+    public_claim_ledger: _ClaimHistoryLedger
+    focal_claim_ledger: _ClaimHistoryLedger
     recent_breach_actors: frozenset[str]
     features_calls: int
     candidate_actors: tuple[str, ...]
@@ -345,6 +414,7 @@ class HeterogeneousBeliefTracker:
         likelihood_floor: float = 1e-3,
         group_spaces: Sequence[GroupSpaceSpec | Mapping[str, Any]] = (),
         group_space_mode: GroupSpaceMode | str | bool = "off",
+        enable_claim_updates: bool = True,
     ) -> None:
         if tuple(public_space.entities) != tuple(
             focal_space.entities if focal_space is not None else public_space.entities
@@ -375,6 +445,9 @@ class HeterogeneousBeliefTracker:
         self._normalized_prior = normalized_prior
         self._public_ledger = _ActionHistoryLedger()
         self._focal_ledger = _ActionHistoryLedger()
+        self._public_claim_ledger = _ClaimHistoryLedger()
+        self._focal_claim_ledger = _ClaimHistoryLedger()
+        self.enable_claim_updates: bool = bool(enable_claim_updates)
         candidate_actors = (
             tuple(str(actor) for actor in actor_ids)
             if actor_ids is not None
@@ -418,6 +491,8 @@ class HeterogeneousBeliefTracker:
             public_states=dict(self._public_states),
             public_ledger=self._public_ledger.copy(),
             focal_ledger=self._focal_ledger.copy(),
+            public_claim_ledger=self._public_claim_ledger.copy(),
+            focal_claim_ledger=self._focal_claim_ledger.copy(),
             recent_breach_actors=frozenset(self._recent_breach_actors),
             features_calls=int(self._features_calls),
             candidate_actors=tuple(self._candidate_actors),
@@ -436,6 +511,8 @@ class HeterogeneousBeliefTracker:
         self._public_states = dict(snap.public_states)
         self._public_ledger = snap.public_ledger.copy()
         self._focal_ledger = snap.focal_ledger.copy()
+        self._public_claim_ledger = snap.public_claim_ledger.copy()
+        self._focal_claim_ledger = snap.focal_claim_ledger.copy()
         self._recent_breach_actors = set(snap.recent_breach_actors)
         self._features_calls = int(snap.features_calls)
         self._candidate_actors = tuple(snap.candidate_actors)
@@ -452,6 +529,7 @@ class HeterogeneousBeliefTracker:
         clone._mixture_prior = self._mixture_prior
         clone._normalized_prior = self._normalized_prior
         clone.group_space_mode = self.group_space_mode
+        clone.enable_claim_updates = self.enable_claim_updates
         clone._max_captured_modulations = self._max_captured_modulations
         clone.restore(snap)
         return clone
@@ -1360,6 +1438,14 @@ class HeterogeneousBeliefTracker:
                         preserve_eliminated=bool(op.preserve_eliminated),
                     )
                 )
+            if isinstance(op, RelationalClaimOp):
+                return bool(
+                    self.apply_relational_claim(
+                        op,
+                        event_scope=event_scope,
+                        event_group=event_group,
+                    )
+                )
             if isinstance(op, CommitmentObservedOp):
                 return False
             return False
@@ -1512,6 +1598,7 @@ class HeterogeneousBeliefTracker:
             try:
                 if self.public_space.add_constraint(constraint):
                     applied = True
+                    self._public_claim_ledger.decay_table_counts()
                     if prune_dead_worlds:
                         self.public_space = self._prune_space_if_needed(self.public_space)
             except (KeyError, ValueError):
@@ -1526,6 +1613,7 @@ class HeterogeneousBeliefTracker:
             try:
                 if managed.space.add_constraint(constraint):
                     applied = True
+                    managed.claim_ledger.decay_table_counts()
                     if prune_dead_worlds:
                         managed.space = self._prune_space_if_needed(managed.space)
             except (KeyError, ValueError):
@@ -1534,6 +1622,7 @@ class HeterogeneousBeliefTracker:
             try:
                 if self.focal_space.add_constraint(constraint):
                     applied = True
+                    self._focal_claim_ledger.decay_table_counts()
                     if prune_dead_worlds:
                         self.focal_space = self._prune_space_if_needed(self.focal_space)
             except (KeyError, ValueError):
@@ -1558,18 +1647,18 @@ class HeterogeneousBeliefTracker:
         observed = max(0, int(observed_count))
         rate = max(0.01, min(0.99, float(event_rate)))
         clean_scope = str(scope)
-        targets: list[ConstraintSpace] = []
+        targets: list[tuple[ConstraintSpace, _ClaimHistoryLedger]] = []
         if clean_scope == "public":
-            targets.append(self.public_space)
+            targets.append((self.public_space, self._public_claim_ledger))
         for managed in self._group_spaces.values():
             if _space_receives_scope(
                 managed.spec, scope=clean_scope, group_members=group_members
             ):
-                targets.append(managed.space)
-        targets.append(self.focal_space)
+                targets.append((managed.space, managed.claim_ledger))
+        targets.append((self.focal_space, self._focal_claim_ledger))
 
         applied = False
-        for space in targets:
+        for space, claim_ledger in targets:
             if space.conflict_detected:
                 continue
             known_cols = [
@@ -1606,10 +1695,288 @@ class HeterogeneousBeliefTracker:
                 space.apply_world_likelihoods(
                     likelihoods, likelihood_floor=self.likelihood_floor
                 )
+                claim_ledger.decay_table_counts()
                 applied = True
             except (KeyError, ValueError):
                 continue
         return applied
+
+    # -- Relational claim updates & zero-LLM utterance preview ----------
+    def _relational_claim_likelihoods(
+        self,
+        op: RelationalClaimOp,
+        space: ConstraintSpace,
+        *,
+        p_pub_match: float,
+        is_preview: bool = False,
+    ) -> np.ndarray | None:
+        """Builds exact ``(W,)`` speaker x target likelihood vector for ``op``."""
+        if (
+            op.speaker_id not in space.entities
+            or op.target_id not in space.entities
+            or not op.target_labels
+        ):
+            return None
+        target_label_ids = [
+            space.labels.index(label)
+            for label in op.target_labels
+            if label in space.labels
+        ]
+        if not target_label_ids:
+            return None
+        floor = self.likelihood_floor
+        source_likelihoods = (
+            op.informed_likelihoods
+            if (is_preview or not op.online_informed_likelihoods)
+            else op.online_informed_likelihoods
+        )
+        uninformed = set(op.uninformed_speaker_labels)
+        informed_pairs = [
+            (max(floor, float(pair[0])), max(floor, float(pair[1])))
+            for label, pair in source_likelihoods.items()
+            if label not in uninformed and label in space.labels
+        ]
+        # Anchor uninformed speakers to the truth-aligned informed likelihood
+        # (``p_pos > p_neg``) marginalized over ``self.public_space`` so that:
+        # 1. Publicly known targets produce zero spurious exposure for informed
+        #    speakers (``p_pub_match = 1 -> uninf_val = mean_pos``).
+        # 2. Costless claims from uninformed speakers never leak or hallucinate
+        #    private target evidence (constant across target latent labels).
+        aligned_pairs = [(p, n) for p, n in informed_pairs if p > n]
+        anchor_pairs = aligned_pairs if aligned_pairs else informed_pairs
+        if anchor_pairs:
+            mean_pos = sum(p for p, _ in anchor_pairs) / float(len(anchor_pairs))
+            mean_neg = sum(n for _, n in anchor_pairs) / float(len(anchor_pairs))
+            uninf_val = max(
+                floor, p_pub_match * mean_pos + (1.0 - p_pub_match) * mean_neg
+            )
+        else:
+            uninf_val = 1.0
+        lik_table = np.ones((len(space.labels), 2), dtype=float)
+        for l_idx, label in enumerate(space.labels):
+            if label in uninformed:
+                lik_table[l_idx, 0] = uninf_val
+                lik_table[l_idx, 1] = uninf_val
+            elif label in source_likelihoods:
+                p_pos, p_neg = source_likelihoods[label]
+                lik_table[l_idx, 1] = max(floor, float(p_pos))
+                lik_table[l_idx, 0] = max(floor, float(p_neg))
+        speaker_col = space.entities.index(op.speaker_id)
+        target_col = space.entities.index(op.target_id)
+        speaker_label_ids = space.label_matrix[:, speaker_col]
+        target_match = np.isin(
+            space.label_matrix[:, target_col], target_label_ids
+        ).astype(int)
+        return np.maximum(floor, lik_table[speaker_label_ids, target_match])
+
+    def apply_relational_claim(
+        self,
+        op: RelationalClaimOp,
+        *,
+        event_scope: str = "public",
+        event_group: Collection[str] = (),
+        gamma_self: float = 0.25,
+        gamma_echo: float = 0.50,
+        is_preview: bool = False,
+    ) -> bool:
+        """Applies a text-grounded RelationalClaimOp with echo and breach discounting."""
+        if not is_preview and not self.enable_claim_updates:
+            return False
+        if not op.target_labels or op.speaker_id == op.target_id:
+            return False
+        if event_scope == "public" and op.scope == "public":
+            effective_scope = "public"
+            effective_group: tuple[str, ...] = ()
+        else:
+            effective_scope = "group" if (event_group or op.group_members) else "chain"
+            effective_group = tuple(str(m) for m in (event_group or op.group_members))
+        # Anchor uninformed speaker rates strictly to ``self.public_space`` so
+        # focal secrets never leak into public or observer likelihood tables.
+        try:
+            if (
+                op.target_id in self.public_space.entities
+                and any(lbl in self.public_space.labels for lbl in op.target_labels)
+            ):
+                p_pub_match = float(
+                    self.public_space.prob_subset_count(
+                        (op.target_id,), op.target_labels, min_count=1
+                    )
+                )
+            else:
+                p_pub_match = 0.5
+        except (KeyError, ValueError):
+            p_pub_match = 0.5
+        p_pub_match = clamp(p_pub_match, 0.0, 1.0)
+
+        targets: list[tuple[ConstraintSpace, _ActionHistoryLedger, _ClaimHistoryLedger]] = []
+        if effective_scope == "public":
+            targets.append(
+                (self.public_space, self._public_ledger, self._public_claim_ledger)
+            )
+        for managed in self._group_spaces.values():
+            if _space_receives_scope(
+                managed.spec, scope=effective_scope, group_members=effective_group
+            ):
+                targets.append((managed.space, managed.ledger, managed.claim_ledger))
+        targets.append((self.focal_space, self._focal_ledger, self._focal_claim_ledger))
+
+        applied = False
+        floor = self.likelihood_floor
+        g_self = clamp(float(gamma_self), 0.0, 1.0)
+        g_echo = clamp(float(gamma_echo), 0.0, 1.0)
+        for space, action_ledger, claim_ledger in targets:
+            if space.conflict_detected:
+                continue
+            raw_lik = self._relational_claim_likelihoods(
+                op, space, p_pub_match=p_pub_match, is_preview=is_preview
+            )
+            if raw_lik is None:
+                continue
+            k_self, k_echo = claim_ledger.counts(
+                op.speaker_id, op.target_id, op.polarity
+            )
+            total_actions = max(1, int(action_ledger.actor_totals.get(op.speaker_id, 0)))
+            breach_rate = clamp(
+                float(action_ledger.actor_breaches.get(op.speaker_id, 0))
+                / float(total_actions),
+                0.0,
+                1.0,
+            )
+            # Attenuate online listener updates by public novelty so repeating
+            # publicly obvious facts after hard evidence barely moves posteriors.
+            novelty = 1.0 if is_preview else clamp(1.0 - p_pub_match, 0.10, 1.0)
+            weight = (g_self**k_self) * (g_echo**k_echo) * (1.0 - breach_rate) * novelty
+            claim_ledger.record(op.speaker_id, op.target_id, op.polarity)
+            if weight <= 1e-9:
+                applied = True
+                continue
+            effective_lik = np.maximum(floor, np.exp(weight * np.log(raw_lik)))
+            try:
+                space.apply_world_likelihoods(
+                    effective_lik, likelihood_floor=floor
+                )
+                applied = True
+            except (KeyError, ValueError):
+                continue
+        return applied
+
+    def _identification_risk(
+        self,
+        fragile_labels: Collection[str],
+        observer_space_ids: Sequence[str],
+    ) -> float:
+        labels = tuple(str(lbl) for lbl in fragile_labels if str(lbl))
+        if not labels:
+            return 0.0
+        focal_probs = self.focal_space.group_marginals(labels)
+        denom = max(1.0, sum(max(0.0, float(v)) for v in focal_probs.values()))
+        worst = 0.0
+        for space_id in observer_space_ids:
+            try:
+                obs_probs = self.get_space(space_id).group_marginals(labels)
+            except KeyError:
+                continue
+            risk = sum(
+                max(0.0, float(focal_probs.get(entity, 0.0)))
+                * max(0.0, float(obs_probs.get(entity, 0.0)))
+                for entity in self.focal_space.entities
+            ) / denom
+            if risk > worst:
+                worst = risk
+        return clamp(worst, 0.0, 1.0)
+
+    def preview_utterance(
+        self,
+        claims: Sequence[RelationalClaimOp],
+        *,
+        fragile_labels: Sequence[str] = (),
+        audience_space: str = "public",
+    ) -> UtterancePreview:
+        """Zero-LLM hypothetical preview of emitting ``claims`` on a forked tracker."""
+        forked = self.fork()
+        aud_key = str(audience_space)
+        try:
+            forked.get_space(aud_key)
+        except KeyError:
+            aud_key = "public"
+        adv_ids = forked.group_space_ids(role="adversary_observer")
+        observer_ids = adv_ids if adv_ids else ("public",)
+        before_aud_space = forked.get_space(aud_key)
+        before_aud = before_aud_space.marginals()
+        id_before = forked._identification_risk(fragile_labels, observer_ids)
+
+        pre_target_probs: list[tuple[RelationalClaimOp, float]] = []
+        plaus_values: list[float] = []
+        for claim in claims:
+            try:
+                if (
+                    claim.target_id in before_aud_space.entities
+                    and any(
+                        lbl in before_aud_space.labels for lbl in claim.target_labels
+                    )
+                ):
+                    pre_prob = float(
+                        before_aud_space.prob_subset_count(
+                            (claim.target_id,), claim.target_labels, min_count=1
+                        )
+                    )
+                    pre_target_probs.append((claim, pre_prob))
+            except (KeyError, ValueError):
+                pass
+            try:
+                if (
+                    claim.target_id in forked.public_space.entities
+                    and any(
+                        lbl in forked.public_space.labels for lbl in claim.target_labels
+                    )
+                ):
+                    plaus_values.append(
+                        float(
+                            forked.public_space.prob_subset_count(
+                                (claim.target_id,), claim.target_labels, min_count=1
+                            )
+                        )
+                    )
+            except (KeyError, ValueError):
+                pass
+
+        for claim in claims:
+            forked.apply_relational_claim(
+                claim,
+                event_scope=claim.scope,
+                event_group=claim.group_members,
+                is_preview=True,
+            )
+
+        after_aud_space = forked.get_space(aud_key)
+        after_aud = after_aud_space.marginals()
+        target_deltas: list[float] = []
+        for claim, pre_prob in pre_target_probs:
+            try:
+                post_prob = float(
+                    after_aud_space.prob_subset_count(
+                        (claim.target_id,), claim.target_labels, min_count=1
+                    )
+                )
+                target_deltas.append(post_prob - pre_prob)
+            except (KeyError, ValueError):
+                continue
+        target_shift = (
+            sum(target_deltas) / float(len(target_deltas)) if target_deltas else 0.0
+        )
+        id_after = forked._identification_risk(fragile_labels, observer_ids)
+        pub_plaus = (
+            sum(plaus_values) / float(len(plaus_values)) if plaus_values else 1.0
+        )
+        return UtterancePreview(
+            audience_shift=float(belief_shift(before_aud, after_aud)),
+            audience_alignment_delta=float(target_shift),
+            public_plausibility=clamp(pub_plaus, 0.0, 1.0),
+            identification_before=float(id_before),
+            identification_after=float(id_after),
+            identification_delta=float(id_after - id_before),
+            space_id=observer_ids[0],
+        )
 
     def apply_markov_transition(
         self,
@@ -1891,6 +2258,7 @@ __all__ = [
     "HeterogeneousBeliefTracker",
     "TrackerBeliefView",
     "TrackerSnapshot",
+    "UtterancePreview",
     "VALID_GROUP_SPACE_MODES",
     "belief_shift",
     "normalize_group_space_mode",
