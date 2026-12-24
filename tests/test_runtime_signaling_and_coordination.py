@@ -396,3 +396,73 @@ def test_agent_coordination_never_selects_a_catastrophic_candidate() -> None:
         world = agent.exported_world()
         if world is not None:
             world.close()
+
+
+def test_action_llm_cannot_override_symmetry_coordinator() -> None:
+    from counterarc.core.llm import LLMClient
+
+    seat_ids = ("seat_0", "seat_1")
+    public = ConstraintSpace.from_label_counts(seat_ids, {"good": 1, "evil": 1})
+    focal = ConstraintSpace.from_label_counts(
+        seat_ids,
+        {"good": 1, "evil": 1},
+        pinned_labels={"seat_0": ["evil"], "seat_1": ["good"]},
+    )
+    llm_calls = {"count": 0}
+
+    def always_fail(_prompt: str, _system: str | None) -> dict[str, str]:
+        llm_calls["count"] += 1
+        return {"action_id": "fail"}
+
+    client = LLMClient(provider="stub", stub_responder=always_fail)
+    agents: dict[str, CounterArcAgent] = {}
+    for seat in seat_ids:
+        agent = CounterArcAgent(
+            seat,
+            seat_ids=seat_ids,
+            client=client,
+            use_llm_for_actions=True,
+        )
+        agent.initialize_epistemics(EpistemicSeed(public_space=public, focal_space=focal))
+        agents[seat] = agent
+    _share_group(agents, seat_ids)
+    spec = QuotaCoordinationSpec(
+        active_count=1,
+        eligible_actors=seat_ids,
+        active_action="fail",
+        passive_action="pass",
+    )
+    stage = StageSpec(
+        stage_id="quest_vote_llm_override_guard",
+        step=3,
+        kind="simultaneous",
+        modality="action",
+        actor_ids=seat_ids,
+        action_ids=("pass", "fail"),
+    )
+    context = TurnContext(step=3, participants=seat_ids)
+    try:
+        decisions = {}
+        for seat, agent in agents.items():
+            candidates = (
+                ActionCandidate(
+                    action_id="pass",
+                    label="Pass",
+                    outcome_branches=_branch(0.1),
+                    coordination=spec,
+                ),
+                ActionCandidate(
+                    action_id="fail",
+                    label="Fail",
+                    outcome_branches=_branch(0.95),
+                    coordination=spec,
+                ),
+            )
+            decisions[seat] = agent.decide(stage, candidates, context=context).action_id
+        assert sorted(decisions.values()) == ["fail", "pass"]
+        assert llm_calls["count"] == 0
+    finally:
+        for agent in agents.values():
+            world = agent.exported_world()
+            if world is not None:
+                world.close()

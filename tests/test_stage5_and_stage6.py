@@ -573,3 +573,46 @@ def test_gate4_uses_canonical_ast_and_comment_stripped_diff() -> None:
     assert any("gate4_noop_diff" in e for e in errs)
     assert row["delta_ref"] == "vs gen0"
     assert row["mean_norm_u"] == pytest.approx(0.5)
+
+
+def test_gate4_accepts_gen0_counterarc_baseline_and_rejects_noop_evolve() -> None:
+    gen0_hash = canonical_genome_hash(GEN0_GENOME)
+    baseline_payload = {
+        "schema_version": 2,
+        "command": "crossplay",
+        "env": "avalon",
+        "genome_id": GEN0_GENOME.genome_id,
+        "genome_hash": gen0_hash,
+        "opponent_id": "naive",
+        "provider": "deepseek",
+        "split": "sealed_report",
+        "presets": 6,
+        "candidate": {
+            "win_rate": 0.6,
+            "mean_normalized_utility": 0.6,
+            "brier_score": 0.07,
+            "side_brier_score": 0.03,
+            "counters": {"speeches": 20, "speech_fallbacks": 0},
+        },
+        "opponent": {
+            "brier_score": 0.09,
+            "side_brier_score": 0.09,
+        },
+        "utility_delta_ci": [0.2, -0.1, 0.5],
+        "sign_flip_p": 0.5,
+        "mcnemar_p": 0.5,
+        "anti_cipher": {"passed": True},
+    }
+    ok, errs, row = validate_report_record(
+        baseline_payload, path="gen0.json", seen_hashes=set()
+    )
+    assert ok, f"GEN0_GENOME baseline should pass Gate 4, got {errs}"
+    assert row["side_brier"] == pytest.approx(0.03)
+    assert row["opponent_side_brier"] == pytest.approx(0.09)
+
+    noop_evolve = dict(baseline_payload, command="evolve")
+    ok_evo, errs_evo, _ = validate_report_record(
+        noop_evolve, path="noop_evolve.json", seen_hashes=set()
+    )
+    assert not ok_evo
+    assert any("gate4_noop_diff" in e for e in errs_evo)

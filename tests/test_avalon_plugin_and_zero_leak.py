@@ -737,3 +737,132 @@ def test_evil_surrender_terminal_utility_and_assassination_p_merlin() -> None:
     assert by_id["target:seat_3"].outcome_branches[0].terminal_utility == pytest.approx(0.65)
     assert by_id["target:seat_2"].outcome_branches[0].terminal_utility == pytest.approx(0.25)
     assert by_id["target:seat_0"].outcome_branches[0].terminal_utility == pytest.approx(0.10)
+
+
+def test_avalon_two_spies_coordinate_on_match_point_with_zero_double_fails() -> None:
+    from counterarc.core.ports import TurnContext
+
+    env = _env(
+        role_names=["Servant", "Assassin", "Servant", "Merlin", "Minion"],
+        quest_leader=0,
+    )
+    # Match point: 2 Good successes, 1-fail quest, both informed Spies (seat_1 & seat_4) on team.
+    env.env.quest_results = [True, True]
+    env.env.turn = 2
+    env.env.round = 0
+    env.env.phase = 2
+    env.env.quest_team = frozenset({1, 4})
+    quest_stage = env._build_quest_vote_stage(5)
+    assert quest_stage.calibration_timing == "post_observe"
+
+    # With 2 informed Spies on a 1-fail quest, pass is NOT catastrophic for either Spy.
+    for spy in ("seat_1", "seat_4"):
+        cands = {c.action_id: c for c in env.legal_actions(spy, quest_stage)}
+        assert cands["pass"].catastrophic is False
+
+    # With only 1 Spy on a 1-fail quest at match point, pass IS catastrophic.
+    env.env.quest_team = frozenset({0, 1})
+    single_spy_stage = env._build_quest_vote_stage(6)
+    single_cands = {c.action_id: c for c in env.legal_actions("seat_1", single_spy_stage)}
+    assert single_cands["pass"].catastrophic is True
+
+    # Live-LLM action responder that always tries to throw "fail" still produces 0 double-fails.
+    env.env.quest_team = frozenset({1, 4})
+    client = LLMClient(
+        provider="stub", stub_responder=lambda _p, _s: {"action_id": "fail"}
+    )
+    agents = _agents(env, client=client, use_llm_for_actions=True)
+    try:
+        for seat in env.participants():
+            agents[seat].initialize_epistemics(env.epistemic_seed(seat))
+            agents[seat].observe(
+                observations_for_seat(env.initial_observations(), seat)
+            )
+        ctx = TurnContext(step=quest_stage.step, participants=env.participants())
+        d1 = agents["seat_1"].decide(
+            quest_stage, env.legal_actions("seat_1", quest_stage), context=ctx
+        )
+        d4 = agents["seat_4"].decide(
+            quest_stage, env.legal_actions("seat_4", quest_stage), context=ctx
+        )
+        assert sorted([d1.action_id, d4.action_id]) == ["fail", "pass"]
+    finally:
+        for agent in agents.values():
+            agent.memory.world.close()
+
+
+def test_avalon_post_quest_calibration_side_brier_and_opponent_brier() -> None:
+    from counterarc.core.epistemic_ir import ObservationEvent
+    from counterarc.plugins.avalon.opponents import FlatTranscriptAgentParticipant
+
+    presets = PACKAGE.default_presets(2, seed=0)
+    suite = BenchmarkSuite(PACKAGE, client=LLMClient(provider="stub"), seed=0)
+    summary = suite.run_crossplay(GEN0_GENOME, presets, opponent_name="naive")
+
+    assert summary.candidate.brier_score is not None
+    assert summary.candidate.side_brier_score is not None
+    assert 0.0 <= summary.candidate.side_brier_score <= summary.candidate.brier_score
+    assert summary.candidate_by_faction["spies"].side_brier_score == pytest.approx(
+        0.0, abs=1e-9
+    )
+    assert summary.opponent.brier_score is not None
+    assert summary.opponent.side_brier_score == pytest.approx(
+        summary.opponent.brier_score, abs=1e-12
+    )
+    # Post-quest timing: at most 5 calibration points per seat per game (not 20+ discussion turns).
+    for deal in summary.deals:
+        for rot in deal.rotations:
+            for seat, pts in rot.record.calibration_points_by_seat.items():
+                assert 1 <= len(pts) <= 5, f"unexpected point count for {seat}: {len(pts)}"
+
+    # A0 opponent caches belief_view and refreshes via LLM only on quest_outcome.
+    env = _env(
+        role_names=["Servant", "Assassin", "Servant", "Merlin", "Minion"],
+        quest_leader=0,
+    )
+    belief_calls = {"count": 0}
+
+    def a0_responder(_prompt: str, _system: str | None) -> dict[str, object]:
+        belief_calls["count"] += 1
+        return {"beliefs": [1.0, 0.1, 0.9, 0.85, 0.15]}
+
+    a0_client = LLMClient(provider="stub", stub_responder=a0_responder)
+    a0 = FlatTranscriptAgentParticipant.for_seat(
+        env.game, 0, participant_id="seat_0", client=a0_client
+    )
+    prior_view = a0.belief_view()
+    assert prior_view is not None
+    assert belief_calls["count"] == 0
+    # Non-quest observations must not trigger belief LLM calls.
+    a0.observe(
+        (
+            ObservationEvent(
+                event_id="prop_1",
+                step=1,
+                kind="team_proposal",
+                summary="seat_0 proposes team [0, 1].",
+                scope="public",
+            ),
+        )
+    )
+    assert belief_calls["count"] == 0
+    # Quest outcome triggers exactly one belief query and updates cached BeliefView.
+    a0.observe(
+        (
+            ObservationEvent(
+                event_id="quest_1",
+                step=2,
+                kind="quest_outcome",
+                summary="Task 1 resolved with 1 failure card.",
+                scope="public",
+                metadata={"quest": 0, "team": ["seat_0", "seat_1"], "num_fails": 1},
+            ),
+        )
+    )
+    assert belief_calls["count"] == 1
+    post_view = a0.belief_view()
+    assert post_view.marginals("focal")["seat_1"]["good"] == pytest.approx(0.1)
+    assert post_view.marginals("focal")["seat_1"]["evil"] == pytest.approx(0.9)
+    # Subsequent reads of belief_view reuse the cache without extra LLM calls.
+    _ = a0.belief_view()
+    assert belief_calls["count"] == 1
