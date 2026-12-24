@@ -149,12 +149,18 @@ class FrontierActionSelector:
                 + ", ".join(planning.pruned_action_ids)
             )
         for plan in ranked:
+            id_risk = plan.metadata.get("identification_risk")
+            id_risk_str = (
+                f", id_risk={float(id_risk):.3f}"
+                if id_risk is not None
+                else ""
+            )
             lines.append(
                 f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
                 f"total={plan.total_value:.3f}, "
                 f"exposure={plan.public_exposure:.3f}, "
                 f"continuation={plan.continuation_value:.3f}, "
-                f"risk={plan.expected_risk:.3f}, "
+                f"risk={plan.expected_risk:.3f}{id_risk_str}, "
                 f"terminal={plan.terminal_transition}"
             )
         return "\n".join(lines)

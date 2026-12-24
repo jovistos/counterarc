@@ -31,6 +31,7 @@ from canonarc.tom import find_intervening_episode_ids
 from counterarc.core.epistemic_ir import (
     ActionCandidate,
     CredalLeafSpec,
+    FragileRoleSurvivalSpec,
     OutcomeBranchSpec,
     PointLeafSpec,
     SubsetThresholdLeafSpec,
@@ -245,6 +246,9 @@ class SpeculativeSignalingPlanner:
             ),
             public_label_likelihoods=preview.public_label_likelihoods,
             strategic_label_likelihoods=preview.strategic_label_likelihoods,
+            condition_entities=preview.condition_entities,
+            condition_labels=preview.condition_labels,
+            conditioned_label_likelihoods=preview.conditioned_label_likelihoods,
             approval=preview.approval,
             exposure_labels=preview.exposure_labels,
             domain_context={
@@ -547,12 +551,79 @@ class SpeculativeSignalingPlanner:
             raise ValueError(f"leaf_evaluator.py returned non-finite score {raw!r}")
         return max(-10.0, min(10.0, score))
 
+    @staticmethod
+    def _apply_survival_discount(
+        value: float,
+        p_id: float,
+        spec: FragileRoleSurvivalSpec,
+    ) -> float:
+        u0 = float(spec.baseline_utility)
+        w = max(0.0, min(1.0, float(spec.weight)))
+        surplus = float(value) - u0
+        if surplus <= 0.0:
+            return float(value)
+        factor = max(0.0, 1.0 - w * max(0.0, min(1.0, float(p_id))))
+        return u0 + factor * surplus
+
+    def _identification_risk(
+        self,
+        observation: ActionObservation,
+        target_labels: Collection[str],
+        cache: dict[tuple[str, ...], float],
+    ) -> float:
+        label_key = tuple(sorted({str(lbl) for lbl in target_labels if str(lbl)}))
+        if not label_key:
+            return 0.0
+        cached = cache.get(label_key)
+        if cached is not None:
+            return cached
+        focal_marginals = self.tracker.focal_space.group_marginals(label_key)
+        adv_ids = self.tracker.group_space_ids(role="adversary_observer")
+        post_distributions: list[dict[str, float]] = []
+        if adv_ids:
+            for sid in adv_ids:
+                post_space = self.tracker.preview_space(sid, observation)
+                post_distributions.append(post_space.group_marginals(label_key))
+        elif observation.public:
+            post_space = self.tracker.preview_public(observation)
+            post_distributions.append(post_space.group_marginals(label_key))
+        else:
+            post_distributions.append(self.tracker.public_space.group_marginals(label_key))
+        worst_p_id = 0.0
+        for post_marginals in post_distributions:
+            p_id = sum(
+                max(0.0, float(focal_marginals.get(entity, 0.0)))
+                * max(0.0, float(post_marginals.get(entity, 0.0)))
+                for entity in focal_marginals
+            )
+            if p_id > worst_p_id:
+                worst_p_id = p_id
+        clamped = max(0.0, min(1.0, float(worst_p_id)))
+        cache[label_key] = clamped
+        return clamped
+
     def _continuation_stats(
-        self, candidate: ActionCandidate
-    ) -> tuple[float, float, float, float, float, dict[str, float]]:
+        self,
+        candidate: ActionCandidate,
+        observation: ActionObservation | None = None,
+    ) -> tuple[float, float, float, float, float, dict[str, float], float | None]:
         branches = self._branch_weights(candidate)
         if not branches:
-            return 0.0, 0.0, 0.0, 0.0, 1.0, {}
+            return 0.0, 0.0, 0.0, 0.0, 1.0, {}, None
+        risk_cache: dict[tuple[str, ...], float] = {}
+        id_risk_sum = 0.0
+        id_risk_weight = 0.0
+
+        def _branch_id_risk(branch: OutcomeBranchSpec, weight: float) -> float | None:
+            nonlocal id_risk_sum, id_risk_weight
+            spec = branch.fragile_survival
+            if spec is None or observation is None:
+                return None
+            p_id = self._identification_risk(observation, spec.target_labels, risk_cache)
+            id_risk_sum += weight * p_id
+            id_risk_weight += weight
+            return p_id
+
         def _terminal_utility_bounds(
             branch: OutcomeBranchSpec,
             expected_leaf: Mapping[str, Any],
@@ -595,6 +666,11 @@ class SpeculativeSignalingPlanner:
                 tu_exp, tu_low, tu_high = _terminal_utility_bounds(
                     branch, expected_leaf, worst_leaf, best_leaf
                 )
+                p_id = _branch_id_risk(branch, w)
+                if p_id is not None and branch.fragile_survival is not None:
+                    tu_exp = self._apply_survival_discount(tu_exp, p_id, branch.fragile_survival)
+                    tu_low = self._apply_survival_discount(tu_low, p_id, branch.fragile_survival)
+                    tu_high = self._apply_survival_discount(tu_high, p_id, branch.fragile_survival)
                 term_total += w * tu_exp
                 term_lower += w * tu_low
                 term_upper += w * tu_high
@@ -606,7 +682,8 @@ class SpeculativeSignalingPlanner:
                 )
                 term_weight += w
             if term_weight <= 0.0:
-                return 0.0, 0.0, 0.0, 0.0, 1.0, {}
+                return 0.0, 0.0, 0.0, 0.0, 1.0, {}, None
+            avg_id_risk = (id_risk_sum / id_risk_weight) if id_risk_weight > 0.0 else None
             return (
                 float(term_total),
                 float(term_lower),
@@ -614,6 +691,7 @@ class SpeculativeSignalingPlanner:
                 float(term_risk),
                 float(term_conf / term_weight),
                 {},
+                avg_id_risk,
             )
         total = 0.0
         lower_total = 0.0
@@ -626,10 +704,15 @@ class SpeculativeSignalingPlanner:
         for branch, weight in branches:
             expected_leaf, worst_leaf, best_leaf = self._resolve_belief_leaf_bounds(branch)
             w = float(weight)
+            p_id = _branch_id_risk(branch, w)
             if branch.terminal or bool(expected_leaf.get("terminal", False)):
                 tu_exp, tu_low, tu_high = _terminal_utility_bounds(
                     branch, expected_leaf, worst_leaf, best_leaf
                 )
+                if p_id is not None and branch.fragile_survival is not None:
+                    tu_exp = self._apply_survival_discount(tu_exp, p_id, branch.fragile_survival)
+                    tu_low = self._apply_survival_discount(tu_low, p_id, branch.fragile_survival)
+                    tu_high = self._apply_survival_discount(tu_high, p_id, branch.fragile_survival)
                 total += w * tu_exp
                 lower_total += w * tu_low
                 upper_total += w * tu_high
@@ -657,6 +740,10 @@ class SpeculativeSignalingPlanner:
                 high = max(val_worst, val_best, val_exp)
                 val_low = 0.25 * val_exp + 0.75 * low
                 val_high = 0.25 * val_exp + 0.75 * high
+            if p_id is not None and branch.fragile_survival is not None:
+                val_exp = self._apply_survival_discount(val_exp, p_id, branch.fragile_survival)
+                val_low = self._apply_survival_discount(val_low, p_id, branch.fragile_survival)
+                val_high = self._apply_survival_discount(val_high, p_id, branch.fragile_survival)
             total += w * val_exp
             lower_total += w * val_low
             upper_total += w * val_high
@@ -677,12 +764,13 @@ class SpeculativeSignalingPlanner:
                 feature_sums[str(key)] = feature_sums.get(str(key), 0.0) + w * numeric
                 feature_weights[str(key)] = feature_weights.get(str(key), 0.0) + w
         if total_weight <= 0.0:
-            return 0.0, 0.0, 0.0, 0.0, 1.0, {}
+            return 0.0, 0.0, 0.0, 0.0, 1.0, {}, None
         branch_features = {
             key: feature_sums[key] / weight
             for key, weight in feature_weights.items()
             if weight > 0.0
         }
+        avg_id_risk = (id_risk_sum / id_risk_weight) if id_risk_weight > 0.0 else None
         return (
             float(total),
             float(lower_total),
@@ -690,6 +778,7 @@ class SpeculativeSignalingPlanner:
             float(expected_risk),
             float(expected_conf / total_weight),
             branch_features,
+            avg_id_risk,
         )
 
     def _active_commitments(self, actor_id: str, step: int) -> tuple[CommitmentRecord, ...]:
@@ -1055,11 +1144,17 @@ class SpeculativeSignalingPlanner:
                 expected_risk,
                 expected_conf,
                 branch_features,
-            ) = self._continuation_stats(candidate)
+                identification_risk,
+            ) = self._continuation_stats(candidate, observation=observation)
             if branch_features:
                 merged_features = dict(candidate_meta["domain_features"])
                 for key, value in branch_features.items():
                     merged_features.setdefault(key, value)
+                candidate_meta["domain_features"] = merged_features
+            if identification_risk is not None:
+                candidate_meta["identification_risk"] = float(identification_risk)
+                merged_features = dict(candidate_meta["domain_features"])
+                merged_features["identification_risk"] = float(identification_risk)
                 candidate_meta["domain_features"] = merged_features
             total = unconditional_signal + continuation
             scored.append(
