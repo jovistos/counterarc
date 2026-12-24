@@ -53,6 +53,7 @@ from counterarc.core.epistemic_ir import (
     ActionCandidate,
     ActionLikelihoodOp,
     BeliefView,
+    CredalLeafSpec,
     EpistemicSeed,
     GoalOption,
     GroupSpaceSpec,
@@ -191,7 +192,7 @@ def _embedding_similarity(embedder: Any, text_a: str, text_b: str) -> float:
         if denom <= 1e-12:
             return 0.0
         cos = float(np.dot(va, vb) / denom)
-        return max(0.0, min(1.0, 0.5 * (cos + 1.0)))
+        return max(0.0, min(1.0, cos))
     except Exception:  # noqa: BLE001 - optional embedder failures fall back safely
         return lexical_similarity(text_a, text_b)
 
@@ -351,6 +352,11 @@ class DecryptoEnvPlugin:
         embedder: Any | None = None,
     ) -> DecryptoEnvPlugin:
         return cls(preset, seed=seed, embedder=embedder)
+
+    def bind_embedder(self, embedder: Any) -> None:
+        """Binds an embedding model when one was not already configured."""
+        if self.embedder is None:
+            self.embedder = embedder
 
     @property
     def game(self) -> Decrypto:
@@ -726,14 +732,14 @@ class DecryptoEnvPlugin:
             GoalOption(
                 goal_id="transmit_disambiguating_clues",
                 description="Give three clues that uniquely point the teammate to the code digits without repeating obvious associations.",
-                public_plausibility=0.75,
+                public_plausibility=0.55,
                 focal_utility=0.85,
             ),
             GoalOption(
                 goal_id="obfuscate_from_interceptor",
                 description="Vary semantic framing so the interceptor cannot cross-correlate past digit patterns.",
-                public_plausibility=0.65,
-                focal_utility=0.70,
+                public_plausibility=0.85,
+                focal_utility=0.65,
             ),
         )
 
@@ -865,32 +871,68 @@ class DecryptoEnvPlugin:
                         actor_id=actor,
                         label=f"Guess code {code}",
                         signaling_preview=preview,
-                        signaling_target=self._style_target(actor, tuple(likelihoods)),
+                        signaling_target=None,
                         outcome_branches=(
                             OutcomeBranchSpec(
                                 outcome="correct_guess",
                                 probability=prob,
                                 terminal=False,
-                                leaf=PointLeafSpec(
-                                    value=1.0,
-                                    confidence=0.65 + 0.35 * prob,
-                                    support=1.0,
-                                    risk=0.12 * (1.0 - prob),
-                                    terminal=False,
-                                    domain_features=leaf_features,
+                                leaf=CredalLeafSpec(
+                                    expected=PointLeafSpec(
+                                        value=1.0,
+                                        confidence=0.65 + 0.35 * prob,
+                                        support=1.0,
+                                        risk=0.12 * (1.0 - prob),
+                                        terminal=False,
+                                        domain_features=leaf_features,
+                                    ),
+                                    lower=PointLeafSpec(
+                                        value=0.88,
+                                        confidence=0.60 + 0.35 * prob,
+                                        support=1.0,
+                                        risk=0.18 * (1.0 - prob),
+                                        terminal=False,
+                                        domain_features=leaf_features,
+                                    ),
+                                    upper=PointLeafSpec(
+                                        value=1.0,
+                                        confidence=0.72 + 0.28 * prob,
+                                        support=1.0,
+                                        risk=0.06 * (1.0 - prob),
+                                        terminal=False,
+                                        domain_features=leaf_features,
+                                    ),
                                 ),
                             ),
                             OutcomeBranchSpec(
                                 outcome="wrong_guess",
                                 probability=1.0 - prob,
                                 terminal=False,
-                                leaf=PointLeafSpec(
-                                    value=0.0,
-                                    confidence=0.5 + 0.5 * (1.0 - prob),
-                                    support=1.0,
-                                    risk=base_wrong_risk,
-                                    terminal=False,
-                                    domain_features=leaf_features,
+                                leaf=CredalLeafSpec(
+                                    expected=PointLeafSpec(
+                                        value=0.0,
+                                        confidence=0.5 + 0.5 * (1.0 - prob),
+                                        support=1.0,
+                                        risk=base_wrong_risk,
+                                        terminal=False,
+                                        domain_features=leaf_features,
+                                    ),
+                                    lower=PointLeafSpec(
+                                        value=0.0,
+                                        confidence=0.5 + 0.5 * (1.0 - prob),
+                                        support=1.0,
+                                        risk=base_wrong_risk + 0.07,
+                                        terminal=False,
+                                        domain_features=leaf_features,
+                                    ),
+                                    upper=PointLeafSpec(
+                                        value=0.05,
+                                        confidence=0.5 + 0.5 * (1.0 - prob),
+                                        support=1.0,
+                                        risk=max(0.05, base_wrong_risk - 0.07),
+                                        terminal=False,
+                                        domain_features=leaf_features,
+                                    ),
                                 ),
                             ),
                         ),
@@ -935,6 +977,118 @@ class DecryptoEnvPlugin:
             if isinstance(value, str) and value:
                 return value
         return ""
+
+    def _hint_epistemic_ops(
+        self,
+        actor: str,
+        stage: StageSpec,
+        hints: Sequence[str],
+    ) -> tuple[tuple[ActionLikelihoodOp, ...], float, float]:
+        """Builds the standard public (and optional team) hint ops from ``actor``'s POV."""
+        clean_actor = str(actor)
+        clean_hints = tuple(str(h) for h in hints[:3])
+        turn = int(stage.domain_context.get("turn", self.env.turn))
+        remaining_codes = self.env.remaining_codes()
+        uniform_floor = 1.0 / float(max(1, len(remaining_codes)))
+        denom = 1.0 - uniform_floor if len(remaining_codes) > 1 else 1.0
+
+        def _excess(prob: float) -> float:
+            if len(remaining_codes) <= 1:
+                return 0.0
+            return max(0.0, min(1.0, (float(prob) - uniform_floor) / denom))
+
+        # Estimate public ambiguity of the hints using ONLY public hint history.
+        public_dist = score_code_distribution(
+            clean_hints,
+            [list(h) for h in self.env.hint_history],
+            remaining_codes,
+            embedder=self.embedder,
+        )
+        max_public_prob = max(public_dist.values()) if public_dist else uniform_floor
+        pub_excess = _excess(max_public_prob)
+        enc_likelihoods = {
+            "encoder_direct": max(0.05, min(0.95, 0.50 + 0.45 * pub_excess)),
+            "encoder_balanced": 0.50,
+            "encoder_cryptic": max(0.05, min(0.95, 0.50 - 0.45 * pub_excess)),
+        }
+        pub_hint_op = ActionLikelihoodOp(
+            actor_id=clean_actor,
+            action="speak",
+            legal_actions=("speak",),
+            public_label_likelihoods=enc_likelihoods,
+            domain_context={
+                "phase": _PHASE_HINT,
+                "turn": turn,
+                "hints": list(clean_hints),
+                "miscommunications": int(self.env.miscommunications),
+                "interceptions": int(self.env.interceptions),
+            },
+            scope="public",
+            force_likelihood_update=True,
+        )
+        max_team_prob = max_public_prob
+        ops: list[ActionLikelihoodOp] = [pub_hint_op]
+        if clean_actor == "encoder" and self.group_space_mode in {"own", "all"}:
+            team_refs = [
+                [self.env.keywords[idx], *self.env.hint_history[idx]]
+                for idx in range(4)
+            ]
+            team_dist = score_code_distribution(
+                clean_hints,
+                team_refs,
+                remaining_codes,
+                embedder=self.embedder,
+                temperature=0.22,
+            )
+            max_team_prob = max(team_dist.values()) if team_dist else uniform_floor
+            team_excess = _excess(max_team_prob)
+            margin_excess = max(0.0, team_excess - pub_excess)
+            team_likelihoods = {
+                "encoder_direct": max(0.05, min(0.95, 0.50 + 0.45 * team_excess)),
+                "encoder_balanced": max(0.05, min(0.95, 0.50 + 0.40 * margin_excess)),
+                "encoder_cryptic": max(0.05, min(0.95, 0.50 - 0.45 * team_excess)),
+            }
+            team_hint_op = ActionLikelihoodOp(
+                actor_id=clean_actor,
+                action="speak",
+                legal_actions=("speak",),
+                public_label_likelihoods=team_likelihoods,
+                domain_context={
+                    "phase": _PHASE_HINT,
+                    "turn": turn,
+                    "hints": list(clean_hints),
+                    "scope": "group",
+                },
+                scope="group",
+                group_members=("encoder", "decoder"),
+                force_likelihood_update=True,
+            )
+            ops.append(team_hint_op)
+        return tuple(ops), float(max_public_prob), float(max_team_prob)
+
+    def preview_speech_ops(
+        self,
+        actor_id: str,
+        stage: StageSpec,
+        draft_text: str,
+    ) -> tuple[ActionLikelihoodOp, ...]:
+        """Translates a candidate hint draft into the same ops emitted by apply()."""
+        actor = str(actor_id)
+        if stage.domain_context.get("phase") != _PHASE_HINT or actor != "encoder":
+            return ()
+        try:
+            parsed = parse_hints(draft_text)
+        except DecryptoParseError:
+            return ()
+        sanitizer = self.sanitizer_for(actor, stage)
+        sanitized_hints = tuple(
+            sanitizer.sanitize_hint_word(hint, index=idx)
+            for idx, hint in enumerate(parsed.hints)
+        )
+        ops, _max_pub, _max_team = self._hint_epistemic_ops(
+            actor, stage, sanitized_hints
+        )
+        return ops
 
     def _apply_hint_transmission(
         self, decisions: Sequence[TurnDecision], stage: StageSpec, step: int
@@ -981,38 +1135,14 @@ class DecryptoEnvPlugin:
             turn=turn,
             forbidden_keywords=self.env.keywords,
         )
-        # Estimate public ambiguity of the hints using ONLY public hint history.
-        public_dist = score_code_distribution(
-            self._current_hints,
-            [list(h) for h in self.env.hint_history],
-            self.env.remaining_codes(),
-            embedder=self.embedder,
+        hint_ops, max_public_prob, max_team_prob = self._hint_epistemic_ops(
+            actor, stage, self._current_hints
         )
-        max_public_prob = max(public_dist.values()) if public_dist else 0.05
-        enc_likelihoods = {
-            "encoder_direct": max(0.05, min(0.95, 0.25 + 0.70 * max_public_prob)),
-            "encoder_balanced": 0.55,
-            "encoder_cryptic": max(0.05, min(0.95, 0.75 - 0.50 * max_public_prob)),
-        }
+        pub_hint_op = hint_ops[0]
         digest = hashlib.sha1(f"{step}:{actor}:{broadcast_text}".encode()).hexdigest()[:12]
         self._phase = _PHASE_GUESS
         channel_id = (
             stage.channel.channel_id if stage.channel is not None else "clue_broadcast"
-        )
-        pub_hint_op = ActionLikelihoodOp(
-            actor_id=actor,
-            action="speak",
-            legal_actions=("speak",),
-            public_label_likelihoods=enc_likelihoods,
-            domain_context={
-                "phase": _PHASE_HINT,
-                "turn": turn,
-                "hints": list(self._current_hints),
-                "miscommunications": int(self.env.miscommunications),
-                "interceptions": int(self.env.interceptions),
-            },
-            scope="public",
-            force_likelihood_update=True,
         )
         events = [
             ObservationEvent(
@@ -1033,42 +1163,8 @@ class DecryptoEnvPlugin:
                 },
             )
         ]
-        if self.group_space_mode in {"own", "all"}:
-            team_refs = [
-                [self.env.keywords[idx], *self.env.hint_history[idx]]
-                for idx in range(4)
-            ]
-            team_dist = score_code_distribution(
-                self._current_hints,
-                team_refs,
-                self.env.remaining_codes(),
-                embedder=self.embedder,
-                temperature=0.22,
-            )
-            max_team_prob = max(team_dist.values()) if team_dist else 0.05
-            team_likelihoods = {
-                "encoder_direct": max(0.05, min(0.95, 0.20 + 0.75 * max_team_prob)),
-                "encoder_balanced": max(
-                    0.05,
-                    min(0.95, 0.45 + 0.40 * max(0.0, max_team_prob - max_public_prob)),
-                ),
-                "encoder_cryptic": max(0.05, min(0.95, 0.80 - 0.55 * max_team_prob)),
-            }
-            team_hint_op = ActionLikelihoodOp(
-                actor_id=actor,
-                action="speak",
-                legal_actions=("speak",),
-                public_label_likelihoods=team_likelihoods,
-                domain_context={
-                    "phase": _PHASE_HINT,
-                    "turn": turn,
-                    "hints": list(self._current_hints),
-                    "scope": "group",
-                },
-                scope="group",
-                group_members=("encoder", "decoder"),
-                force_likelihood_update=True,
-            )
+        if len(hint_ops) > 1:
+            team_hint_op = hint_ops[1]
             events.append(
                 ObservationEvent(
                     event_id=f"team_hint_eval_t{turn}_s{step}_{digest}",
