@@ -80,7 +80,7 @@ Each plugin keeps its vendored `engine.py`, `presets.py`, `sanitizer.py`, and
 ```bash
 python -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/python -m pytest
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest -n auto
 .venv/bin/ruff check src tests
 .venv/bin/mypy src/counterarc
 ```
