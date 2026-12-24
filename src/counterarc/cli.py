@@ -937,10 +937,10 @@ def _common(parser: argparse.ArgumentParser, envs: Sequence[str]) -> None:
     parser.add_argument("--best-of-n", type=int, default=1)
     parser.add_argument(
         "--group-spaces",
-        default="off",
+        default="all",
         choices=("off", "own", "all"),
-        help="Auxiliary subgroup belief spaces: off (default), own, or all "
-        "(own + projected adversary)",
+        help="Auxiliary subgroup belief spaces: all (default: own + projected adversary), "
+        "own, or off",
     )
     parser.add_argument(
         "--concurrency",

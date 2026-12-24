@@ -24,6 +24,7 @@ from counterarc.core.epistemic_ir import (
     BeliefView,
     CommitmentEffectSpec,
     EpistemicSeed,
+    FragileRoleSurvivalSpec,
     GoalOption,
     GroupSpaceSpec,
     ObservationEvent,
@@ -429,9 +430,10 @@ class AvalonEnvPlugin:
         seat = str(seat_id)
         if seat not in self._focal_spaces:
             raise KeyError(f"unknown seat {seat!r}")
-        if self._informed_evil_group_space is None:
-            return ()
-        if seat in self._informed_evil_members:
+        if (
+            self._informed_evil_group_space is not None
+            and seat in self._informed_evil_members
+        ):
             return (
                 GroupSpaceSpec(
                     space_id="group:informed_evil",
@@ -441,15 +443,27 @@ class AvalonEnvPlugin:
                     role="ally_audience",
                 ),
             )
-        role = str(self.env.role_names[self.seat_index(seat)])
-        _labels, counts = self._labels_and_counts()
-        # Merlin knows the exact informed-evil coalition if and only if neither
-        # Mordred (hidden from Merlin) nor Oberon (excluded from informed_evil)
-        # is in the role deck.
+        if not bool(self.env.is_good[self.seat_index(seat)]):
+            return ()
+        focal_marginals = self._focal_spaces[seat].marginals()
+        known_evil = tuple(
+            other
+            for other in self.seat_ids
+            if other != seat
+            and sum(
+                float(focal_marginals.get(other, {}).get(label, 0.0))
+                for label in EVIL_LABELS
+            )
+            >= 1.0 - 1e-9
+        )
+        if not known_evil:
+            return ()
+        labels, counts = self._labels_and_counts()
         if (
-            role == "Merlin"
+            self._informed_evil_group_space is not None
             and counts.get("Mordred", 0) == 0
             and counts.get("Oberon", 0) == 0
+            and set(known_evil) == set(self._informed_evil_members)
         ):
             return (
                 GroupSpaceSpec(
@@ -461,7 +475,21 @@ class AvalonEnvPlugin:
                     blend_weight=0.5,
                 ),
             )
-        return ()
+        evil_labels = tuple(label for label in labels if label in EVIL_LABELS)
+        proj_pins = {other: evil_labels for other in known_evil}
+        proj_space = ConstraintSpace.from_label_counts(
+            self.seat_ids, counts, pinned_labels=proj_pins
+        )
+        return (
+            GroupSpaceSpec(
+                space_id="projected:informed_evil",
+                space=proj_space,
+                members=frozenset(known_evil),
+                kind="projected",
+                role="adversary_observer",
+                blend_weight=0.5,
+            ),
+        )
 
     def epistemic_seed(self, seat_id: str) -> EpistemicSeed:
         """Cheap, read-only initial belief seed for one seat."""
@@ -864,6 +892,105 @@ class AvalonEnvPlugin:
             result[label] = p_app if action_kind == "vote_approve" else (1.0 - p_app)
         return result
 
+    def _conditioned_action_likelihoods(
+        self,
+        *,
+        actor: str,
+        team: Sequence[str],
+        action_kind: str,
+        round_index: int = 0,
+        base_likelihoods: Mapping[str, float] | None = None,
+        belief_view: BeliefView | None = None,
+    ) -> tuple[tuple[str, ...], tuple[str, ...], dict[int, dict[str, float]] | None]:
+        """Returns ``(condition_entities, condition_labels, {0: clean, 1: tainted})``.
+
+        Only informed roles (Merlin and informed Evil) shift likelihoods based on the
+        latent Evil count among the other team members; uninformed roles keep their
+        public-evidence base likelihood identically across counts.
+        """
+        clean_team = [
+            (self.seat_ids[int(m)] if str(m).isdigit() else str(m))
+            for m in team
+        ]
+        condition_entities = tuple(
+            member for member in clean_team if member != str(actor)
+        )
+        condition_labels = tuple(sorted(EVIL_LABELS))
+        if not condition_entities:
+            return (), condition_labels, None
+        self_included = str(actor) in clean_team
+        base = (
+            dict(base_likelihoods)
+            if base_likelihoods is not None
+            else self._action_label_likelihoods(
+                actor=actor,
+                team=clean_team,
+                action_kind=action_kind,
+                round_index=round_index,
+                belief_view=belief_view,
+            )
+        )
+        clean_table = dict(base)
+        tainted_table = dict(base)
+        forced_hammer = int(round_index) >= int(self.env.config.MAX_ROUNDS) - 1
+        labels, _ = self._labels_and_counts()
+        informed_evil = EVIL_LABELS - {"Oberon"}
+        if action_kind == "proposal":
+            for label in labels:
+                if label == "Merlin":
+                    clean_table[label] = 0.68 if self_included else 0.58
+                    tainted_table[label] = 0.18 if self_included else 0.08
+                elif label in informed_evil:
+                    if self_included:
+                        clean_table[label] = 0.58
+                        tainted_table[label] = 0.55
+                    else:
+                        clean_table[label] = 0.22
+                        tainted_table[label] = 0.62
+        else:
+            for label in labels:
+                if label == "Merlin":
+                    if self_included:
+                        p_clean, p_tainted = 0.85, 0.18
+                    else:
+                        p_clean, p_tainted = 0.78, 0.10
+                elif label in informed_evil:
+                    if self_included:
+                        p_clean, p_tainted = 0.76, 0.78
+                    else:
+                        p_clean, p_tainted = 0.24, 0.78
+                else:
+                    continue
+                if forced_hammer:
+                    p_clean = 0.5 + 0.35 * (p_clean - 0.5)
+                    p_tainted = 0.5 + 0.35 * (p_tainted - 0.5)
+                p_clean = max(0.02, min(0.98, p_clean))
+                p_tainted = max(0.02, min(0.98, p_tainted))
+                clean_table[label] = (
+                    p_clean if action_kind == "vote_approve" else (1.0 - p_clean)
+                )
+                tainted_table[label] = (
+                    p_tainted if action_kind == "vote_approve" else (1.0 - p_tainted)
+                )
+        return condition_entities, condition_labels, {0: clean_table, 1: tainted_table}
+
+    def _good_fragile_survival(self) -> FragileRoleSurvivalSpec | None:
+        labels, counts = self._labels_and_counts()
+        if "Merlin" not in labels or counts.get("Merlin", 0) <= 0:
+            return None
+        good_successes = self._good_successes()
+        if good_successes >= 2:
+            weight = 0.85
+        elif good_successes == 1:
+            weight = 0.35
+        else:
+            weight = 0.15
+        return FragileRoleSurvivalSpec(
+            target_labels=("Merlin",),
+            weight=weight,
+            baseline_utility=0.0,
+        )
+
     def _likelihoods_for_self_inclusion(
         self, *, self_included: bool, action_kind: str
     ) -> dict[str, float]:
@@ -1065,6 +1192,7 @@ class AvalonEnvPlugin:
             support=1.0,
             domain_features={"match_point": match_point},
         )
+        fragile_survival = self._good_fragile_survival() if actor_is_good else None
         return (
             OutcomeBranchSpec(
                 outcome="approved",
@@ -1072,6 +1200,7 @@ class AvalonEnvPlugin:
                 terminal=bool(evil_surrender),
                 terminal_utility=-0.05 if evil_surrender else None,
                 leaf=approved_leaf,
+                fragile_survival=fragile_survival,
             ),
             OutcomeBranchSpec(
                 outcome="rejected",
@@ -1080,6 +1209,7 @@ class AvalonEnvPlugin:
                 leaf=rejected_leaf.model_copy(
                     update={"domain_features": {"match_point": match_point}}
                 ),
+                fragile_survival=fragile_survival,
             ),
         )
 
@@ -1126,6 +1256,7 @@ class AvalonEnvPlugin:
             support=1.0,
             domain_features={"match_point": match_point, "ballot": ballot},
         )
+        fragile_survival = self._good_fragile_survival() if actor_is_good else None
         return (
             OutcomeBranchSpec(
                 outcome="approved",
@@ -1133,6 +1264,7 @@ class AvalonEnvPlugin:
                 terminal=bool(evil_surrender),
                 terminal_utility=-0.05 if evil_surrender else None,
                 leaf=approved_leaf,
+                fragile_survival=fragile_survival,
             ),
             OutcomeBranchSpec(
                 outcome="rejected",
@@ -1146,6 +1278,7 @@ class AvalonEnvPlugin:
                         }
                     }
                 ),
+                fragile_survival=fragile_survival,
             ),
         )
 
@@ -1228,6 +1361,14 @@ class AvalonEnvPlugin:
             round_index=round_index,
             belief_view=belief_view,
         )
+        cond_entities, cond_labels, cond_table = self._conditioned_action_likelihoods(
+            actor=actor,
+            team=team,
+            action_kind="proposal",
+            round_index=round_index,
+            base_likelihoods=likelihoods,
+            belief_view=belief_view,
+        )
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
         good_successes = self._good_successes()
         is_catastrophic = (
@@ -1249,6 +1390,9 @@ class AvalonEnvPlugin:
             action=action_id,
             legal_actions=tuple(stage.action_ids),
             public_label_likelihoods=likelihoods,
+            condition_entities=cond_entities,
+            condition_labels=cond_labels,
+            conditioned_label_likelihoods=cond_table,
             exposure_labels=tuple(sorted(EVIL_LABELS | {"Merlin"})),
             domain_context=domain_ctx,
             scope="public",
@@ -1297,6 +1441,14 @@ class AvalonEnvPlugin:
             round_index=round_index,
             belief_view=belief_view,
         )
+        cond_entities, cond_labels, cond_table = self._conditioned_action_likelihoods(
+            actor=actor,
+            team=team,
+            action_kind="vote_approve" if approved else "vote_reject",
+            round_index=round_index,
+            base_likelihoods=likelihoods,
+            belief_view=belief_view,
+        )
         actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
         good_successes = self._good_successes()
         is_catastrophic = (
@@ -1321,6 +1473,9 @@ class AvalonEnvPlugin:
             action=action_id,
             legal_actions=("approve", "reject"),
             public_label_likelihoods=likelihoods,
+            condition_entities=cond_entities,
+            condition_labels=cond_labels,
+            conditioned_label_likelihoods=cond_table,
             approval=bool(approved),
             exposure_labels=tuple(sorted(EVIL_LABELS | {"Merlin"})),
             domain_context=domain_ctx,
@@ -1716,11 +1871,23 @@ class AvalonEnvPlugin:
             action_kind="proposal",
             round_index=round_index,
         )
+        prop_cond_entities, prop_cond_labels, prop_cond_table = (
+            self._conditioned_action_likelihoods(
+                actor=actor,
+                team=team,
+                action_kind="proposal",
+                round_index=round_index,
+                base_likelihoods=proposal_likelihoods,
+            )
+        )
         proposal_op = ActionLikelihoodOp(
             actor_id=actor,
             action=str(decision.action_id or ""),
             legal_actions=tuple(stage.action_ids),
             public_label_likelihoods=proposal_likelihoods,
+            condition_entities=prop_cond_entities,
+            condition_labels=prop_cond_labels,
+            conditioned_label_likelihoods=prop_cond_table,
             domain_context={
                 "phase": _PHASE_PROPOSAL,
                 "team": list(team),
@@ -1773,37 +1940,51 @@ class AvalonEnvPlugin:
         team = tuple(str(member) for member in stage.domain_context.get("team", ()))
         round_index = int(stage.domain_context.get("round", 0))
         quest = int(stage.domain_context.get("quest", 0))
-        action_observations = tuple(
-            ActionLikelihoodOp(
-                actor_id=seat,
-                action="approve" if ballots[seat] else "reject",
-                legal_actions=("approve", "reject"),
-                public_label_likelihoods=self._action_label_likelihoods(
+        action_observations_list: list[ActionLikelihoodOp] = []
+        for seat in self.seat_ids:
+            vote_kind = "vote_approve" if ballots[seat] else "vote_reject"
+            vote_likelihoods = self._action_label_likelihoods(
+                actor=seat,
+                team=team,
+                action_kind=vote_kind,
+                round_index=round_index,
+            )
+            v_cond_entities, v_cond_labels, v_cond_table = (
+                self._conditioned_action_likelihoods(
                     actor=seat,
                     team=team,
-                    action_kind=(
-                        "vote_approve" if ballots[seat] else "vote_reject"
-                    ),
+                    action_kind=vote_kind,
                     round_index=round_index,
-                ),
-                approval=bool(ballots[seat]),
-                domain_context={
-                    "phase": _PHASE_TEAM_VOTE,
-                    "team": list(team),
-                    "team_size": len(team),
-                    "quest": quest,
-                    "round": round_index,
-                    "ballot_approve": bool(ballots[seat]),
-                    "team_approved": bool(approved),
-                    "actor_in_team": seat in team,
-                },
-                scope="public",
-                commitment_effects=self._vote_commitment_effects(
-                    team, approved=bool(ballots[seat])
-                ),
+                    base_likelihoods=vote_likelihoods,
+                )
             )
-            for seat in self.seat_ids
-        )
+            action_observations_list.append(
+                ActionLikelihoodOp(
+                    actor_id=seat,
+                    action="approve" if ballots[seat] else "reject",
+                    legal_actions=("approve", "reject"),
+                    public_label_likelihoods=vote_likelihoods,
+                    condition_entities=v_cond_entities,
+                    condition_labels=v_cond_labels,
+                    conditioned_label_likelihoods=v_cond_table,
+                    approval=bool(ballots[seat]),
+                    domain_context={
+                        "phase": _PHASE_TEAM_VOTE,
+                        "team": list(team),
+                        "team_size": len(team),
+                        "quest": quest,
+                        "round": round_index,
+                        "ballot_approve": bool(ballots[seat]),
+                        "team_approved": bool(approved),
+                        "actor_in_team": seat in team,
+                    },
+                    scope="public",
+                    commitment_effects=self._vote_commitment_effects(
+                        team, approved=bool(ballots[seat])
+                    ),
+                )
+            )
+        action_observations = tuple(action_observations_list)
         return [
             ObservationEvent(
                 event_id=f"team_vote_{step}",
