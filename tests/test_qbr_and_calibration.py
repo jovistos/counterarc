@@ -134,6 +134,43 @@ def test_calibration_excludes_self_observer_and_supports_group_targets() -> None
     assert evaluator.summary("p0").brier_count == 1
 
 
+def test_calibration_multiclass_one_over_k_and_disjoint_vocab_skip() -> None:
+    evaluator = CalibrationEvaluator()
+    uniform_4 = FakeBeliefView(
+        "p0",
+        {"p1": {"r0": 0.25, "r1": 0.25, "r2": 0.25, "r3": 0.25}},
+    )
+    points = evaluator.evaluate_step(
+        1,
+        uniform_4,
+        (GroundTruthTarget(entity_id="p1", true_labels=frozenset({"r0"})),),
+    )
+    assert len(points) == 1
+    # 1/4 * ((0.75^2) + 3 * (0.25^2)) = 0.75 / 4 = 0.1875
+    assert math.isclose(points[0].brier_error, 0.1875, abs_tol=1e-12)
+
+    binary_view = FakeBeliefView("p0", {"p1": {"side_a": 0.8, "side_b": 0.2}})
+    # Disjoint fine-grained target vocabulary must be skipped cleanly.
+    skipped = evaluator.evaluate_step(
+        2,
+        binary_view,
+        (GroundTruthTarget(entity_id="p1", true_labels=frozenset({"r0"})),),
+    )
+    assert skipped == ()
+    # Coarse target overlapping binary vocabulary computes exact binary Side Brier.
+    coarse = evaluator.evaluate_step(
+        3,
+        binary_view,
+        (
+            GroundTruthTarget(
+                entity_id="p1", true_labels=frozenset({"r0", "r1", "side_a"})
+            ),
+        ),
+    )
+    assert len(coarse) == 1
+    assert math.isclose(coarse[0].brier_error, 0.04, abs_tol=1e-12)
+
+
 class _ChanceParticipant(BaseParticipantMixin):
     def __init__(self, seat_id: str) -> None:
         self.participant_id = seat_id

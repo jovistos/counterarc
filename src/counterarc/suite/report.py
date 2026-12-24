@@ -90,17 +90,23 @@ def _extract_ci_and_p(
     )
 
 
+_BASELINE_GENOME_IDS = frozenset(
+    {"gen0", "gen-0", "seed", GEN0_GENOME.genome_id.strip().lower()}
+)
+
+
 def _is_baseline_row(payload: Mapping[str, Any]) -> bool:
+    if str(payload.get("command") or "").strip().lower() in {"evolve", "ablate"}:
+        return False
     gid = str(payload.get("genome_id") or "").strip().lower()
-    if gid in {"gen0", "gen-0", "seed"}:
+    if gid in _BASELINE_GENOME_IDS:
         return True
     champion = payload.get("champion")
     if isinstance(champion, Mapping):
-        return str(champion.get("genome_id") or "").strip().lower() in {
-            "gen0",
-            "gen-0",
-            "seed",
-        }
+        return (
+            str(champion.get("genome_id") or "").strip().lower()
+            in _BASELINE_GENOME_IDS
+        )
     return False
 
 
@@ -225,6 +231,10 @@ def validate_report_record(
     )
     cand_raw = sr_cand if sr_cand is not None else payload.get("candidate")
     cand: Mapping[str, Any] = cand_raw if isinstance(cand_raw, Mapping) else {}
+    opp_agg_raw = payload.get("opponent")
+    opp_agg: Mapping[str, Any] = (
+        opp_agg_raw if isinstance(opp_agg_raw, Mapping) else {}
+    )
     champ_raw = payload.get("champion")
     champ: Mapping[str, Any] = champ_raw if isinstance(champ_raw, Mapping) else {}
     if isinstance(sr_raw, Mapping):
@@ -246,6 +256,9 @@ def validate_report_record(
             float(cand.get("mean_normalized_utility", 0.0)) if cand else None
         ),
         "brier": cand.get("brier_score") if cand else None,
+        "side_brier": cand.get("side_brier_score") if cand else None,
+        "opponent_brier": opp_agg.get("brier_score") if opp_agg else None,
+        "opponent_side_brier": opp_agg.get("side_brier_score") if opp_agg else None,
         "delta_ref": delta_ref,
         "utility_delta_ci": ci,
         "sign_flip_p": sf_p,

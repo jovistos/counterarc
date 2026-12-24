@@ -91,6 +91,8 @@ class CalibrationEvaluator:
                 str(label): max(0.0, min(1.0, float(probability)))
                 for label, probability in entity_probs.items()
             }
+            if not (target.true_labels & set(clean_probs)):
+                continue
             p_true = sum(
                 probability
                 for label, probability in clean_probs.items()
@@ -98,11 +100,12 @@ class CalibrationEvaluator:
             )
             p_true = max(1e-6, min(1.0, p_true))
             if len(target.true_labels) == 1 and len(clean_probs) >= 2:
-                # Standard multi-class half-Brier in [0, 1] regardless of K.
-                brier = 0.5 * sum(
+                # Mean squared error per class (1/K * sum((p - y)^2)); equals
+                # standard binary Brier when K == 2 and matches multi-role Brier.
+                brier = sum(
                     (probability - (1.0 if label in target.true_labels else 0.0)) ** 2
                     for label, probability in clean_probs.items()
-                )
+                ) / float(len(clean_probs))
                 samples = [
                     (probability, 1.0 if label in target.true_labels else 0.0)
                     for label, probability in clean_probs.items()

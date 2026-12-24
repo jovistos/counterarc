@@ -175,6 +175,13 @@ class InfoSetSimulatorEnv(Protocol):
 
 
 @runtime_checkable
+class CoarseLabelEnv(Protocol):
+    """Optional sub-protocol for environments with coarse faction/side truth labels."""
+
+    def coarse_ground_truth_labels(self) -> Mapping[str, Collection[str]]: ...
+
+
+@runtime_checkable
 class CompositionalActionEnv(Protocol):
     """Optional sub-protocol for environments with multi-part action synthesis."""
 
@@ -190,6 +197,7 @@ class CompositionalActionEnv(Protocol):
 __all__ = [
     "BaseParticipantMixin",
     "CheckpointableEnv",
+    "CoarseLabelEnv",
     "CompositionalActionEnv",
     "DraftSanitizer",
     "EpisodeEnv",
