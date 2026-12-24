@@ -142,6 +142,9 @@ class ActionLikelihoodOp(BaseModel):
     legal_actions: tuple[str, ...] = ()
     public_label_likelihoods: dict[str, float] | None = None
     strategic_label_likelihoods: dict[str, float] | None = None
+    condition_entities: tuple[str, ...] = ()
+    condition_labels: tuple[str, ...] = ()
+    conditioned_label_likelihoods: dict[int, dict[str, float]] | None = None
     approval: bool | None = None
     exposure_labels: tuple[str, ...] | None = None
     domain_context: dict[str, Any] = Field(default_factory=dict)
@@ -270,6 +273,16 @@ LeafSpec = Annotated[
 ]
 
 
+class FragileRoleSurvivalSpec(BaseModel):
+    """Discounts positive branch continuation utility by expected adversary identification risk."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    target_labels: tuple[str, ...]
+    weight: float = 1.0
+    baseline_utility: float = 0.0
+
+
 class OutcomeBranchSpec(BaseModel):
     """One probabilistic continuation branch of an action."""
 
@@ -283,6 +296,7 @@ class OutcomeBranchSpec(BaseModel):
     leaf: LeafSpec = Field(
         default_factory=lambda: PointLeafSpec(),
     )
+    fragile_survival: FragileRoleSurvivalSpec | None = None
 
 
 class SubsetZeroGuard(BaseModel):
@@ -398,6 +412,7 @@ __all__ = [
     "CoordinationSpec",
     "CredalLeafSpec",
     "EpistemicSeed",
+    "FragileRoleSurvivalSpec",
     "GoalOption",
     "GroupSpaceKind",
     "GroupSpaceMode",
