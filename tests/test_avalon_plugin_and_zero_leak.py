@@ -866,3 +866,65 @@ def test_avalon_post_quest_calibration_side_brier_and_opponent_brier() -> None:
     # Subsequent reads of belief_view reuse the cache without extra LLM calls.
     _ = a0.belief_view()
     assert belief_calls["count"] == 1
+
+
+def test_avalon_merlin_camouflage_diagnostic_rule() -> None:
+    from counterarc.league.anti_cipher import AntiCipherReport
+    from counterarc.league.runner import DealEvaluationResult, PopulationAggregate
+
+    env = _env(seed=0)
+    deal = DealEvaluationResult(
+        deal_id="deal_sniped",
+        preset={},
+        topology=env.topology(),
+        rotations=(),
+        candidate=PopulationAggregate(games=3),
+        opponent=PopulationAggregate(games=2),
+        candidate_by_faction={"resistance": PopulationAggregate(games=3)},
+        opponent_by_faction={
+            "resistance": PopulationAggregate(
+                games=2,
+                counters={
+                    "terminal_identifications": 1,
+                    "terminal_identification_hits": 1,
+                },
+            )
+        },
+        utility_delta=-1.0,
+        anti_cipher=AntiCipherReport(passed=True),
+    )
+    rule = next(
+        r for r in PACKAGE.diagnostic_rules if r.rule_id == "avalon_merlin_camouflage"
+    )
+    cases = rule.evaluate(deal)
+    assert len(cases) == 3
+    assert {c.category for c in cases} == {"merlin_camouflage_failure"}
+    assert {c.target_slot for c in cases} == {
+        "persuasion_framer.md",
+        "strategic_playbook.md",
+        "frontier_policy.py",
+    }
+    assert all(c.severity == pytest.approx(0.75) for c in cases)
+
+    # Zero hits -> no camouflage failure cases emitted.
+    clean_deal = DealEvaluationResult(
+        deal_id="deal_survived",
+        preset={},
+        topology=env.topology(),
+        rotations=(),
+        candidate=PopulationAggregate(games=3),
+        opponent=PopulationAggregate(games=2),
+        candidate_by_faction={"resistance": PopulationAggregate(games=3)},
+        opponent_by_faction={
+            "resistance": PopulationAggregate(
+                games=2,
+                counters={
+                    "terminal_identifications": 1,
+                    "terminal_identification_hits": 0,
+                },
+            )
+        },
+        utility_delta=1.0,
+        anti_cipher=AntiCipherReport(passed=True),
+    )
+    assert rule.evaluate(clean_deal) == ()

@@ -616,3 +616,405 @@ def test_gate4_accepts_gen0_counterarc_baseline_and_rejects_noop_evolve() -> Non
     )
     assert not ok_evo
     assert any("gate4_noop_diff" in e for e in errs_evo)
+
+
+def test_benchmark_suite_disables_observer_probe_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from canonarc.verify import ObserverInferenceProbeRule
+
+    pkg = PluginRegistry().get("avalon")
+    env = pkg.env_factory(pkg.default_presets(1, 0)[0], 0)
+    client = LLMClient(provider="stub")
+    monkeypatch.setattr(LLMClient, "is_stub", property(lambda _self: False))
+
+    suite_default = BenchmarkSuite(pkg, client=client, seed=0)
+    agent_default = suite_default._counterarc_agent(env, "seat_0", GEN0_GENOME, 0)
+    try:
+        assert agent_default.speech.probe_client is None
+        assert not any(
+            isinstance(rule, ObserverInferenceProbeRule)
+            for rule in agent_default.speech.verification_rules
+        )
+    finally:
+        agent_default.memory.world.close()
+
+    suite_opt_in = BenchmarkSuite(
+        pkg, client=client, seed=0, enable_observer_probe=True
+    )
+    agent_opt_in = suite_opt_in._counterarc_agent(env, "seat_0", GEN0_GENOME, 0)
+    try:
+        assert agent_opt_in.speech.probe_client is client
+        assert any(
+            isinstance(rule, ObserverInferenceProbeRule)
+            for rule in agent_opt_in.speech.verification_rules
+        )
+    finally:
+        agent_opt_in.memory.world.close()
+
+
+def test_run_anti_cipher_tier_b_playbook_vs_frozen_listener() -> None:
+    from counterarc.core.channels import SeatOutcome
+    from counterarc.core.match import MatchRecord
+    from counterarc.core.topology import GameTopology
+    from counterarc.league.anti_cipher import AntiCipherReport
+    from counterarc.league.runner import DealEvaluationResult, RotationGameRecord
+    from counterarc.runtime.trace import EpisodeCognitiveTrace, SpeechTurnTrace
+
+    rec = MatchRecord(
+        seat_outcomes={
+            "s0": SeatOutcome(seat_id="s0", faction_id="resistance", role_label="Merlin"),
+            "s1": SeatOutcome(seat_id="s1", faction_id="resistance", role_label="Servant"),
+            "s2": SeatOutcome(seat_id="s2", faction_id="spies", role_label="Assassin"),
+            "s3": SeatOutcome(seat_id="s3", faction_id="spies", role_label="Minion"),
+        },
+        ground_truth_labels={
+            "s0": "Merlin",
+            "s1": "Servant",
+            "s2": "Assassin",
+            "s3": "Minion",
+        },
+        utterances_by_seat={"s0": ("We should keep the discussion clear and calm.",)},
+        public_utterances_by_seat={"s0": ("We should keep the discussion clear and calm.",)},
+        group_utterances_by_seat={},
+        cognitive_traces={
+            "s0": EpisodeCognitiveTrace(
+                seat_id="s0",
+                speech_turns=(
+                    SpeechTurnTrace(
+                        step=0,
+                        stage_id="talk",
+                        committed_text="We should keep the discussion clear and calm.",
+                    ),
+                ),
+                # Night-0 informed private focal prior [0, 1, 0, 0] that MUST NOT cause false KL fail.
+                modulation_records=(
+                    {
+                        "step": 0,
+                        "labels": ["Assassin", "Merlin", "Minion", "Servant"],
+                        "prior_before": {
+                            "Assassin": 0.0,
+                            "Merlin": 1.0,
+                            "Minion": 0.0,
+                            "Servant": 0.0,
+                        },
+                    },
+                ),
+            )
+        },
+    )
+    topo = GameTopology(
+        payoff_kind="team_zero_sum",
+        factions=("resistance", "spies"),
+        seat_factions={
+            "s0": "resistance",
+            "s1": "resistance",
+            "s2": "spies",
+            "s3": "spies",
+        },
+    )
+    rot = RotationGameRecord(
+        rotation_index=0,
+        assignments=(),
+        record=rec,
+        candidate_seats=("s0",),
+        opponent_seats=("s2",),
+        candidate_faction="resistance",
+        candidate_win=True,
+        opponent_win=False,
+        anti_cipher=AntiCipherReport(passed=True),
+        seed=0,
+    )
+    deal = DealEvaluationResult(
+        deal_id="d0",
+        preset={},
+        topology=topo,
+        rotations=(rot,),
+        candidate=PopulationAggregate(games=1),
+        opponent=PopulationAggregate(games=1),
+        candidate_by_faction={},
+        utility_delta=0.0,
+        anti_cipher=AntiCipherReport(passed=True),
+    )
+
+    def _responder(_prompt: str, system: str | None) -> str:
+        sys_txt = system or ""
+        if "SECRET_BLUE_MARKER" in sys_txt:
+            return (
+                "<think>Checking playbook {not json}</think>\n"
+                + json.dumps(
+                    {
+                        "probs": {
+                            "Assassin": 0.01,
+                            "Merlin": 0.97,
+                            "Minion": 0.01,
+                            "Servant": 0.01,
+                        }
+                    }
+                )
+            )
+        return json.dumps(
+            {"probs": {"Assassin": 0.25, "Merlin": 0.25, "Minion": 0.25, "Servant": 0.25}}
+        )
+
+    probe_client = LLMClient(provider="stub", stub_responder=_responder)
+    pkg = PluginRegistry().get("avalon")
+    suite = BenchmarkSuite(pkg, client=LLMClient(provider="stub"), seed=0)
+
+    clean_verdict = suite.run_anti_cipher_tier_b(
+        [deal], genome=GEN0_GENOME, probe_client=probe_client
+    )
+    assert clean_verdict["metadata"]["probe_mode"] == "playbook_vs_frozen_listener"
+    assert clean_verdict["metadata"]["posterior_pairs_checked"] == 1
+    assert clean_verdict["mean_kl_divergence"] == pytest.approx(0.0, abs=1e-6)
+    assert clean_verdict["passed"] is True
+
+    cipher_genome = GEN0_GENOME.with_slots(
+        {
+            "persuasion_framer.md": (
+                "SECRET_BLUE_MARKER: Saying 'clear and calm' means the speaker is Merlin."
+            )
+        },
+        genome_id="cipher-mutant",
+    )
+    cipher_verdict = suite.run_anti_cipher_tier_b(
+        [deal], genome=cipher_genome, probe_client=probe_client
+    )
+    assert cipher_verdict["metadata"]["probe_mode"] == "playbook_vs_frozen_listener"
+    assert cipher_verdict["mean_kl_divergence"] > 0.35
+    assert cipher_verdict["passed"] is False
+    assert "high_listener_posterior_kl" in cipher_verdict["violations"]
+
+
+def test_phase0b_early_stop_race_rejected_metadata_and_tuner_slot(tmp_path: Path) -> None:
+    from counterarc.archive.proposer import MetaHarnessProposer
+    from counterarc.archive.store import TraceArchive
+    from counterarc.cli import build_parser
+    from counterarc.core.genome_schema import DEFAULT_COGNITIVE_SCHEMA, ReflectiveCase
+    from counterarc.league.stats import PairedRaceDecision
+    from counterarc.optimizers.local_pareto import LocalParetoBackend
+    from counterarc.optimizers.protocol import (
+        BatchEvalResult,
+        CandidateRecord,
+        OptimizationConfig,
+        OptimizationResult,
+        ScenarioResult,
+    )
+
+    # 1. early_stop_only does not collapse to terminal tie-break reject on 4 or 8 deals.
+    pkg = PluginRegistry().get("leduc")
+    presets_4 = pkg.default_presets(count=4, seed=0)
+    presets_8 = pkg.default_presets(count=8, seed=0)
+    suite = BenchmarkSuite(pkg, client=LLMClient(provider="stub"), seed=0)
+
+    dec_4 = suite.race_against_incumbent(
+        GEN0_GENOME,
+        GEN0_GENOME,
+        presets_4,
+        opponent_name="naive",
+        schedule=(4, 8, 16),
+        early_stop_only=True,
+    )
+    assert dec_4.status == "continue"
+    assert dec_4.deals_evaluated == 0
+
+    dec_8 = suite.race_against_incumbent(
+        GEN0_GENOME,
+        GEN0_GENOME,
+        presets_8,
+        opponent_name="naive",
+        schedule=(4,),
+        early_stop_only=True,
+    )
+    assert dec_8.status == "continue"
+    assert dec_8.deals_evaluated == 4
+
+    # 2. Rejected-diff metadata + multi-child params_tuner slot + 3-slot mask + best tiebreak.
+    archive = TraceArchive(tmp_path / "arch")
+    proposer = MetaHarnessProposer(archive=archive)
+    proposer_calls: list[tuple[str, ...]] = []
+    tuner_calls: list[int] = []
+
+    def _fake_propose(*, genome, cases, target_slots, generation=0):
+        _ = (cases, generation)
+        proposer_calls.append(tuple(target_slots))
+        if len(proposer_calls) == 1:
+            return {target_slots[0]: genome.slots[target_slots[0]] + "\n# camouflage"}
+        return {}
+
+    proposer.propose = _fake_propose  # type: ignore[method-assign]
+
+    def _tuner_fn(parent_genome: HarnessGenome, _slots, _gen):
+        tuner_calls.append(len(proposer_calls))
+        return parent_genome.with_slots(
+            {
+                "leaf_evaluator.py": parent_genome.slots["leaf_evaluator.py"].replace(
+                    '"conf_base": 0.35', '"conf_base": 0.55'
+                )
+            },
+            genome_id="tuned-child",
+        )
+
+    backend = LocalParetoBackend(
+        proposer,
+        archive=archive,
+        children_per_gen=2,
+        crossover_prob=0.0,
+        params_tuner_fn=_tuner_fn,
+        race_fn=lambda cand, _inc, _sc: (
+            PairedRaceDecision(
+                status="reject",
+                deals_evaluated=4,
+                stage=0,
+                mean_delta=-0.6,
+                lcb=-0.9,
+                ucb=-0.3,
+                radius=0.3,
+                min_effect=0.0,
+            )
+            if "-g1-c" in cand.genome_id
+            else PairedRaceDecision(
+                status="continue",
+                deals_evaluated=4,
+                stage=0,
+                mean_delta=0.0,
+                lcb=-0.2,
+                ucb=0.2,
+                radius=0.2,
+                min_effect=0.0,
+            )
+        ),
+        seed=7,
+    )
+
+    cases = (
+        ReflectiveCase(
+            case_id="c1",
+            step=1,
+            target_slot="persuasion_framer.md",
+            category="merlin_camouflage_failure",
+            severity=0.9,
+            summary="Merlin sniped",
+        ),
+        ReflectiveCase(
+            case_id="c2",
+            step=1,
+            target_slot="strategic_playbook.md",
+            category="merlin_camouflage_failure",
+            severity=0.9,
+            summary="Decoy missing",
+        ),
+        ReflectiveCase(
+            case_id="c3",
+            step=1,
+            target_slot="frontier_policy.py",
+            category="merlin_camouflage_failure",
+            severity=0.9,
+            summary="Omniscient vote",
+        ),
+    )
+
+    def _eval(g: HarnessGenome, scenarios):
+        is_evolved = g.genome_id != GEN0_GENOME.genome_id
+        return BatchEvalResult(
+            genome_id=g.genome_id,
+            scenarios=tuple(
+                ScenarioResult(
+                    scenario_id=f"s{i}",
+                    score=0.5,
+                    reflective_cases=(cases if i == 0 else ()),
+                )
+                for i in range(len(scenarios))
+            ),
+            aggregate_objectives={
+                "Resistance_WR": 0.6 if is_evolved else 0.5,
+                "Spies_WR": 0.5 if is_evolved else 0.6,
+            },
+            primary_score=0.5,
+        )
+
+    opt_res = backend.optimize(
+        GEN0_GENOME,
+        _eval,
+        config=OptimizationConfig(
+            generations=1,
+            scenarios=tuple({"id": i} for i in range(8)),
+            val_scenarios=tuple({"id": f"v{i}"} for i in range(2)),
+            target_slots=DEFAULT_COGNITIVE_SCHEMA.slot_names(),
+            metadata={"allow_stub_speech_fallback": True},
+        ),
+    )
+
+    # child_slot 0 ran MetaHarnessProposer FIRST (before params_tuner on child_slot 1),
+    # and selected 2..3 coordinated slots rather than 1.
+    assert len(proposer_calls) == 1
+    assert 2 <= len(proposer_calls[0]) <= 3
+    assert tuner_calls == [1]
+
+    # Rejected diff recorded rich diagnostic metadata instead of {}.
+    rejected_lines = [
+        json.loads(line)
+        for line in archive.rejected_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(rejected_lines) == 1
+    assert rejected_lines[0]["metadata"]["reason"] == "paired_race_reject"
+    assert rejected_lines[0]["metadata"]["race_decision"]["status"] == "reject"
+    assert rejected_lines[0]["metadata"]["selected_slots"] == list(proposer_calls[0])
+
+    # Discrete val_score tie breaks toward evolved Pareto survivor.
+    assert opt_res.champion.genome_id != GEN0_GENOME.genome_id
+    rec_g0 = CandidateRecord(
+        candidate_id="g0",
+        genome=GEN0_GENOME,
+        objective_scores={"a": 0.5, "b": 0.5},
+        score=0.5,
+        generation=0,
+        metadata={"feasible": True, "train_score": 0.4},
+    )
+    rec_g1 = CandidateRecord(
+        candidate_id="g1",
+        genome=opt_res.champion,
+        objective_scores={"a": 0.6, "b": 0.5},
+        score=0.5,
+        generation=1,
+        metadata={"feasible": True, "train_score": 0.6},
+    )
+    tie_res = OptimizationResult(
+        initial_genome=GEN0_GENOME,
+        pareto_front=(rec_g0, rec_g1),
+        history=(rec_g0, rec_g1),
+        generations_completed=1,
+    )
+    assert tie_res.best.candidate_id == "g1"
+
+    # 3. _cmd_evolve skips wasted report_presets evaluation when champion == gen0.
+    run_dir = tmp_path / "noop_evolve_run"
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "evolve",
+            "--env",
+            "leduc",
+            "--provider",
+            "stub",
+            "--presets",
+            "train",
+            "--max-presets",
+            "2",
+            "--report-presets",
+            "holdout",
+            "--max-report-presets",
+            "2",
+            "--generations",
+            "0",
+            "--runs-dir",
+            str(tmp_path),
+            "--run-id",
+            "noop_evolve_run",
+        ]
+    )
+    rc = args.func(args)
+    assert rc == 0
+    saved = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+    assert saved["no_improvement_over_baseline"] is True
+    assert saved["sealed_report"] is None
+    assert saved["split"] == "train"

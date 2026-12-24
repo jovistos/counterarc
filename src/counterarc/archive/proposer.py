@@ -131,12 +131,17 @@ class MetaHarnessProposer:
         return digest.hexdigest()
 
     def mark_rejected(
-        self, genome: HarnessGenome, proposals: Mapping[str, str], target_slots: Sequence[str]
+        self,
+        genome: HarnessGenome,
+        proposals: Mapping[str, str],
+        target_slots: Sequence[str],
+        *,
+        metadata: Mapping[str, Any] | None = None,
     ) -> str:
         signature = self._signature(genome, proposals, target_slots)
         self._rejected.add(signature)
         if self.archive is not None:
-            self.archive.record_rejected_diff(signature)
+            self.archive.record_rejected_diff(signature, metadata=metadata)
         return signature
 
     # -- Prompt builders ------------------------------------------------

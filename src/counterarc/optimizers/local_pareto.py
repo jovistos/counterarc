@@ -158,13 +158,16 @@ def _select_mutation_mask(
     weights: Mapping[str, float],
     rng: random.Random,
     *,
-    max_focus_slots: int = 2,
+    max_focus_slots: int = 3,
+    min_focus_slots: int = 1,
 ) -> tuple[str, ...]:
-    """Selects a focused 1–2 slot mutation mask weighted by counterfactual regret."""
+    """Selects a focused 1..max_focus_slots mutation mask weighted by counterfactual regret."""
     clean = tuple(slots)
     if len(clean) <= max_focus_slots:
         return clean
-    k = 1 if len(clean) == 1 else rng.choice((1, min(max_focus_slots, len(clean))))
+    upper = min(max(1, int(max_focus_slots)), len(clean))
+    lower = max(1, min(int(min_focus_slots), upper))
+    k = 1 if len(clean) == 1 else rng.randint(lower, upper)
     remaining = list(clean)
     picked: list[str] = []
     for _ in range(k):
@@ -236,21 +239,61 @@ class LocalParetoBackend:
         genome: HarnessGenome,
         proposals: Mapping[str, Any],
         slots: Sequence[str],
+        *,
+        errors_out: dict[str, list[str]] | None = None,
     ) -> dict[str, str]:
         clean: dict[str, str] = {}
         for slot in slots:
             if slot not in proposals:
                 continue
             text = str(proposals[slot])
-            if not text or text == str(genome.slots.get(slot, "")):
+            if not text:
+                if errors_out is not None:
+                    errors_out[slot] = ["empty_proposal"]
+                continue
+            if text == str(genome.slots.get(slot, "")):
+                if errors_out is not None:
+                    errors_out[slot] = ["identical_to_parent"]
                 continue
             if slot.endswith(".py"):
                 spec: SlotSpec = self.schema.slot(slot)
                 validation = self.sandbox.validate_runtime(spec, text)
                 if not validation.ok:
+                    if errors_out is not None:
+                        errors_out[slot] = [str(e) for e in validation.errors]
                     continue
             clean[slot] = text
         return clean
+
+    def _record_rejection(
+        self,
+        parent_genome: HarnessGenome,
+        proposals: Mapping[str, str],
+        selected_slots: Sequence[str],
+        *,
+        metadata: Mapping[str, Any],
+    ) -> None:
+        try:
+            self.proposer.mark_rejected(  # type: ignore[attr-defined]
+                parent_genome,
+                proposals,
+                selected_slots,
+                metadata=metadata,
+            )
+            return
+        except TypeError:
+            self.proposer.mark_rejected(  # type: ignore[attr-defined]
+                parent_genome, proposals, selected_slots
+            )
+            return
+        except AttributeError:
+            pass
+        if self.archive is not None:
+            try:
+                digest = f"{parent_genome.genome_id}:{','.join(selected_slots)}"
+                self.archive.record_rejected_diff(digest, metadata=metadata)
+            except AttributeError:
+                pass
 
     def _archive_candidate(
         self,
@@ -505,7 +548,12 @@ class LocalParetoBackend:
                             if crossed.slots.get(s) != parent.genome.slots.get(s)
                         )
 
-                if child is None and self.params_tuner_fn is not None and child_slot == 0:
+                tuner_slot = 0 if children_per_gen == 1 else children_per_gen - 1
+                if (
+                    child is None
+                    and self.params_tuner_fn is not None
+                    and child_slot == tuner_slot
+                ):
                     try:
                         tuned = self.params_tuner_fn(parent.genome, slots, generation)
                     except Exception:  # noqa: BLE001
@@ -543,11 +591,20 @@ class LocalParetoBackend:
                         if parent_eval is not None
                         else ()
                     )
-                    if children_per_gen > 1 and len(slots) > 2:
+                    if children_per_gen > 1 and len(slots) > 3:
                         weights = _slot_regret_weights(cases, slots)
+                        active_case_slots = {
+                            c.target_slot for c in cases if c.target_slot in set(slots)
+                        }
+                        min_focus = 2 if len(active_case_slots) >= 2 else 1
                         selected_slots = _select_mutation_mask(
-                            slots, weights, self._rng, max_focus_slots=2
+                            slots,
+                            weights,
+                            self._rng,
+                            max_focus_slots=3,
+                            min_focus_slots=min_focus,
                         )
+                    proposal_error: str | None = None
                     try:
                         proposed = self.proposer.propose(
                             genome=parent.genome,
@@ -555,18 +612,44 @@ class LocalParetoBackend:
                             target_slots=selected_slots,
                             generation=generation,
                         )
-                    except Exception:  # noqa: BLE001 - a bad proposal must not abort evolution
+                    except Exception as exc:  # noqa: BLE001 - a bad proposal must not abort evolution
                         proposed = {}
+                        proposal_error = f"{type(exc).__name__}: {exc}"
+                    sandbox_errors: dict[str, list[str]] = {}
                     updates = self._validate_updates(
-                        parent.genome, proposed, selected_slots
+                        parent.genome,
+                        proposed,
+                        selected_slots,
+                        errors_out=sandbox_errors,
                     )
                     if not updates:
                         try:
-                            self.proposer.mark_rejected(  # type: ignore[attr-defined]
-                                parent.genome, dict(proposed), selected_slots
-                            )
+                            proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]
                         except AttributeError:
-                            pass
+                            proposer_errors = None
+                        reject_meta: dict[str, Any] = {
+                            "reason": "empty_or_invalid_proposal",
+                            "generation": int(generation),
+                            "child_slot": int(child_slot),
+                            "parent_id": parent.genome.genome_id,
+                            "origin": child_origin,
+                            "selected_slots": list(selected_slots),
+                            "proposed_slots": sorted(str(k) for k in proposed.keys()),
+                        }
+                        if proposal_error:
+                            reject_meta["proposal_exception"] = proposal_error
+                        if sandbox_errors:
+                            reject_meta["sandbox_validation_errors"] = sandbox_errors
+                        if isinstance(proposer_errors, Mapping) and proposer_errors:
+                            reject_meta["proposer_validation_errors"] = {
+                                str(k): list(v) for k, v in proposer_errors.items()
+                            }
+                        self._record_rejection(
+                            parent.genome,
+                            {str(k): str(v) for k, v in dict(proposed).items()},
+                            selected_slots,
+                            metadata=reject_meta,
+                        )
                         continue
                     child = parent.genome.with_slots(
                         updates,
@@ -593,18 +676,25 @@ class LocalParetoBackend:
                         )
                         if str(race_decision_dict.get("status")) == "reject":
                             race_rejections += 1
-                            try:
-                                self.proposer.mark_rejected(  # type: ignore[attr-defined]
-                                    parent.genome,
-                                    {
-                                        s: child.slots[s]
-                                        for s in selected_slots
-                                        if s in child.slots
-                                    },
-                                    selected_slots,
-                                )
-                            except AttributeError:
-                                pass
+                            self._record_rejection(
+                                parent.genome,
+                                {
+                                    s: child.slots[s]
+                                    for s in selected_slots
+                                    if s in child.slots
+                                },
+                                selected_slots,
+                                metadata={
+                                    "reason": "paired_race_reject",
+                                    "generation": int(generation),
+                                    "child_slot": int(child_slot),
+                                    "parent_id": parent.genome.genome_id,
+                                    "child_id": child.genome_id,
+                                    "origin": child_origin,
+                                    "selected_slots": list(selected_slots),
+                                    "race_decision": race_decision_dict,
+                                },
+                            )
                             continue
 
                 child_eval = evaluate(child, config.scenarios)
