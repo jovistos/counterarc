@@ -13,6 +13,7 @@ from counterarc.core.channels import (
 from counterarc.core.epistemic_ir import (
     ActionCandidate,
     ActionLikelihoodOp,
+    CredalLeafSpec,
     EpistemicSeed,
     GroupSpaceSpec,
     ObservationEvent,
@@ -246,10 +247,11 @@ def test_guess_candidates_are_typed_and_interceptor_is_keyword_invariant() -> No
             assert candidate.signaling_preview.legal_actions == tuple(
                 guess_a.action_ids
             )
-            assert isinstance(candidate.signaling_target, SubsetProbabilityTarget)
+            assert candidate.signaling_target is None
             assert candidate.outcome_branches
             assert all(
-                isinstance(branch.leaf, PointLeafSpec)
+                isinstance(branch.leaf, CredalLeafSpec)
+                and isinstance(branch.leaf.expected, PointLeafSpec)
                 for branch in candidate.outcome_branches
             )
             labels = set(
@@ -569,3 +571,161 @@ def test_parse_hints_and_sanitizer_handle_all_live_transcript_edge_cases() -> No
     assert stage is not None
     assert "End with 'My clues are alpha, beta, and gamma.'" in stage.stimulus
     assert "without quotes or trailing qualifiers" in stage.stimulus
+
+
+def test_decrypto_preview_ops_embedder_binding_cosine_and_pareto_goals() -> None:
+    from counterarc.core.ports import EmbedderAwareEnv, SpeechPreviewEnv
+    from counterarc.plugins.decrypto.plugin import _embedding_similarity
+
+    class _UnitEmbedder:
+        embedder_id = "unit-test-embedder"
+
+        def embed_batch(self, texts: list[str]) -> list[list[float]]:
+            vectors = {
+                "same": [1.0, 0.0],
+                "ortho": [0.0, 1.0],
+                "opp": [-1.0, 0.0],
+            }
+            return [vectors.get(text, [1.0, 0.0]) for text in texts]
+
+    embedder = _UnitEmbedder()
+    assert _embedding_similarity(embedder, "same", "same") == 1.0
+    assert _embedding_similarity(embedder, "same", "ortho") == 0.0
+    assert _embedding_similarity(embedder, "same", "opp") == 0.0
+
+    # Verify non-dominated Pareto communication goals.
+    env = _env(_preset("short_4t", seed=5, group_space_mode="all"), seed=5)
+    stage = env.current_stage()
+    assert stage is not None
+    goals = env.communication_goals("encoder", stage)
+    assert len(goals) == 2
+    g_map = {goal.goal_id: goal for goal in goals}
+    assert g_map["transmit_disambiguating_clues"].public_plausibility == 0.55
+    assert g_map["transmit_disambiguating_clues"].focal_utility == 0.85
+    assert g_map["obfuscate_from_interceptor"].public_plausibility == 0.85
+    assert g_map["obfuscate_from_interceptor"].focal_utility == 0.65
+
+    # Verify EmbedderAwareEnv binding preserves already-bound embedder.
+    assert isinstance(env, EmbedderAwareEnv)
+    assert isinstance(env, SpeechPreviewEnv)
+    assert env.embedder is None
+    env.bind_embedder(embedder)
+    assert env.embedder is embedder
+
+    # Verify preview_speech_ops matches apply()'s emitted ActionLikelihoodOps.
+    draft = "My clues are amber, brick, and cedar."
+    preview_ops = env.preview_speech_ops("encoder", stage, draft)
+    assert len(preview_ops) == 2
+    assert preview_ops[0].scope == "public"
+    assert preview_ops[1].scope == "group"
+    assert preview_ops[1].group_members == ("encoder", "decoder")
+    assert env.preview_speech_ops("encoder", stage, "No clues here.") == ()
+
+    events = env.apply(
+        (
+            TurnDecision(
+                actor_id="encoder",
+                stage_id=stage.stage_id,
+                action_id="speak",
+                utterance=UtteranceSubmission(
+                    text=draft,
+                    channel_id="clue_broadcast",
+                ),
+            ),
+        )
+    )
+    emitted_ops = tuple(
+        op for event in events for op in event.epistemic_ops
+    )
+    assert emitted_ops == preview_ops
+
+
+def test_hint_epistemic_ops_anchored_and_monotonic(monkeypatch: Any) -> None:
+    """Likelihood curves must be uniform at p <= 1/K and strictly monotone above it."""
+    import counterarc.plugins.decrypto.plugin as decrypto_mod
+    from counterarc.core.genome_schema import GEN0_GENOME
+    from counterarc.core.sandbox import SandboxedSlotRunner
+    from counterarc.runtime.belief_tracker import HeterogeneousBeliefTracker
+
+    env = _env(_preset("short_4t", seed=3, group_space_mode="all"), seed=3)
+    stage = env.current_stage()
+    assert stage is not None
+    codes = list(env.env.remaining_codes())
+    k = len(codes)
+    u_k = 1.0 / float(k)
+
+    def _dist_with_top(top_p: float) -> dict[str, float]:
+        rest = (1.0 - top_p) / float(k - 1)
+        return {code: (top_p if idx == 0 else rest) for idx, code in enumerate(codes)}
+
+    def _make_tracker() -> HeterogeneousBeliefTracker:
+        seed = env.epistemic_seed("encoder")
+        runner = SandboxedSlotRunner(
+            {"likelihood_modulator.py": GEN0_GENOME.slot("likelihood_modulator.py")},
+            expected_functions={"likelihood_modulator.py": "modulate_observation"},
+        )
+        return HeterogeneousBeliefTracker(
+            seed.public_space.copy(),
+            seed.focal_space.copy(),
+            focal_id="encoder",
+            slot_runner=runner,
+            actor_ids=tuple(seed.public_space.entities),
+            group_spaces=seed.group_spaces,
+            group_space_mode="all",
+        )
+
+    def _appraise_raw(pub_dist: dict[str, float], team_dist: dict[str, float]) -> Any:
+        probs = iter([pub_dist, team_dist])
+        monkeypatch.setattr(
+            decrypto_mod,
+            "score_code_distribution",
+            lambda *args, **kwargs: next(probs),
+        )
+        ops, _, _ = env._hint_epistemic_ops("encoder", stage, ("alpha", "bravo", "charlie"))
+        return ops, _make_tracker().appraise_speech_ops(ops)
+
+    def _appraise_pair(pub_p: float, team_p: float) -> Any:
+        return _appraise_raw(_dist_with_top(pub_p), _dist_with_top(team_p))
+
+    # Zero-point anchor: uniform or below-uniform probabilities give [0.5, 0.5, 0.5] and zero shifts.
+    ops_u, app_u = _appraise_pair(u_k, u_k)
+    assert ops_u[0].public_label_likelihoods == {
+        "encoder_direct": 0.50,
+        "encoder_balanced": 0.50,
+        "encoder_cryptic": 0.50,
+    }
+    assert ops_u[1].public_label_likelihoods == {
+        "encoder_direct": 0.50,
+        "encoder_balanced": 0.50,
+        "encoder_cryptic": 0.50,
+    }
+    assert app_u.adversary_exposure == 0.0
+    assert app_u.ally_alignment == 0.0
+
+    ops_low, app_low = _appraise_raw({codes[0]: 0.01}, {codes[0]: 0.01})
+    assert ops_low[0].public_label_likelihoods == {
+        "encoder_direct": 0.50,
+        "encoder_balanced": 0.50,
+        "encoder_cryptic": 0.50,
+    }
+    assert ops_low[1].public_label_likelihoods == {
+        "encoder_direct": 0.50,
+        "encoder_balanced": 0.50,
+        "encoder_cryptic": 0.50,
+    }
+    assert app_low.adversary_exposure == 0.0
+    assert app_low.ally_alignment == 0.0
+
+    # Strict monotonicity of adversary_exposure in max_public_prob (fixed team_p = u_k).
+    _, app_pub_blind = _appraise_pair(0.043, u_k)
+    _, app_pub_leaky = _appraise_pair(0.291, u_k)
+    _, app_pub_high = _appraise_pair(0.80, u_k)
+    assert 0.0 < app_pub_blind.adversary_exposure < app_pub_leaky.adversary_exposure < app_pub_high.adversary_exposure
+    assert app_pub_leaky.ally_alignment == 0.0
+
+    # Strict monotonicity of ally_alignment in max_team_prob (fixed pub_p = u_k).
+    _, app_team_noise = _appraise_pair(u_k, 0.066)
+    _, app_team_good = _appraise_pair(u_k, 0.224)
+    _, app_team_high = _appraise_pair(u_k, 0.80)
+    assert 0.0 < app_team_noise.ally_alignment < app_team_good.ally_alignment < app_team_high.ally_alignment
+    assert app_team_high.adversary_exposure == 0.0
