@@ -324,7 +324,12 @@ class FrontierActionSelector:
             history_token=history_token,
             catastrophic_ids=catastrophic_ids,
         )
-        if planning is not None and planning.candidates:
+        if coordination_action is not None:
+            # Enforce the deterministic symmetry-coordination directive so the
+            # action model cannot override a non-catastrophic quota/partition
+            # assignment and cause allied collisions.
+            allowed_ids = [coordination_action]
+        elif planning is not None and planning.candidates:
             allowed_ids = [plan.action_id for plan in planning.candidates]
         else:
             allowed_ids = [
@@ -333,8 +338,6 @@ class FrontierActionSelector:
                 if not candidate.catastrophic
                 and candidate.action_id not in catastrophic_ids
             ]
-        if coordination_action is not None and coordination_action not in allowed_ids:
-            allowed_ids.append(coordination_action)
         if not allowed_ids:
             allowed_ids = list(ids)
         allowed_set = set(allowed_ids)

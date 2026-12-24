@@ -1389,6 +1389,21 @@ class AvalonEnvPlugin:
             "actor_in_team": actor in team,
             "card": 1 if success else 0,
         }
+        actor_is_good = bool(self.env.is_good[self.seat_index(actor)])
+        informed_evil_on_team = (
+            sum(1 for member in team if member in self._informed_evil_members)
+            if actor in self._informed_evil_members
+            else 0
+        )
+        # On match point (2 Good successes), playing pass is only catastrophic
+        # when the acting Spy cannot rely on strictly more than required_failures
+        # coordinated informed-Evil teammates on the quest team.
+        evil_pass_catastrophic = (
+            not actor_is_good
+            and success
+            and self._good_successes() == 2
+            and informed_evil_on_team <= required_failures
+        )
         return ActionCandidate(
             action_id=action_id,
             actor_id=actor,
@@ -1400,13 +1415,9 @@ class AvalonEnvPlugin:
                 required_failures=required_failures,
             ),
             catastrophic=bool(
-                (
-                    not bool(self.env.is_good[self.seat_index(actor)])
-                    and success
-                    and self._good_successes() == 2
-                )
+                evil_pass_catastrophic
                 or (
-                    bool(self.env.is_good[self.seat_index(actor)])
+                    actor_is_good
                     and not success
                     and self._failure_count() == 2
                 )
