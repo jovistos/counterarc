@@ -459,6 +459,9 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
             incumbent: HarnessGenome,
             scenarios: Sequence[Any],
         ) -> Any:
+            prefix_stages = tuple(m for m in (4, 8, 16) if m < len(scenarios))
+            if not prefix_stages:
+                return None
             race_opp = (
                 opponent
                 if args.mode == "crossplay"
@@ -473,7 +476,8 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
                 incumbent,
                 scenarios,  # type: ignore[arg-type]
                 opponent_name=race_opp,
-                schedule=(4, 8, 16),
+                schedule=prefix_stages,
+                early_stop_only=True,
             )
 
         def _on_generation_end(
@@ -599,11 +603,17 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
     sealed_report: dict[str, Any] | None = None
     tier_b_verdict: dict[str, Any] | None = None
     sum_c: Any | None = None
-    if report_presets:
+    champion_changed = canonical_genome_hash(result.champion) != canonical_genome_hash(
+        genome
+    )
+    no_improvement_over_baseline = not champion_changed
+    if report_presets and champion_changed:
         deals_c, sum_c, _u_c = suite._evaluate_deals(
             result.champion, report_presets, opponent_name=opponent
         )
-        tier_b_verdict = suite.run_anti_cipher_tier_b(deals_c)
+        tier_b_verdict = suite.run_anti_cipher_tier_b(
+            deals_c, genome=result.champion
+        )
         comparison = suite.compare_genomes(
             result.champion,
             genome,
@@ -613,10 +623,19 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         sealed_report = comparison.as_dict()
         sealed_report["reference_baseline"] = genome.genome_id
         sealed_report["candidate"] = sum_c.candidate.as_dict()
+        sealed_report["candidate_by_faction"] = {
+            str(faction): agg.as_dict()
+            for faction, agg in sum_c.candidate_by_faction.items()
+        }
+        sealed_report["opponent"] = sum_c.opponent.as_dict()
+        sealed_report["opponent_by_faction"] = {
+            str(faction): agg.as_dict()
+            for faction, agg in sum_c.opponent_by_faction.items()
+        }
         sealed_report["anti_cipher_passed"] = bool(sum_c.anti_cipher_passed)
     split = (
         "sealed_report"
-        if report_presets
+        if (report_presets and champion_changed)
         else infer_split_provenance(args.presets, args.split)
     )
     champion_path = run_dir / "champion.json"
@@ -644,12 +663,17 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "env": args.env,
         "backend": args.backend,
         "mode": args.mode,
-        "opponent": opponent,
+        "opponent": sum_c.opponent.as_dict() if sum_c is not None else opponent,
         "opponent_id": opponent,
         "provider": client.provider,
         "model": client.model,
         "split": split,
-        "presets": len(report_presets) if report_presets else len(presets),
+        "presets": (
+            len(report_presets)
+            if (report_presets and champion_changed)
+            else len(presets)
+        ),
+        "no_improvement_over_baseline": no_improvement_over_baseline,
         "genome_id": result.champion.genome_id,
         "genome_hash": canonical_genome_hash(result.champion),
         "changed_slots_vs_gen0": _changed_slots_vs_gen0(result.champion),
@@ -667,6 +691,22 @@ def _cmd_evolve(args: argparse.Namespace) -> int:
         "anti_cipher": anti_cipher_payload,
         "sealed_report": sealed_report,
         "candidate": sum_c.candidate.as_dict() if sum_c is not None else None,
+        "candidate_by_faction": (
+            {
+                str(faction): agg.as_dict()
+                for faction, agg in sum_c.candidate_by_faction.items()
+            }
+            if sum_c is not None
+            else None
+        ),
+        "opponent_by_faction": (
+            {
+                str(faction): agg.as_dict()
+                for faction, agg in sum_c.opponent_by_faction.items()
+            }
+            if sum_c is not None
+            else None
+        ),
         "proposer": {
             "provider": proposer_client.provider,
             "model": proposer_client.model,

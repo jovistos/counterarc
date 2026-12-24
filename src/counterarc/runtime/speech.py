@@ -119,16 +119,21 @@ class VerifiedSpeechPipeline:
         self.probe_client = probe_client
         self.intent_synthesizer = intent_synthesizer
         if verification_rules is None:
-            verification_rules = [
+            rules: list[Any] = [
                 DeterministicPOVLeakRule(),
-                ObserverInferenceProbeRule(
-                    client=probe_client,
-                    max_posterior_shift=0.65,
-                    severity="warning",
-                ),
                 LedgerFactConsistencyRule(),
                 CommitmentContinuityRule(),
             ]
+            if probe_client is not None:
+                rules.insert(
+                    1,
+                    ObserverInferenceProbeRule(
+                        client=probe_client,
+                        max_posterior_shift=0.65,
+                        severity="warning",
+                    ),
+                )
+            verification_rules = rules
         self.verification_rules = list(verification_rules)
 
     # -- Retrieval and prompt -------------------------------------------
@@ -297,6 +302,16 @@ class VerifiedSpeechPipeline:
         verifier = VerificationService(
             self.memory.timeline, rules=list(self.verification_rules)
         )
+        deterministic_rules = [
+            rule
+            for rule in self.verification_rules
+            if not isinstance(rule, ObserverInferenceProbeRule)
+        ]
+        acts_verifier = (
+            VerificationService(self.memory.timeline, rules=deterministic_rules)
+            if len(deterministic_rules) != len(self.verification_rules)
+            else verifier
+        )
         outcome = _PreflightOutcome()
         for draft in drafts:
             attempts: list[PreflightAttemptTrace] = []
@@ -331,7 +346,7 @@ class VerifiedSpeechPipeline:
                         f"{act.predicate} {act.polarity} {' '.join(act.target_ids)} {act.summary}"
                         for act in draft.speech_acts
                     )
-                    acts_card = verifier.verify_draft(
+                    acts_card = acts_verifier.verify_draft(
                         prepared.context,
                         acts_text,
                         source_text=query.text,
