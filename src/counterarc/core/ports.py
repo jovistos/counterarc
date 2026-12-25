@@ -43,6 +43,7 @@ class TurnContext:
     speech_draft_override: str | None = None
     communication_goals: tuple[GoalOption, ...] = ()
     speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None
+    actor_stimulus: str = ""
 
 
 @runtime_checkable
@@ -215,7 +216,15 @@ class SpeechPreviewEnv(Protocol):
     ) -> tuple[BeliefUpdateOp, ...]: ...
 
 
+@runtime_checkable
+class ActorStimulusEnv(Protocol):
+    """Optional sub-protocol supplying actor-entitled per-turn prompt stimulus."""
+
+    def actor_stimulus(self, actor_id: SeatId, stage: StageSpec) -> str: ...
+
+
 __all__ = [
+    "ActorStimulusEnv",
     "BaseParticipantMixin",
     "CheckpointableEnv",
     "CoarseLabelEnv",

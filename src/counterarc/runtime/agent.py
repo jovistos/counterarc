@@ -392,6 +392,7 @@ class CounterArcAgent:
                 frontier_size=int(frontier_size),
                 candidate_summaries=tuple(candidate_summaries),
                 leaf_payloads=leaf_payloads,
+                private_plan=selection.private_plan,
             )
         )
         self.last_planning_result = selection.planning
@@ -407,8 +408,18 @@ class CounterArcAgent:
     ) -> SpeechOutcome:
         channel = stage.channel
         scope = channel.scope if channel is not None else "public"
+        discourse_mode = channel.discourse_mode if channel is not None else "persuasion"
         group_members = (
             tuple(channel.recipients) if channel is not None and channel.scope == "group" else ()
+        )
+        try:
+            actor_stim = str(context.actor_stimulus or "").strip()
+        except AttributeError:
+            actor_stim = ""
+        combined_stimulus = (
+            f"{stage.stimulus}\n\n{actor_stim}"
+            if actor_stim and str(stage.stimulus or "").strip()
+            else (actor_stim or stage.stimulus)
         )
         prepared = self.speech.prepare_turn(
             step, stimulus=stage.stimulus
@@ -446,6 +457,7 @@ class CounterArcAgent:
                         tuple(channel.recipients) if channel is not None else ()
                     ),
                     domain_context=dict(stage.domain_context),
+                    discourse_mode=discourse_mode,
                 )
             except Exception as exc:  # noqa: BLE001 - framing is best-effort
                 self.slot_errors.append(f"persuasion: {type(exc).__name__}: {exc}")
@@ -467,7 +479,7 @@ class CounterArcAgent:
             outcome = self.speech.generate(
                 step,
                 stage_id=stage.stage_id,
-                stimulus=stage.stimulus,
+                stimulus=combined_stimulus,
                 channel=channel,
                 prepared_turn=prepared,
                 candidates=candidates,
@@ -513,6 +525,7 @@ class CounterArcAgent:
                 actor_id=self.seat_id,
                 stage_id=stage.stage_id,
                 action_id=selection.action_id,
+                reasoning=selection.private_plan,
                 metadata={"selected_from": len(legal_actions)},
             )
         outcome = self._speak(
@@ -533,7 +546,11 @@ class CounterArcAgent:
             stage_id=stage.stage_id,
             action_id=selection.action_id,
             utterance=utterance,
-            reasoning="speech generated, verified, and committed",
+            reasoning=(
+                selection.private_plan
+                or (outcome.trace.private_plan if outcome.trace is not None else "")
+                or "speech generated, verified, and committed"
+            ),
         )
 
     # -- Participant lifecycle -----------------------------------------

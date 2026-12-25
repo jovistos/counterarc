@@ -113,6 +113,16 @@ def _genome_from_candidate(
     )
 
 
+_INTERLEAVED_SLOT_ORDER: tuple[str, ...] = (
+    "discourse_policy.py",
+    "strategic_playbook.md",
+    "likelihood_modulator.py",
+    "persuasion_framer.md",
+    "frontier_policy.py",
+    "leaf_evaluator.py",
+)
+
+
 class GepaEvolutionBackend:
     """``GEPAAdapter`` bridge plus an ``EvolutionBackend`` implementation."""
 
@@ -432,14 +442,22 @@ class GepaEvolutionBackend:
         optimize = _gepa_optimize()
         train = list(config.scenarios)
         val = list(config.val_scenarios) if config.val_scenarios else train
-        max_calls = config.max_metric_calls or self.max_metric_calls or (
-            len(val) + max(1, config.generations) * (max(1, config.reflection_batch_size) + len(val))
-        )
-        active_slots = tuple(
+        raw_active_slots = tuple(
             slot
             for slot in (config.target_slots or self.schema.slot_names())
             if slot in initial_genome.slots
         ) or tuple(initial_genome.slots.keys())
+        active_set = set(raw_active_slots)
+        interleaved = [slot for slot in _INTERLEAVED_SLOT_ORDER if slot in active_set]
+        interleaved.extend(
+            slot for slot in raw_active_slots if slot not in interleaved
+        )
+        active_slots = tuple(interleaved)
+        max_calls = config.max_metric_calls or self.max_metric_calls or (
+            len(val)
+            + max(config.generations, len(active_slots))
+            * (max(3, config.reflection_batch_size) + len(val))
+        )
         seed_candidate = {slot: initial_genome.slots[slot] for slot in active_slots}
         optimize_kwargs: dict[str, Any] = {
             "seed_candidate": seed_candidate,

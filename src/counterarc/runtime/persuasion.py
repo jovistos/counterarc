@@ -524,6 +524,7 @@ class CrediblePersuasionFramer:
         channel_scope: str = "public",
         recipients: Sequence[str] = (),
         domain_context: Mapping[str, Any] | None = None,
+        discourse_mode: str = "persuasion",
     ) -> PersuasionBrief:
         """Scores actions and builds a public-evidence-first prompt fragment."""
         if options is None:
@@ -575,6 +576,19 @@ class CrediblePersuasionFramer:
             default=0.0,
         )
         lines = ["Credible persuasion brief:"]
+        mode = str(discourse_mode or "persuasion").strip().lower()
+        if mode == "signaling":
+            lines.append(
+                "Channel mode: compact asymmetric signaling — align your signal with "
+                "authorized allies using private_plan, avoid cross-round correlation "
+                "for unauthorized observers, and output ONLY the required concise signal "
+                "in 'speech' (do NOT prepend public-history recaps)."
+            )
+        elif mode == "negotiation":
+            lines.append(
+                "Channel mode: bilateral/summit negotiation — evaluate private utility "
+                "in private_plan and use verifiable public/channel facts as leverage in 'speech'."
+            )
         if focal_goal is not None:
             win_metrics = goal_metrics.get(focal_goal.goal_id, {})
             win_id_delta = float(win_metrics.get("identification_delta", 0.0))
@@ -623,7 +637,23 @@ class CrediblePersuasionFramer:
             + (", ".join(plan.action_id for plan in planning.candidates) or "(none)")
             + "."
         )
-        if evidence:
+        if mode == "signaling":
+            if evidence:
+                lines.append(
+                    "Public observer record (avoid echoing patterns unauthorized observers can cluster):"
+                )
+                lines.extend(f"- {line}" for line in evidence)
+            else:
+                lines.append("Public observer record: (empty — Round 1 clean slate).")
+        elif mode == "negotiation":
+            if evidence:
+                lines.append("Verifiable public/channel facts (leverage):")
+                lines.extend(f"- {line}" for line in evidence)
+            else:
+                lines.append(
+                    "No matching public/channel facts were found; keep proposals verifiable and grounded."
+                )
+        elif evidence:
             lines.append("Argue from these public facts only:")
             lines.extend(f"- {line}" for line in evidence)
         else:

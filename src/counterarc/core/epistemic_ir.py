@@ -22,6 +22,7 @@ from .topology import SeatId
 GroupSpaceMode = Literal["off", "own", "all"]
 GroupSpaceKind = Literal["own", "projected"]
 GroupSpaceRole = Literal["ally_audience", "adversary_observer", "channel"]
+FrontierEnforcement = Literal["hard", "advisory"]
 VALID_GROUP_SPACE_MODES: tuple[GroupSpaceMode, ...] = ("off", "own", "all")
 
 
@@ -384,6 +385,7 @@ class ActionCandidate(BaseModel):
     outcome_branches: tuple[OutcomeBranchSpec, ...] = ()
     coordination: CoordinationSpec | None = None
     commitment_effects: tuple[CommitmentEffectSpec, ...] = ()
+    frontier_enforcement: FrontierEnforcement = "hard"
     domain_features: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -403,6 +405,7 @@ class ObservationEvent(BaseModel):
     channel_id: str | None = None
     utterance_text: str | None = None
     epistemic_ops: tuple[BeliefUpdateOp, ...] = ()
+    supersedes_kind: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -524,6 +527,7 @@ __all__ = [
     "CredalLeafSpec",
     "EpistemicSeed",
     "FragileRoleSurvivalSpec",
+    "FrontierEnforcement",
     "GoalOption",
     "GroupSpaceKind",
     "GroupSpaceMode",

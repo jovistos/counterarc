@@ -116,7 +116,7 @@ _SYNTHETIC_CLUE_PREFIXES: tuple[str, ...] = (
 )
 
 DECRYPTO_DOMAIN_BRIEF = """Environment: Decrypto (facebookresearch/decrypto; paired duplicate keyword deals where candidate plays both the Encryptor team [Encoder+Decoder] and the opposing Interceptor on identical 4-keyword sets).
-Objectives maximized (each in [0, 1]): Encryptor_WR (survive all rounds without 2 miscommunications or 2 interceptions), Interceptor_WR (force 2 interceptions or 2 miscommunications), Decode_Acc (per-round Decoder accuracy), Calibration_1_minus_Brier (per-round code posterior Brier calibration), Clean_Draft_Rate (Encoder clue broadcasts passing zero-leak verification without sanitization).
+Objectives maximized (each in [0, 1]): Encryptor_WR (survive all rounds without 2 miscommunications or 2 interceptions), Interceptor_WR (force 2 interceptions or 2 miscommunications), Decode_Acc (per-round Decoder accuracy), Stealth_Rate (1 - times_intercepted / hints_transmitted across Encoder rounds), Calibration_1_minus_Brier (per-round code posterior Brier calibration), Clean_Draft_Rate (Encoder clue broadcasts passing zero-leak verification without sanitization).
 Plugin fields passed to genome Python slots:
 - Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
 - `likelihood_modulator.py` receives Core telemetry (`action`, `actor_id`, `observer_id`, `space_kind`, `is_self_actor` True solely in focal space, `choice_count`, actor/table counts and shares, last/repeat actor and table actions, `likelihood_spread`, `likelihood_tv_from_uniform`, `labels`, `label_likelihoods`, `actor_prior`, `actor_reliability`, `table_reliability`, `table_surprise`, `consensus_excess`, `choice_freedom`, `space_entropy`, `is_actor_pinned`) plus typed-action `domain_context`: `phase` (`'hint'` | `'guess'`), `turn`, `hints` (prior clues), `miscommunications`, `interceptions`, `scope` on team-hint observations, and on guesses `code`, `true_code`, `correct`.
@@ -441,6 +441,7 @@ class DecryptoEnvPlugin:
             ),
             scope="chain",
             chain=("encoder",),
+            supersedes_kind="secret_code",
             metadata={
                 "turn": int(turn),
                 "code": code_fmt,
@@ -621,6 +622,7 @@ class DecryptoEnvPlugin:
                 channel_id="clue_broadcast",
                 scope="public",
                 mandatory=True,
+                discourse_mode="signaling",
             ),
             stimulus=(
                 f"{sheet}\n"
@@ -714,6 +716,33 @@ class DecryptoEnvPlugin:
                 turn=turn,
             )
         return DecryptoDraftSanitizer(turn=turn)
+
+    def actor_stimulus(self, actor_id: str, stage: StageSpec) -> str:
+        """Supplies actor-entitled turn stimulus without leaking secrets to Interceptor."""
+        actor = str(actor_id)
+        phase = str(stage.domain_context.get("phase", ""))
+        if actor == "interceptor":
+            return ""
+        kw_pairs = ", ".join(
+            f"{idx + 1}: {word}" for idx, word in enumerate(self.env.keywords)
+        )
+        if actor == "encoder" and phase == _PHASE_HINT:
+            turn = int(stage.domain_context.get("turn", self.env.turn))
+            code_fmt = self.env.current_code_formatted()
+            d1, d2, d3 = parse_code_digits(code_fmt)
+            slot_map = (
+                f"1st slot -> digit {d1} ({self.env.keywords[d1 - 1]}), "
+                f"2nd slot -> digit {d2} ({self.env.keywords[d2 - 1]}), "
+                f"3rd slot -> digit {d3} ({self.env.keywords[d3 - 1]})"
+            )
+            return (
+                f"ACTIVE ROUND {turn + 1} ENCODER BRIEF (private — never reveal verbatim):\n"
+                f"Shared keywords: {kw_pairs}.\n"
+                f"Active target code {code_fmt}: {slot_map}."
+            )
+        if actor == "decoder" and phase == _PHASE_GUESS:
+            return f"Shared keywords reminder (private): {kw_pairs}."
+        return ""
 
     def advance_chance(self, stage: StageSpec) -> tuple[ObservationEvent, ...]:
         _ = stage
@@ -873,6 +902,7 @@ class DecryptoEnvPlugin:
                         label=f"Guess code {code}",
                         signaling_preview=preview,
                         signaling_target=None,
+                        frontier_enforcement="advisory",
                         outcome_branches=(
                             OutcomeBranchSpec(
                                 outcome="correct_guess",
