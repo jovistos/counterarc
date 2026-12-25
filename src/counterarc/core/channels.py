@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .topology import SeatId
 
 ObservationScope = Literal["public", "group", "chain"]
+DiscourseMode = Literal["persuasion", "signaling", "negotiation"]
 StageKind = Literal["sequential", "simultaneous", "chance", "terminal"]
 StageModality = Literal["action", "communication", "joint", "chance", "terminal"]
 CalibrationTiming = Literal["pre_observe", "post_observe", "none"]
@@ -31,6 +32,7 @@ class ChannelSpec(BaseModel):
     recipients: tuple[SeatId, ...] = ()
     audience_space_id: str = "public"
     mandatory: bool = True
+    discourse_mode: DiscourseMode = "persuasion"
 
 
 class StageSpec(BaseModel):
@@ -112,6 +114,7 @@ class SeatOutcome(BaseModel):
 __all__ = [
     "CalibrationTiming",
     "ChannelSpec",
+    "DiscourseMode",
     "ObservationScope",
     "SeatOutcome",
     "SpeechActSpec",

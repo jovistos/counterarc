@@ -18,6 +18,7 @@ from .calibration import CalibrationEvaluator, CalibrationPoint, GroundTruthTarg
 from .channels import SeatOutcome, StageSpec, TurnDecision
 from .epistemic_ir import BeliefUpdateOp, ObservationEvent
 from .ports import (
+    ActorStimulusEnv,
     CoarseLabelEnv,
     EpisodeEnv,
     EpistemicParticipant,
@@ -281,12 +282,18 @@ def drive_match(
                         )
 
                     speech_preview_fn = _make_preview_fn(env, actor, stage)
+                actor_stimulus = (
+                    env.actor_stimulus(actor, stage)
+                    if isinstance(env, ActorStimulusEnv)
+                    else ""
+                )
                 context = TurnContext(
                     step=int(stage.step),
                     participants=participants,
                     sanitizer=env.sanitizer_for(actor, stage),
                     communication_goals=comm_goals,
                     speech_preview_fn=speech_preview_fn,
+                    actor_stimulus=str(actor_stimulus or ""),
                 )
                 legal_ids = {candidate.action_id for candidate in legal}
                 prepared.append((actor, legal, context, legal_ids))
