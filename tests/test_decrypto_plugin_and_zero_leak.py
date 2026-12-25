@@ -377,6 +377,7 @@ def test_benchmark_suite_evaluate_batch_with_stub_client() -> None:
         "Encryptor_WR",
         "Interceptor_WR",
         "Decode_Acc",
+        "Stealth_Rate",
         "Calibration_1_minus_Brier",
         "Clean_Draft_Rate",
     }
