@@ -61,6 +61,7 @@ class SpeechDraft:
     text: str
     speech_acts: tuple[SpeechActSpec, ...] = ()
     is_fallback: bool = False
+    private_plan: str = ""
 
 
 @dataclass(frozen=True)
@@ -88,6 +89,7 @@ class _Accepted:
     is_fallback: bool = False
     commitments: tuple[CommitmentRecord, ...] = ()
     overflow: int = 0
+    private_plan: str = ""
 
 
 @dataclass
@@ -173,12 +175,27 @@ class VerifiedSpeechPipeline:
         step: int,
         stimulus: str,
         brief: PersuasionBrief | None,
+        discourse_mode: str = "persuasion",
     ) -> str:
         playbook = str(self.genome.slots.get("strategic_playbook.md", ""))
         framer = str(self.genome.slots.get("persuasion_framer.md", ""))
         instructions = f"{playbook}\n\nPERSUASION FRAMING:\n{framer}"
         if brief is not None and brief.prompt_fragment:
             instructions = f"{instructions}\n\n{brief.prompt_fragment}"
+        elif discourse_mode == "signaling":
+            instructions = (
+                f"{instructions}\n\n"
+                "Channel mode: compact asymmetric signaling — align your signal with "
+                "authorized allies using private_plan, avoid cross-round correlation "
+                "for unauthorized observers, and output ONLY the required concise signal "
+                "in 'speech' (do NOT prepend public-history recaps)."
+            )
+        elif discourse_mode == "negotiation":
+            instructions = (
+                f"{instructions}\n\n"
+                "Channel mode: bilateral/summit negotiation — evaluate private utility "
+                "in private_plan and use verifiable public/channel facts as leverage in 'speech'."
+            )
         timeline_block = format_episodes(
             self.memory.retrieve_pov_episodes(step),
             limit=32,
@@ -191,7 +208,8 @@ class VerifiedSpeechPipeline:
             sections.append(f"CURRENT TURN TASK:\n{clean_stimulus}")
         sections.append(f"PLAYBOOK:\n{instructions}")
         sections.append(
-            'Return strict JSON: {"speech": "...", "speech_acts": '
+            'Return strict JSON: {"private_plan": "<concise private target/constraint check, '
+            'never transmitted>", "speech": "...", "speech_acts": '
             '[{"predicate": "...", "polarity": "affirm|deny|include|exclude|promise", '
             '"target_ids": ["..."], "summary": "..."}]}.'
         )
@@ -253,18 +271,25 @@ class VerifiedSpeechPipeline:
         step: int,
         stimulus: str,
         brief: PersuasionBrief | None,
+        discourse_mode: str = "persuasion",
     ) -> list[SpeechDraft]:
         system_prompt = (
             "You are a strategic speaker in a multi-agent information game. "
-            "Respect the speaker's perspective: never reveal private observations, "
-            "hidden identities, or out-of-channel messages to unauthorized listeners. "
-            "Never quote, cite, or refer to internal harness telemetry (such as "
+            "Perform your private target-to-utterance verification and constraint checks "
+            "inside the 'private_plan' field (which is strictly private and NEVER transmitted "
+            "to other players). Keep the 'speech' field completely free of private secrets, "
+            "forbidden terms, hidden identities, or out-of-channel messages for unauthorized "
+            "listeners. Never quote, cite, or refer to internal harness telemetry (such as "
             "ConstraintSpace posteriors, entropy scores, speculative planner scores, "
             "or group coordination role tags) in your utterance. "
-            "Return only JSON with a 'speech' string and optional 'speech_acts'."
+            "Return only JSON with optional 'private_plan', a 'speech' string, and optional 'speech_acts'."
         )
         prompt = self._draft_prompt(
-            prepared, step=step, stimulus=stimulus, brief=brief
+            prepared,
+            step=step,
+            stimulus=stimulus,
+            brief=brief,
+            discourse_mode=discourse_mode,
         )
         drafts: list[SpeechDraft] = []
         for index in range(self.best_of_n):
@@ -282,14 +307,25 @@ class VerifiedSpeechPipeline:
             speech = _SAFE_FALLBACK_SPEECH
             acts: tuple[SpeechActSpec, ...] = ()
             is_fallback = True
+            private_plan = ""
             if isinstance(payload, Mapping):
+                raw_plan = payload.get("private_plan")
+                if isinstance(raw_plan, str):
+                    private_plan = raw_plan.strip()
                 raw_speech = payload.get("speech")
                 if isinstance(raw_speech, str) and raw_speech.strip():
                     speech = raw_speech.strip()
                     is_fallback = False
                 if not is_fallback:
                     acts = self._parse_speech_acts(payload.get("speech_acts"))
-            drafts.append(SpeechDraft(text=speech, speech_acts=acts, is_fallback=is_fallback))
+            drafts.append(
+                SpeechDraft(
+                    text=speech,
+                    speech_acts=acts,
+                    is_fallback=is_fallback,
+                    private_plan=private_plan,
+                )
+            )
         return drafts
 
     # -- Preflight ------------------------------------------------------
@@ -338,6 +374,7 @@ class VerifiedSpeechPipeline:
                     passed=bool(scorecard.passed),
                     scorecard=scorecard,
                     sanitized_to=None,
+                    private_plan=draft.private_plan,
                 )
             )
             outcome.attempts.extend(attempts)
@@ -364,6 +401,7 @@ class VerifiedSpeechPipeline:
                         speech_acts=verified_acts,
                         sanitized=sanitized,
                         is_fallback=bool(draft.is_fallback),
+                        private_plan=draft.private_plan,
                     )
                 )
                 continue
@@ -383,6 +421,7 @@ class VerifiedSpeechPipeline:
                 passed=bool(repaired_scorecard.passed),
                 scorecard=repaired_scorecard,
                 sanitized_to=repaired,
+                private_plan=draft.private_plan,
             )
             attempts.append(attempt)
             outcome.attempts.append(attempt)
@@ -399,6 +438,7 @@ class VerifiedSpeechPipeline:
                     passed=bool(fallback_scorecard.passed),
                     scorecard=fallback_scorecard,
                     sanitized_to=fallback,
+                    private_plan=draft.private_plan,
                 )
                 attempts.append(fallback_attempt)
                 outcome.attempts.append(fallback_attempt)
@@ -413,6 +453,7 @@ class VerifiedSpeechPipeline:
                         speech_acts=(),
                         sanitized=True,
                         is_fallback=True,
+                        private_plan=draft.private_plan,
                     )
                 )
                 continue
@@ -425,6 +466,7 @@ class VerifiedSpeechPipeline:
                     speech_acts=(),
                     sanitized=True,
                     is_fallback=(repaired == _SAFE_FALLBACK_SPEECH),
+                    private_plan=draft.private_plan,
                 )
             )
         return outcome
@@ -466,6 +508,7 @@ class VerifiedSpeechPipeline:
             is_fallback=accepted.is_fallback,
             commitments=ordered[:clean_budget],
             overflow=overflow,
+            private_plan=accepted.private_plan,
         )
 
     # -- Main entry -----------------------------------------------------
@@ -496,11 +539,18 @@ class VerifiedSpeechPipeline:
         prepared = prepared_turn or self.prepare_turn(
             int(step), stimulus=stimulus, query=effective_query
         )
+        discourse_mode = (
+            channel.discourse_mode if channel is not None else "persuasion"
+        )
         if candidates is not None and len(candidates) > 0:
             drafts = [SpeechDraft(text=str(text)) for text in candidates]
         else:
             drafts = self._draft(
-                prepared, step=int(step), stimulus=stimulus, brief=brief
+                prepared,
+                step=int(step),
+                stimulus=stimulus,
+                brief=brief,
+                discourse_mode=discourse_mode,
             )
         if not drafts:
             drafts = [SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True)]
@@ -629,6 +679,7 @@ class VerifiedSpeechPipeline:
             sanitized=bool(winner.sanitized),
             is_fallback=bool(winner.is_fallback),
             emitted_commitments=len(winner.commitments),
+            private_plan=winner.private_plan,
         )
         return SpeechOutcome(
             text=winner.text,

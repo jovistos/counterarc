@@ -23,6 +23,7 @@ class PreflightAttemptTrace:
     passed: bool
     scorecard: Any | None = None
     sanitized_to: str | None = None
+    private_plan: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         scorecard_payload: dict[str, Any] = {}
@@ -36,6 +37,7 @@ class PreflightAttemptTrace:
             "passed": bool(self.passed),
             "scorecard": scorecard_payload,
             "sanitized_to": self.sanitized_to,
+            "private_plan": self.private_plan,
         }
 
 
@@ -53,6 +55,7 @@ class SpeechTurnTrace:
     sanitized: bool = False
     is_fallback: bool = False
     emitted_commitments: int = 0
+    private_plan: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "discourse_posture", dict(self.discourse_posture))
@@ -69,6 +72,7 @@ class SpeechTurnTrace:
             "sanitized": bool(self.sanitized),
             "is_fallback": bool(self.is_fallback),
             "emitted_commitments": int(self.emitted_commitments),
+            "private_plan": self.private_plan,
         }
 
 
@@ -93,6 +97,7 @@ class PlannerTurnTrace:
     frontier_size: int = 0
     candidate_summaries: tuple[dict[str, Any], ...] = ()
     leaf_payloads: tuple[dict[str, Any], ...] = ()
+    private_plan: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -125,6 +130,7 @@ class PlannerTurnTrace:
             "frontier_size": int(self.frontier_size),
             "candidate_summaries": [dict(item) for item in self.candidate_summaries],
             "leaf_payloads": [dict(item) for item in self.leaf_payloads],
+            "private_plan": self.private_plan,
         }
 
 

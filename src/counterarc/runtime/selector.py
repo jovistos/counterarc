@@ -47,6 +47,7 @@ class SelectionResult:
     catastrophic_ids: tuple[str, ...] = ()
     dominated_ids: tuple[str, ...] = ()
     surviving_ids: tuple[str, ...] = ()
+    private_plan: str = ""
 
 
 class FrontierActionSelector:
@@ -133,7 +134,46 @@ class FrontierActionSelector:
             lines.append(f"Designated coordinated action: {coordination_action}")
         return "\n".join(lines)
 
-    def _planning_text(self, planning: PlanningResult) -> str:
+    def _planning_text(
+        self, planning: PlanningResult, *, advisory: bool = False
+    ) -> str:
+        if advisory:
+            pool = planning.all_candidates or planning.candidates
+            ranked_all = sorted(
+                pool,
+                key=lambda plan: (-float(plan.effective_priority), str(plan.action_id)),
+            )
+            survivor_ids = {plan.action_id for plan in planning.candidates}
+            selected: list[PlannedAction] = []
+            seen: set[str] = set()
+            for plan in ranked_all[:8]:
+                selected.append(plan)
+                seen.add(plan.action_id)
+            for plan in ranked_all:
+                if plan.action_id in survivor_ids and plan.action_id not in seen:
+                    selected.append(plan)
+                    seen.add(plan.action_id)
+            lines = [
+                "Advisory heuristic planner ranking "
+                "(surface-prior guidance — all available action ids remain selectable "
+                "when deeper semantic or multi-hop evidence overrides the surface prior):"
+            ]
+            for plan in selected:
+                id_risk = plan.metadata.get("identification_risk")
+                id_risk_str = (
+                    f", id_risk={float(id_risk):.3f}"
+                    if id_risk is not None
+                    else ""
+                )
+                lines.append(
+                    f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
+                    f"total={plan.total_value:.3f}, "
+                    f"exposure={plan.public_exposure:.3f}, "
+                    f"continuation={plan.continuation_value:.3f}, "
+                    f"risk={plan.expected_risk:.3f}{id_risk_str}, "
+                    f"terminal={plan.terminal_transition}"
+                )
+            return "\n".join(lines)
         ranked = sorted(
             planning.candidates,
             key=lambda plan: (-float(plan.effective_priority), str(plan.action_id)),
@@ -169,18 +209,24 @@ class FrontierActionSelector:
         self,
         stage: StageSpec,
         legal_actions: Sequence[ActionCandidate],
+        *,
+        actor_stimulus: str = "",
     ) -> str:
         options = ", ".join(
             f"{candidate.action_id} ({candidate.label})" for candidate in legal_actions
         )
         stimulus = str(stage.stimulus or "").strip()
-        stimulus_line = f"{stimulus}\n" if stimulus else ""
-        return (
-            f"Stage {stage.stage_id} ({stage.kind}).\n"
-            f"{stimulus_line}"
-            f"Available action ids: {options}.\n"
+        actor_stim = str(actor_stimulus or "").strip()
+        parts: list[str] = [f"Stage {stage.stage_id} ({stage.kind})."]
+        if stimulus:
+            parts.append(stimulus)
+        if actor_stim:
+            parts.append(actor_stim)
+        parts.append(f"Available action ids: {options}.")
+        parts.append(
             "Choose one action id. Use only the supplied actions and do not invent hidden facts."
         )
+        return "\n".join(parts)
 
     def _action_prompt_context(
         self,
@@ -189,11 +235,12 @@ class FrontierActionSelector:
         coord_plan: CoordinationPlan | None,
         step: int,
         coordination_action: str | None,
+        advisory: bool = False,
     ) -> str:
         parts = [self._timeline_text(step), self._posterior_text()]
         parts.append(self._coordination_text(coord_plan, coordination_action))
         if planning is not None:
-            parts.append(self._planning_text(planning))
+            parts.append(self._planning_text(planning, advisory=advisory))
         parts.append("PLAYBOOK:\n" + str(self.genome.slots.get("strategic_playbook.md", "")))
         return "\n\n".join(parts)
 
@@ -203,14 +250,23 @@ class FrontierActionSelector:
         stage: StageSpec,
         legal_actions: Sequence[ActionCandidate],
         context_text: str,
-    ) -> str | None:
+        *,
+        actor_stimulus: str = "",
+    ) -> tuple[str | None, str]:
         if not self.use_llm_for_actions:
-            return None
+            return None, ""
         if bool(self.client.is_stub) and self.client.stub_responder is None:
-            return None
+            return None, ""
         prompt = (
-            "\n\n".join([context_text, self._action_context_text(stage, legal_actions)])
-            + '\nReturn strict JSON: {"action_id": "..."}.'
+            "\n\n".join(
+                [
+                    context_text,
+                    self._action_context_text(
+                        stage, legal_actions, actor_stimulus=actor_stimulus
+                    ),
+                ]
+            )
+            + '\nReturn strict JSON: {"private_plan": "<concise 1-2 sentence evidence/assignment check>", "action_id": "..."}.'
         )
         try:
             with self.client.stage("action"):
@@ -218,12 +274,14 @@ class FrontierActionSelector:
                     prompt,
                     system_prompt=(
                         "You are choosing one legal action in a multi-agent game. "
+                        "You may include a concise 'private_plan' string (never shown to other players) "
+                        "to verify evidence and constraints before deciding. "
                         "Return only JSON with an action_id from the supplied list."
                     ),
                     temperature=0.0,
                 )
         except Exception:  # noqa: BLE001 - action fallback must never crash a match
-            return None
+            return None, ""
         clean = re.sub(r"<think>.*?</think>", "", str(raw_content), flags=re.I | re.S)
         clean = re.sub(r"<think>.*", "", clean, flags=re.I | re.S).strip()
         payload: Any = None
@@ -241,12 +299,14 @@ class FrontierActionSelector:
                 payload = parsed
                 break
         if not isinstance(payload, dict):
-            return None
+            return None, ""
+        raw_plan = payload.get("private_plan")
+        private_plan = raw_plan.strip() if isinstance(raw_plan, str) else ""
         for key in ("action_id", "action", "choice"):
             raw = payload.get(key)
             if isinstance(raw, str) and raw.strip():
-                return raw.strip()
-        return None
+                return raw.strip(), private_plan
+        return None, private_plan
 
     # -- Coordination ---------------------------------------------------
     def _resolve_coordination(
@@ -330,20 +390,25 @@ class FrontierActionSelector:
             history_token=history_token,
             catastrophic_ids=catastrophic_ids,
         )
+        non_catastrophic = [
+            candidate
+            for candidate in legal_actions
+            if not candidate.catastrophic and candidate.action_id not in catastrophic_ids
+        ]
+        is_advisory = any(
+            candidate.frontier_enforcement == "advisory" for candidate in non_catastrophic
+        )
         if coordination_action is not None:
             # Enforce the deterministic symmetry-coordination directive so the
             # action model cannot override a non-catastrophic quota/partition
             # assignment and cause allied collisions.
             allowed_ids = [coordination_action]
+        elif is_advisory:
+            allowed_ids = [candidate.action_id for candidate in non_catastrophic]
         elif planning is not None and planning.candidates:
             allowed_ids = [plan.action_id for plan in planning.candidates]
         else:
-            allowed_ids = [
-                candidate.action_id
-                for candidate in legal_actions
-                if not candidate.catastrophic
-                and candidate.action_id not in catastrophic_ids
-            ]
+            allowed_ids = [candidate.action_id for candidate in non_catastrophic]
         if not allowed_ids:
             allowed_ids = list(ids)
         allowed_set = set(allowed_ids)
@@ -377,13 +442,20 @@ class FrontierActionSelector:
                 ),
             )
 
+        try:
+            actor_stim = str(context.actor_stimulus or "").strip()
+        except AttributeError:
+            actor_stim = ""
         prompt_context = self._action_prompt_context(
             planning=planning,
             coord_plan=coord_plan,
             step=step,
             coordination_action=coordination_action,
+            advisory=is_advisory,
         )
-        proposed = self._call_action_model(stage, allowed_actions, prompt_context)
+        proposed, private_plan = self._call_action_model(
+            stage, allowed_actions, prompt_context, actor_stimulus=actor_stim
+        )
         if proposed is not None and proposed in allowed_set:
             return SelectionResult(
                 action_id=proposed,
@@ -401,6 +473,7 @@ class FrontierActionSelector:
                     if planning is not None
                     else ()
                 ),
+                private_plan=private_plan,
             )
 
         fallback_used = True
@@ -427,6 +500,7 @@ class FrontierActionSelector:
                 if planning is not None
                 else ()
             ),
+            private_plan=private_plan,
         )
 
     def _fallback(

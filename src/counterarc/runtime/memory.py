@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -114,8 +114,41 @@ def format_episodes(
         seen_step_summaries.add(signature)
         deduped.append((episode_step, idx, episode))
     deduped.sort(key=lambda item: (item[0], item[1]))
-    seed_episodes = [item[2] for item in deduped if item[0] == 0]
-    later_episodes = [item[2] for item in deduped if item[0] > 0]
+    superseded_kinds: set[str] = set()
+    for _step, _idx, episode in deduped:
+        try:
+            meta = episode.metadata
+        except AttributeError:
+            meta = None
+        if isinstance(meta, Mapping):
+            target = meta.get("supersedes_kind")
+            if isinstance(target, str) and target.strip():
+                superseded_kinds.add(target.strip())
+    latest_by_kind: dict[str, tuple[int, int, Any]] = {}
+    if superseded_kinds:
+        for item in deduped:
+            pred = str(item[2].predicate).strip()
+            if pred in superseded_kinds:
+                latest_by_kind[pred] = item
+    active_episodes = [
+        item[2]
+        for item in sorted(latest_by_kind.values(), key=lambda entry: (entry[0], entry[1]))
+    ]
+    historical = [
+        item
+        for item in deduped
+        if str(item[2].predicate).strip() not in superseded_kinds
+    ]
+    if active_episodes:
+        lines.append("Active turn state (latest superseding observations):")
+        for episode in active_episodes:
+            lines.append(
+                f"- step {int(episode.step)} "
+                f"[{episode.predicate}] "
+                f"{str(episode.summary)[:max_chars]}"
+            )
+    seed_episodes = [item[2] for item in historical if item[0] == 0]
+    later_episodes = [item[2] for item in historical if item[0] > 0]
     keep_later = later_episodes[-max(1, int(limit)) :]
     for episode in (*seed_episodes, *keep_later):
         lines.append(
@@ -616,6 +649,8 @@ class WorldMemoryAdapter:
             metadata.setdefault("channel_id", event.channel_id)
         if event.utterance_text is not None:
             metadata.setdefault("utterance_text", event.utterance_text)
+        if event.supersedes_kind is not None:
+            metadata.setdefault("supersedes_kind", str(event.supersedes_kind))
         metadata.setdefault("scope", event.scope)
 
         commitments: list[CommitmentRecord] = []
