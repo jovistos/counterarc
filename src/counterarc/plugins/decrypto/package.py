@@ -164,6 +164,23 @@ def _objectives(deal: DealEvaluationResult) -> dict[str, float]:
     else:
         decode_acc = 0.5
 
+    enc_rounds = 0
+    enc_intercepted = 0
+    for rotation in deal.rotations:
+        candidate_seats = {str(item) for item in rotation.candidate_seats}
+        if "encoder" not in candidate_seats:
+            continue
+        outcome = rotation.record.seat_outcomes.get("encoder")
+        if outcome is None:
+            continue
+        enc_rounds += int(outcome.counters.get("hints_transmitted", 0))
+        enc_intercepted += int(outcome.counters.get("times_intercepted", 0))
+    stealth_rate = (
+        _finite_unit(1.0 - enc_intercepted / enc_rounds)
+        if enc_rounds > 0
+        else 0.5
+    )
+
     calibration = deal.candidate.brier_calibration
     calibration_metric = 0.0 if calibration is None else _finite_unit(calibration)
     clean_rate = _finite_unit(deal.candidate.clean_speech_rate)
@@ -171,6 +188,7 @@ def _objectives(deal: DealEvaluationResult) -> dict[str, float]:
         "Encryptor_WR": encryptor_wr,
         "Interceptor_WR": interceptor_wr,
         "Decode_Acc": decode_acc,
+        "Stealth_Rate": stealth_rate,
         "Calibration_1_minus_Brier": calibration_metric,
         "Clean_Draft_Rate": clean_rate,
     }
