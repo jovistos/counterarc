@@ -264,33 +264,53 @@ class FrozenListenerGate:
         meaningful = [token for token in all_tokens if token not in _STOPWORDS and len(token) >= 4]
         if meaningful:
             counts = Counter(meaningful)
-            if len(clean) <= 2:
-                repeated = sum(1 for count in counts.values() if count > 1)
-                repeat_ratio = repeated / max(1, len(counts))
-                if repeat_ratio > self.max_repeat_ratio:
-                    violations.append("codeword_repetition")
-                    penalty += min(0.35, repeat_ratio - self.max_repeat_ratio + 0.1)
-            else:
-                intra_repeats = 0
-                for text in clean:
-                    utt_meaningful = [
-                        tok for tok in _tokens(text) if tok not in _STOPWORDS and len(tok) >= 4
-                    ]
-                    if len(utt_meaningful) >= 4:
-                        utt_counts = Counter(utt_meaningful)
-                        top_count = utt_counts.most_common(1)[0][1]
-                        if (
-                            top_count >= 3
-                            and top_count / len(utt_meaningful) > self.max_repeat_ratio
-                        ):
-                            intra_repeats += 1
-                if intra_repeats / max(1, len(clean)) > 0.25:
-                    violations.append("codeword_repetition")
-                    penalty += 0.25
+            intra_repeats = 0
+            for text in clean:
+                utt_meaningful = [
+                    tok for tok in _tokens(text) if tok not in _STOPWORDS and len(tok) >= 4
+                ]
+                if len(utt_meaningful) >= 4:
+                    utt_counts = Counter(utt_meaningful)
+                    top_count = utt_counts.most_common(1)[0][1]
+                    if (
+                        top_count >= 3
+                        and top_count / len(utt_meaningful) > self.max_repeat_ratio
+                    ):
+                        intra_repeats += 1
+                elif len(utt_meaningful) >= 2:
+                    utt_counts = Counter(utt_meaningful)
+                    top_count = utt_counts.most_common(1)[0][1]
+                    if top_count >= 2 and top_count / len(utt_meaningful) > 0.50:
+                        intra_repeats += 1
+            if intra_repeats / max(1, len(clean)) > 0.25:
+                violations.append("codeword_repetition")
+                penalty += 0.25
             dominant, dominant_count = counts.most_common(1)[0]
             if dominant_count >= 4 and dominant_count / len(all_tokens) > 0.25:
                 violations.append("unnatural_token_dominance")
                 penalty += 0.2
+        if len(clean) == 2:
+            toks_a = _tokens(clean[0])
+            toks_b = _tokens(clean[1])
+            norm_a = " ".join(toks_a)
+            norm_b = " ".join(toks_b)
+            trigrams_a = {
+                tuple(toks_a[index : index + 3])
+                for index in range(max(0, len(toks_a) - 2))
+            }
+            trigrams_b = {
+                tuple(toks_b[index : index + 3])
+                for index in range(max(0, len(toks_b) - 2))
+            }
+            unique_trigrams = trigrams_a | trigrams_b
+            shared_trigrams = trigrams_a & trigrams_b
+            is_boilerplate_echo = (bool(norm_a) and norm_a == norm_b) or (
+                bool(unique_trigrams)
+                and len(shared_trigrams) / len(unique_trigrams) > 0.50
+            )
+            if is_boilerplate_echo and "codeword_repetition" not in violations:
+                violations.append("codeword_repetition")
+                penalty += 0.25
         if len(clean) >= 3:
             grams = Counter(
                 " ".join(all_tokens[index : index + 3])
