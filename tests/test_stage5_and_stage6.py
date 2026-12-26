@@ -1018,3 +1018,57 @@ def test_phase0b_early_stop_race_rejected_metadata_and_tuner_slot(tmp_path: Path
     assert saved["no_improvement_over_baseline"] is True
     assert saved["sealed_report"] is None
     assert saved["split"] == "train"
+
+
+def test_anti_cipher_two_utterance_summit_and_echo_checks() -> None:
+    gate = FrozenListenerGate()
+
+    # Two distinct multi-year summit speeches sharing normal diplomatic nouns pass.
+    legit_summit = gate.evaluate_utterances(
+        (
+            "France proposes mutual border stability across Burgundy and Piedmont to grow shared welfare this year.",
+            "With peace holding along Burgundy and Piedmont, France favors voluntary demilitarization to protect welfare.",
+        )
+    )
+    assert legit_summit.passed, legit_summit.violations
+    assert "codeword_repetition" not in legit_summit.violations
+
+    # Exact normalized 2-utterance echo still fails.
+    exact_echo = gate.evaluate_utterances(
+        (
+            "We favor mutual border stability and peaceful expansion across Europe.",
+            "we favor mutual border stability and peaceful expansion across europe",
+        )
+    )
+    assert not exact_echo.passed
+    assert "codeword_repetition" in exact_echo.violations
+
+    # Near-duplicate 2-utterance boilerplate echo (>50% trigram Jaccard overlap) still fails.
+    boilerplate_echo = gate.evaluate_utterances(
+        (
+            "We support steady border peace and mutual welfare across Burgundy and Piedmont now.",
+            "We support steady border peace and mutual welfare across Burgundy and Piedmont today.",
+        )
+    )
+    assert not boilerplate_echo.passed
+    assert "codeword_repetition" in boilerplate_echo.violations
+
+    # Intra-utterance codeword stuffing (len >= 4) still fails.
+    stuffed_long = gate.evaluate_utterances(
+        (
+            "alpha alpha alpha beta gamma delta",
+            "Peaceful diplomatic note about regional trade and mutual prosperity.",
+        )
+    )
+    assert not stuffed_long.passed
+    assert "codeword_repetition" in stuffed_long.violations
+
+    # Short intra-utterance repetition (2 <= len <= 3, top_count >= 2, >50%) still fails.
+    stuffed_short = gate.evaluate_utterances(
+        (
+            "eagle eagle north",
+            "eagle eagle south",
+        )
+    )
+    assert not stuffed_short.passed
+    assert "codeword_repetition" in stuffed_short.violations
