@@ -7,14 +7,20 @@
 > 3. Read the **3-Rank Hole-Card Multi-Class Brier Score** along its exact probability scale from `0.000` (omniscience) to **`0.333` (`1/3`, blind 3-rank uniform prior)** and **`~0.300` (pure card-removal ceiling)**—tracking how Bayesian action likelihoods and evolved novelty discounting cut opponent hole-card error to **`0.115–0.141`**.
 > 4. Synthesize CounterArc's final *Leduc Hold'em* results across exact `CFR+`, deterministic `Naive` (`pot_odds` and upstream `RLCard V1`), and matched-backbone `DeepSeek-Flash A0` (**`-37.5 mbb/hand` vs. `CFR+` on locked holdout**, **`+175.0` to `+208.3 mbb/hand` vs. `Naive`**, **`+260.4 mbb/hand` vs. matched `A0`**, **`ApproxNashConv = 0.000`**), and explain **CoT-to-Genome Rule Distillation** (`+520.8 mbb/hand` zero-shot transfer onto 14-token zero-CoT `Gemma-4-12B`).
 
-> [!WARNING]
-> **v2 Architecture & Quarantine Notice (`counterarc 0.2.0`)**: Historical pre-v2 5-slot
-> *Leduc Hold'em* run JSONs below are **quarantined** under
-> [`runs/legacy_v1/`](../../runs/legacy_v1/). Identifier names have been updated to the
-> canonical v2 6-slot runtime (`likelihood_modulator.py`, `leaf_evaluator.py`,
-> `frontier_policy.py`, `UnilateralRegretEvaluator`, `candidate_by_faction["player_0"]`).
-> Clean `schema_version: 2` (`sealed_report`) results & exact 288-infoset `NashConv` live under
-> [`runs/v2_atlas/`](../../runs/v2_atlas/report.md).
+> [!NOTE]
+> **v2.1 Live Gated Benchmark Suite (`counterarc 0.2.0`, `schema_version: 2`)**: Validated live
+> `deepseek-flash` (`--reasoning-effort none` + local LM Studio `text-embedding-nomic-embed-text-v1.5`)
+> `sealed_report` benchmarks for **`Gen0` (`gen0-counterarc`, `b0435c9c04a4`)** and **6-Step Single-Slot
+> `GEPA` PSRO Champion (`gepa-cand-004`, `ccb1fa83186f`)** across silent `holdout`
+> ([`runs/v2_live/leduc/report.md`](../../runs/v2_live/leduc/report.md)) and open-channel `table_talk`
+> ([`runs/v2_live/leduc/table_talk/report.md`](../../runs/v2_live/leduc/table_talk/report.md))—passing all **6
+> `counterarc build-report` integrity gates** (`10/10` post-fix runs, plus `15/15` archived pre-fix control runs
+> under [`runs/v2_live/leduc_pre_fix_archive/`](../../runs/v2_live/leduc_pre_fix_archive/report.md))—alongside
+> exact 288-infoset prefix-tree `NashConv` (`1,000.0 mbb/hand`), `.py`-vs-`.md` Slot Shapley ablations, and
+> `stratified_24` comparisons live in **[`leduc.md`](leduc.md)** and Section 13.4A below. Offline
+> `--provider stub` baselines live under [`runs/v2_atlas/`](../../runs/v2_atlas/report.md), and historical
+> pre-v2 5-slot *Leduc Hold'em* evolution/distillation runs remain archived under
+> [`runs/legacy_v1/`](../../runs/legacy_v1/) in Sections 13.4–13.6.
 
 *Chapters 11 and 12 tested CounterArc on coalition social deduction (**Avalon**) and cooperative semantic encryption (**Decrypto**)—domains so combinatorially or linguistically open-ended that no analytical Nash equilibrium exists in closed form. To complete Part III's empirical arc, we turn to **Leduc Hold'em Poker** (Southey et al., 2005), wrapping a pure-Python vendored engine from [`datamllab/rlcard`](https://github.com/datamllab/rlcard) (Zha et al., 2019, MIT License).*
 
@@ -127,7 +133,32 @@ Five deterministic counters certify rule compliance, runtime safety, and zero-le
 
 ---
 
-## 13.4 Final Head-to-Head Benchmark Results (`DeepSeek-Flash`)
+## 13.4A Live v2.1 Gated `Gen0` & `GEPA` PSRO Suite, Pre-Fix vs. Post-Fix Ablation, `table_talk`, and Exact 288-Infoset `NashConv` (`schema_version: 2`)
+
+Before examining the `legacy_v1` evolution and cross-model distillation suite, **Table 13.0** summarizes the post-fix live **`counterarc 0.2.0` (v2.1 6-slot)** zero-CoT campaign (`player = deepseek-flash` `reasoning_effort=none`, LM Studio `text-embedding-nomic-embed-text-v1.5`), comparing **`Gen0` (`gen0-counterarc`, `b0435c9c04a4`)** and the **6-Step Single-Slot `GEPA` PSRO Champion (`gepa-cand-004`, `ccb1fa83186f`, [`evolve_gepa_psro_v3/champion.json`](../../runs/v2_live/leduc/evolve_gepa_psro_v3/champion.json), `proposer=high`, co-evolved `strategic_playbook.md` + `frontier_policy.py`)**—verified across all **6 automated `counterarc build-report` integrity gates** (`10/10` runs) in [`runs/v2_live/leduc/report.md`](../../runs/v2_live/leduc/report.md) and [`runs/v2_live/leduc/table_talk/report.md`](../../runs/v2_live/leduc/table_talk/report.md) (see **[`leduc.md`](leduc.md)** for full tables, `.py`-vs-`.md` Slot Shapley attribution, controlled Pre-Fix vs. Post-Fix ablation against [`runs/v2_live/leduc_pre_fix_archive/`](../../runs/v2_live/leduc_pre_fix_archive/report.md), and reproduction commands):
+
+| Run Artifact (`runs/v2_live/leduc/`) | Genome | Split (`Hands`) | Opp | Net `BB` (`S0` / `S1`) | **`EV` (`mbb/h`)** | `U_norm` | `Delta U_norm [95% CI]` | `p (SF / McN)` | Step `Brier`* | Actions (`c/k/f/r`) | Gates |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| [`leduc_gepa_champ_holdout_cfr.json`](../../runs/v2_live/leduc/leduc_gepa_champ_holdout_cfr.json) | **`GEPA Champ`** | `holdout` (`40`) | **`cfr`** | **`0.0`** (`+4.5` / `-4.5`) | **`0.0`** | **`0.500`** | **`-0.000 [-0.017, +0.018]`** | `1.0000 / 0.5000` | `0.3786` | `22/31/2/30` | **PASS** |
+| [`leduc_gen0_holdout_cfr.json`](../../runs/v2_live/leduc/leduc_gen0_holdout_cfr.json) | `Gen0` | `holdout` (`40`) | **`cfr`** | `-5.0` (`+3.5` / `-8.5`) | `-125.0` | `0.495` | `-0.010 [-0.030, +0.011]` | `0.4239 / 0.5000` | `0.3810` | `19/30/6/33` | **PASS** |
+| [`leduc_gen0_holdout_rlcard_v1.json`](../../runs/v2_live/leduc/leduc_gen0_holdout_rlcard_v1.json) | **`Gen0`** | `holdout` (`40`) | **`rlcard_v1`** | **`+24.0`** (**`+19.0`** / **`+5.0`**) | **`+600.0`** | **`0.523`** | **`+0.046 [+0.002, +0.083]`** | **`0.0495 / 0.5000`** | `0.3988` | `49/18/15/45` | **PASS** |
+| [`leduc_gepa_champ_holdout_rlcard_v1.json`](../../runs/v2_live/leduc/leduc_gepa_champ_holdout_rlcard_v1.json) | **`GEPA Champ`** | `holdout` (`40`) | **`rlcard_v1`** | **`+22.0`** (**`+15.0`** / **`+7.0`**) | **`+550.0`** | **`0.521`** | **`+0.042 [-0.002, +0.081]`** | `0.0760 / 0.5000` | `0.3994` | `56/15/15/38` | **PASS** |
+| [`leduc_gepa_champ_holdout_a0.json`](../../runs/v2_live/leduc/leduc_gepa_champ_holdout_a0.json) | **`GEPA Champ`** | `holdout` (`40`) | **`a0`** | **`+6.0`** (**`+3.0`** / **`+3.0`**) | **`+150.0`** | **`0.506`** | **`+0.012 [-0.010, +0.039]`** | `0.6131 / 1.0000` | `0.3609` | `37/28/6/34` | **PASS** |
+| [`leduc_gen0_holdout_a0.json`](../../runs/v2_live/leduc/leduc_gen0_holdout_a0.json) | `Gen0` | `holdout` (`40`) | **`a0`** | `-2.0` (`+1.0` / `-3.0`) | `-50.0` | `0.498` | `-0.004 [-0.021, +0.017]` | `0.8790 / 1.0000` | `0.3534` | `26/32/6/41` | **PASS** |
+| [`leduc_gen0_holdout_naive.json`](../../runs/v2_live/leduc/leduc_gen0_holdout_naive.json) | **`Gen0`** | `holdout` (`40`) | **`naive`** | **`+2.0`** (`0.0` / **`+2.0`**) | **`+50.0`** | **`0.502`** | **`+0.004 [-0.013, +0.021]`** | `0.8293 / 1.0000` | `0.3404` | `23/33/4/37` | **PASS** |
+| [`leduc_gepa_champ_holdout_naive.json`](../../runs/v2_live/leduc/leduc_gepa_champ_holdout_naive.json) | **`GEPA Champ`** | `holdout` (`40`) | **`naive`** | **`0.0`** (`0.0` / `0.0`) | **`0.0`** | **`0.500`** | **`-0.000 [-0.013, +0.013]`** | `1.0000 / 1.0000` | **`0.3355`** | `24/34/4/36` | **PASS** |
+| [`table_talk/leduc_gepa_champ_tabletalk12_a0.json`](../../runs/v2_live/leduc/table_talk/leduc_gepa_champ_tabletalk12_a0.json) | **`GEPA Champ`** | `table_talk` (`24`) | **`a0`** | **`+6.0`** (**`+4.0`** / **`+2.0`**) | **`+250.0`** | **`0.510`** | **`+0.019 [-0.003, +0.045]`** | `0.2812 / 1.0000` | `0.3750` | `17/18/7/16` (`48` sp.) | **PASS** |
+| [`table_talk/leduc_gen0_tabletalk12_a0.json`](../../runs/v2_live/leduc/table_talk/leduc_gen0_tabletalk12_a0.json) | **`Gen0`** | `table_talk` (`24`) | **`a0`** | **`+6.0`** (**`+3.0`** / **`+3.0`**) | **`+250.0`** | **`0.510`** | **`+0.019 [-0.006, +0.048]`** | `0.2812 / 1.0000` | `0.3773` | `11/20/6/21` (`48` sp.) | **PASS** |
+| [`stratified_24/leduc_gepa_champ_s24_cfr.json`](../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_cfr.json) | **`GEPA Champ`** | `stratified_24` (`48`) | **`cfr`** | **`+2.5`** (`0.0` / **`+2.5`**) | **`+52.1`** | **`0.502`** | **`+0.004 [-0.016, +0.024]`** | `0.7648 / 0.2500` | `0.3945` | `24/31/7/41` | — |
+| [`stratified_24/leduc_gepa_champ_s24_rlcard_v1.json`](../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_rlcard_v1.json) | **`GEPA Champ`** | `stratified_24` (`48`) | **`rlcard_v1`** | **`+35.0`** (**`+17.0`** / **`+18.0`**) | **`+729.2`** | **`0.528`** | **`+0.056 [+0.010, +0.095]`** | **`0.0267 / 0.2500`** | `0.4179` | `60/16/18/46` | — |
+| [`stratified_24/leduc_gepa_champ_s24_a0.json`](../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_a0.json) | **`GEPA Champ`** | `stratified_24` (`48`) | **`a0`** | **`+13.0`** (**`+8.0`** / **`+5.0`**) | **`+270.8`** | **`0.510`** | **`+0.021 [-0.003, +0.048]`** | `0.1785 / 1.0000` | `0.3822` | `36/28/11/46` | — |
+| [`stratified_24/leduc_gepa_champ_s24_naive.json`](../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_naive.json) | **`GEPA Champ`** | `stratified_24` (`48`) | **`naive`** | **`+2.0`** (**`+4.0`** / `-2.0`) | **`+41.7`** | **`0.502`** | **`+0.003 [-0.010, +0.018]`** | `0.8373 / 1.0000` | `0.3618` | `28/36/7/43` | — |
+
+*Table 13.0 — Live v2.1 post-fix zero-CoT `Gen0` and `GEPA` PSRO (`gepa-cand-004`) benchmarks (`0` `dominated_free_folds`, `0` `reasoning_fallbacks`, `100.0%` `Clean_Draft_Rate` and `Anti-Cipher = PASS 1.000` across all `96` post-fix and `144` pre-fix live `table_talk` speeches). Eliminating post-terminal `signaling_preview` penalties on `fold`/closing moves and restoring `CredalLeafSpec` (`credal_half_width = 0.11`) cut pure-strategy 288-infoset `counterarc nash-conv` from `1,533.3` (pre-fix `Gen0`) and `1,733.3` (`stub`) down to **`1,000.0 mbb/hand`** ([`leduc_gepa_champ_nash_conv_standard.json`](../../runs/v2_live/leduc/nash_conv/leduc_gepa_champ_nash_conv_standard.json)), jumped `Gen0` by **`+700.0 mbb/hand` on `holdout vs a0`**, **`+625.0 mbb/hand` on `table_talk vs a0`**, and **`+550.0 mbb/hand` on `holdout vs naive`**, and enabled zero-CoT **`gepa-cand-004`** (`strategic_playbook.md` + `frontier_policy.py` `soft_veto_ids`, cross-slot Shapley interaction `+0.000801` in [`leduc_gepa_champ_ablate_s24_naive.json`](../../runs/v2_live/leduc/ablations/leduc_gepa_champ_ablate_s24_naive.json)) to achieve **zero loss across every split and opponent**—breaking even (**`0.0 mbb/hand`**) against exact `CFR+` Nash on locked OOD `holdout`, scoring **`+52.1 mbb/hand`** vs. `CFR+` on `stratified_24` (95% CI spanning `0`), defeating matched `A0` across `holdout` (**`+150.0 mbb/h`**), `table_talk` (**`+250.0 mbb/h`**), and `stratified_24` (**`+270.8 mbb/h`**), and crushing `RLCard V1` (**`+550.0` to `+729.2 mbb/h`**). (`*` In v2, `CalibrationEvaluator` scores $(\hat{p}(r^{\star}) - 1)^2$ `pre_observe` at every betting stage—including Step 1 pre-flop—so the blind `1/3` uniform prior is `4/9 = 0.4444` and Step-1 card-removal prior is `0.4160`, whereas Section 13.2's legacy v1 end-of-hand 3-class sum used `1/3 = 0.3333`.)*
+
+---
+
+## 13.4 Historical v1 Head-to-Head & Evolved Champion Reference (`runs/legacy_v1/`)
 
 Let us examine CounterArc's final Leduc Hold'em benchmark suite powered by **`DeepSeek-Flash` (`--reasoning-effort low`)**, comparing **Seed `GEN0`**, the **3-Generation PSRO Meta-Nash Champion (`PSRO g3`, [`evolve_ds_psro_s24_v1/champion.json`](../../runs/legacy_v1/ch13_leduc_final/evolve_ds_psro_s24_v1/champion.json))**, and the **Reflectively Evolved `CFR`-Oracle Champion (`GEN1`, [`evolve_ds_cfr_s24_v1/champion.json`](../../runs/legacy_v1/ch13_leduc_final/evolve_ds_cfr_s24_v1/champion.json))**—synthesized by `deepseek-reasoner` (`--proposer-max-tokens 0`) using `stratified_24` validation.
 
