@@ -98,6 +98,7 @@ class PlannerTurnTrace:
     candidate_summaries: tuple[dict[str, Any], ...] = ()
     leaf_payloads: tuple[dict[str, Any], ...] = ()
     private_plan: str = ""
+    action_distribution: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -109,6 +110,11 @@ class PlannerTurnTrace:
             self,
             "leaf_payloads",
             tuple(dict(item) for item in self.leaf_payloads),
+        )
+        object.__setattr__(
+            self,
+            "action_distribution",
+            {str(k): float(v) for k, v in self.action_distribution.items()},
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -131,6 +137,7 @@ class PlannerTurnTrace:
             "candidate_summaries": [dict(item) for item in self.candidate_summaries],
             "leaf_payloads": [dict(item) for item in self.leaf_payloads],
             "private_plan": self.private_plan,
+            "action_distribution": dict(self.action_distribution),
         }
 
 

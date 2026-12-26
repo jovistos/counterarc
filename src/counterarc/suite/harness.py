@@ -67,6 +67,7 @@ class BenchmarkSuite:
         schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         max_stages: int = 2_000,
         cost_objective: bool = False,
+        frontier_mix_tau: float = 0.0,
     ) -> None:
         self.package = package
         self.client = client or LLMClient(provider="stub")
@@ -93,13 +94,14 @@ class BenchmarkSuite:
         self.schema = schema
         self.max_stages = int(max_stages)
         self.cost_objective = bool(cost_objective)
+        self.frontier_mix_tau = max(0.0, float(frontier_mix_tau))
         self.anti_cipher_gate = FrozenListenerGate()
         self.last_compute_usage: dict[str, Any] = {}
         self.last_evaluation: EvaluationSummary | None = None
         self._league_genomes: dict[str, HarnessGenome] = {}
         self._league_loaded = False
         self._deal_cache: dict[
-            tuple[str, str, str, int, bool, int, str, bool, str], DealEvaluationResult
+            tuple[str, str, str, int, bool, int, str, bool, str, float], DealEvaluationResult
         ] = {}
         self._deal_cache_hits: int = 0
 
@@ -111,7 +113,6 @@ class BenchmarkSuite:
         genome: HarnessGenome,
         seed: int,
     ) -> CounterArcAgent:
-        _ = seed
         epistemic_seed = env.epistemic_seed(seat)
         probe_client = (
             self.client
@@ -130,6 +131,8 @@ class BenchmarkSuite:
             group_space_mode=self.group_space_mode,
             enable_claim_updates=self.enable_claim_updates,
             use_llm_for_actions=self.use_llm_for_actions,
+            frontier_mix_tau=self.frontier_mix_tau,
+            mix_seed=int(seed),
         )
 
     def _counterarc_from_context(
@@ -339,6 +342,7 @@ class BenchmarkSuite:
                 str(self.group_space_mode),
                 bool(self.enable_claim_updates),
                 embedder_cache_id,
+                float(self.frontier_mix_tau),
             )
             cached = self._deal_cache.get(cache_key)
             if cached is not None:

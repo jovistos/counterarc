@@ -306,13 +306,33 @@ def extract_leduc_prefix_policy(
             finally:
                 if client is not None and orig_temp is not None and client.temperature != orig_temp:
                     client.temperature = orig_temp
-            chosen_name = _map_decision_to_name(decision.action_id, node.legal)
-            # Guard free fold strictly just like runtime.
-            if chosen_name == "fold" and "check" in node.legal:
-                chosen_name = "check"
-            policy[key] = {
-                a: (1.0 if a == chosen_name else 0.0) for a in node.legal
-            }
+            raw_dist = (
+                decision.metadata.get("action_distribution")
+                if isinstance(decision.metadata, Mapping)
+                else None
+            )
+            dist_probs: dict[str, float] = {a: 0.0 for a in node.legal}
+            if isinstance(raw_dist, Mapping) and raw_dist:
+                for raw_aid, raw_prob in raw_dist.items():
+                    try:
+                        p = max(0.0, float(raw_prob))
+                    except (TypeError, ValueError):
+                        continue
+                    mapped = _map_decision_to_name(str(raw_aid), node.legal)
+                    if mapped == "fold" and "check" in node.legal:
+                        mapped = "check"
+                    dist_probs[mapped] = dist_probs.get(mapped, 0.0) + p
+            total_mass = sum(dist_probs.values())
+            if total_mass > 0.0:
+                policy[key] = {a: dist_probs[a] / total_mass for a in node.legal}
+            else:
+                chosen_name = _map_decision_to_name(decision.action_id, node.legal)
+                # Guard free fold strictly just like runtime.
+                if chosen_name == "fold" and "check" in node.legal:
+                    chosen_name = "check"
+                policy[key] = {
+                    a: (1.0 if a == chosen_name else 0.0) for a in node.legal
+                }
 
     return policy
 
@@ -343,8 +363,24 @@ def evaluate_leduc_agent_nash_conv(
         fb = _safe_fallback_probs(legal)
         return {a: fb[i] for i, a in enumerate(legal)}
 
+    def _pure_policy_fn(key: str, legal: Sequence[str]) -> Mapping[str, float]:
+        entry = policy.get(key)
+        if entry is not None and entry:
+            best_action = max(legal, key=lambda a: (float(entry.get(a, 0.0)), a))
+            return {a: (1.0 if a == best_action else 0.0) for a in legal}
+        fb = _safe_fallback_probs(legal)
+        best_idx = max(range(len(legal)), key=lambda i: fb[i])
+        return {a: (1.0 if i == best_idx else 0.0) for i, a in enumerate(legal)}
+
     nc_bb = exact_policy_nash_conv(
         _policy_fn,
+        small_blind=small_blind,
+        big_blind=big_blind,
+        raise_amount=raise_amount,
+        allowed_raise_num=allowed_raise_num,
+    )
+    pure_nc_bb = exact_policy_nash_conv(
+        _pure_policy_fn,
         small_blind=small_blind,
         big_blind=big_blind,
         raise_amount=raise_amount,
@@ -360,6 +396,8 @@ def evaluate_leduc_agent_nash_conv(
         "temperature_forced_zero": True,
         "nash_conv_bb": round(float(nc_bb), 6),
         "nash_conv_mbb": round(float(nc_bb * 1000.0), 3),
+        "pure_argmax_nash_conv_bb": round(float(pure_nc_bb), 6),
+        "pure_argmax_nash_conv_mbb": round(float(pure_nc_bb * 1000.0), 3),
         "used_fork": participant_forker is not None,
     }
 

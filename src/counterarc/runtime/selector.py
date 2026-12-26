@@ -15,10 +15,11 @@ No environment-specific action names appear here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from counterarc.core.channels import StageSpec
@@ -26,10 +27,20 @@ from counterarc.core.epistemic_ir import ActionCandidate, CoordinationSpec
 from counterarc.core.genome_schema import HarnessGenome
 from counterarc.core.llm import LLMClient
 from counterarc.core.ports import TurnContext
+from counterarc.core.qbr import quantal_frontier_distribution
 
 from .coordinator import CoordinationPlan, SymmetryCoordinator
 from .memory import WorldMemoryAdapter, format_episodes
 from .planner import PlannedAction, PlanningResult, SpeculativeSignalingPlanner
+
+
+def _format_interval(point: float, lo: float, hi: float) -> str:
+    p = float(point)
+    low = float(lo)
+    high = float(hi)
+    if high - low > 1e-4:
+        return f"{p:.3f} [{low:.3f}, {high:.3f}]"
+    return f"{p:.3f}"
 
 
 @dataclass(frozen=True)
@@ -48,6 +59,17 @@ class SelectionResult:
     dominated_ids: tuple[str, ...] = ()
     surviving_ids: tuple[str, ...] = ()
     private_plan: str = ""
+    action_distribution: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.action_distribution and self.action_id:
+            object.__setattr__(self, "action_distribution", {self.action_id: 1.0})
+        else:
+            object.__setattr__(
+                self,
+                "action_distribution",
+                {str(k): float(v) for k, v in self.action_distribution.items()},
+            )
 
 
 class FrontierActionSelector:
@@ -65,6 +87,8 @@ class FrontierActionSelector:
         use_llm_for_actions: bool = True,
         counters: dict[str, int] | None = None,
         slot_errors: list[str] | None = None,
+        frontier_mix_tau: float = 0.0,
+        mix_seed: int = 0,
     ) -> None:
         self.memory = memory
         self.focal_id = str(focal_id)
@@ -75,6 +99,8 @@ class FrontierActionSelector:
         self.use_llm_for_actions = bool(use_llm_for_actions)
         self.counters = counters if counters is not None else {}
         self.slot_errors = slot_errors if slot_errors is not None else []
+        self.frontier_mix_tau = max(0.0, float(frontier_mix_tau))
+        self.mix_seed = int(mix_seed)
 
     # -- Prompt context -------------------------------------------------
     def _timeline_text(self, step: int, limit: int = 64) -> str:
@@ -165,12 +191,28 @@ class FrontierActionSelector:
                     if id_risk is not None
                     else ""
                 )
+                sig_str = _format_interval(
+                    plan.unconditional_signal,
+                    plan.unconditional_signal_lower,
+                    plan.unconditional_signal_upper,
+                )
+                cont_str = _format_interval(
+                    plan.continuation_value,
+                    plan.continuation_lower,
+                    plan.continuation_upper,
+                )
+                voi_str = (
+                    f", vo_info={plan.expected_info_gain:.3f}"
+                    if plan.expected_info_gain > 0.0
+                    else ""
+                )
                 lines.append(
                     f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
                     f"total={plan.total_value:.3f}, "
                     f"exposure={plan.public_exposure:.3f}, "
-                    f"continuation={plan.continuation_value:.3f}, "
-                    f"risk={plan.expected_risk:.3f}{id_risk_str}, "
+                    f"signal={sig_str}, "
+                    f"continuation={cont_str}, "
+                    f"risk={plan.expected_risk:.3f}{id_risk_str}{voi_str}, "
                     f"terminal={plan.terminal_transition}"
                 )
             return "\n".join(lines)
@@ -195,12 +237,28 @@ class FrontierActionSelector:
                 if id_risk is not None
                 else ""
             )
+            sig_str = _format_interval(
+                plan.unconditional_signal,
+                plan.unconditional_signal_lower,
+                plan.unconditional_signal_upper,
+            )
+            cont_str = _format_interval(
+                plan.continuation_value,
+                plan.continuation_lower,
+                plan.continuation_upper,
+            )
+            voi_str = (
+                f", vo_info={plan.expected_info_gain:.3f}"
+                if plan.expected_info_gain > 0.0
+                else ""
+            )
             lines.append(
                 f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
                 f"total={plan.total_value:.3f}, "
                 f"exposure={plan.public_exposure:.3f}, "
-                f"continuation={plan.continuation_value:.3f}, "
-                f"risk={plan.expected_risk:.3f}{id_risk_str}, "
+                f"signal={sig_str}, "
+                f"continuation={cont_str}, "
+                f"risk={plan.expected_risk:.3f}{id_risk_str}{voi_str}, "
                 f"terminal={plan.terminal_transition}"
             )
         return "\n".join(lines)
@@ -456,40 +514,68 @@ class FrontierActionSelector:
         proposed, private_plan = self._call_action_model(
             stage, allowed_actions, prompt_context, actor_stimulus=actor_stim
         )
-        if proposed is not None and proposed in allowed_set:
-            return SelectionResult(
-                action_id=proposed,
+        used_llm = proposed is not None and proposed in allowed_set
+        if used_llm:
+            assert proposed is not None
+            base_action = proposed
+            fallback_used = False
+        else:
+            fallback_used = True
+            base_action = self._fallback(
                 planning=planning,
+                allowed_ids=allowed_ids,
                 coordination_action=coordination_action,
-                fallback_used=False,
-                used_llm=True,
-                history_token=history_token,
-                coordination_plan=coord_plan,
-                allowed_action_ids=tuple(allowed_ids),
-                catastrophic_ids=tuple(sorted(catastrophic_ids)),
-                dominated_ids=tuple(planning.pruned_action_ids) if planning is not None else (),
-                surviving_ids=(
-                    tuple(plan.action_id for plan in planning.candidates)
-                    if planning is not None
-                    else ()
-                ),
-                private_plan=private_plan,
+                context=context,
+                legal_actions=legal_actions,
             )
 
-        fallback_used = True
-        selected = self._fallback(
-            planning=planning,
-            allowed_ids=allowed_ids,
-            coordination_action=coordination_action,
-            context=context,
-            legal_actions=legal_actions,
-        )
+        chosen_action = base_action
+        action_distribution: dict[str, float] = {base_action: 1.0} if base_action else {}
+        if (
+            coordination_action is None
+            and not is_advisory
+            and self.frontier_mix_tau > 0.0
+            and planning is not None
+        ):
+            eligible_plans = [
+                plan for plan in planning.candidates if plan.action_id in allowed_set
+            ]
+            if len(eligible_plans) >= 2:
+                priorities = {
+                    plan.action_id: float(plan.effective_priority)
+                    for plan in eligible_plans
+                }
+                bounds = {
+                    plan.action_id: (
+                        float(plan.unconditional_signal_lower + plan.continuation_lower),
+                        float(plan.unconditional_signal_upper + plan.continuation_upper),
+                    )
+                    for plan in eligible_plans
+                }
+                anchor_id = proposed if used_llm else None
+                dist = quantal_frontier_distribution(
+                    priorities,
+                    bounds,
+                    tau=self.frontier_mix_tau,
+                    anchor_id=anchor_id,
+                )
+                if dist:
+                    action_distribution = dist
+                    if len(dist) >= 2:
+                        chosen_action = self._mix_sample(
+                            dist,
+                            history_token=history_token,
+                            step=step,
+                        )
+                    else:
+                        chosen_action = next(iter(dist))
+
         return SelectionResult(
-            action_id=selected,
+            action_id=chosen_action,
             planning=planning,
             coordination_action=coordination_action,
             fallback_used=fallback_used,
-            used_llm=False,
+            used_llm=used_llm,
             history_token=history_token,
             coordination_plan=coord_plan,
             allowed_action_ids=tuple(allowed_ids),
@@ -501,7 +587,27 @@ class FrontierActionSelector:
                 else ()
             ),
             private_plan=private_plan,
+            action_distribution=action_distribution,
         )
+
+    def _mix_sample(
+        self,
+        distribution: Mapping[str, float],
+        *,
+        history_token: str,
+        step: int,
+    ) -> str:
+        digest = hashlib.sha256(
+            f"{self.mix_seed}:{self.focal_id}:{step}:{history_token}".encode()
+        ).digest()
+        u = int.from_bytes(digest[:8], "big") / float(1 << 64)
+        items = sorted(distribution.items(), key=lambda item: str(item[0]))
+        cdf = 0.0
+        for action_id, prob in items:
+            cdf += max(0.0, float(prob))
+            if u < cdf:
+                return str(action_id)
+        return str(items[-1][0])
 
     def _fallback(
         self,

@@ -65,6 +65,8 @@ class CounterArcAgent:
         group_space_mode: str | bool = "all",
         enable_reasoning: bool = True,
         enable_claim_updates: bool = True,
+        frontier_mix_tau: float = 0.0,
+        mix_seed: int = 0,
     ) -> None:
         self.seat_id = str(seat_id)
         self.participant_id = self.seat_id
@@ -76,6 +78,8 @@ class CounterArcAgent:
         self._seat_ids = tuple(dict.fromkeys(ordered_seats))
         self.enable_reasoning = bool(enable_reasoning)
         self.enable_claim_updates = bool(enable_claim_updates)
+        self.frontier_mix_tau = max(0.0, float(frontier_mix_tau))
+        self.mix_seed = int(mix_seed)
         self.client = client or LLMClient(provider="stub")
         self.use_llm_for_actions = bool(use_llm_for_actions)
         self.fact_predicates = tuple(str(item) for item in fact_predicates)
@@ -142,6 +146,8 @@ class CounterArcAgent:
             use_llm_for_actions=bool(self.use_llm_for_actions),
             counters=self.counters,
             slot_errors=self.slot_errors,
+            frontier_mix_tau=self.frontier_mix_tau,
+            mix_seed=self.mix_seed,
         )
 
     def initialize_epistemics(self, seed: EpistemicSeed) -> None:
@@ -274,6 +280,8 @@ class CounterArcAgent:
         clone._seat_ids = self._seat_ids
         clone.enable_reasoning = self.enable_reasoning
         clone.enable_claim_updates = self.enable_claim_updates
+        clone.frontier_mix_tau = self.frontier_mix_tau
+        clone.mix_seed = self.mix_seed
         clone.client = self.client
         clone.use_llm_for_actions = self.use_llm_for_actions
         clone.fact_predicates = self.fact_predicates
@@ -393,6 +401,7 @@ class CounterArcAgent:
                 candidate_summaries=tuple(candidate_summaries),
                 leaf_payloads=leaf_payloads,
                 private_plan=selection.private_plan,
+                action_distribution=selection.action_distribution,
             )
         )
         self.last_planning_result = selection.planning
@@ -526,7 +535,10 @@ class CounterArcAgent:
                 stage_id=stage.stage_id,
                 action_id=selection.action_id,
                 reasoning=selection.private_plan,
-                metadata={"selected_from": len(legal_actions)},
+                metadata={
+                    "selected_from": len(legal_actions),
+                    "action_distribution": dict(selection.action_distribution),
+                },
             )
         outcome = self._speak(
             stage, legal_actions, context, step, planning=selection.planning
@@ -551,6 +563,7 @@ class CounterArcAgent:
                 or (outcome.trace.private_plan if outcome.trace is not None else "")
                 or "speech generated, verified, and committed"
             ),
+            metadata={"action_distribution": dict(selection.action_distribution)},
         )
 
     # -- Participant lifecycle -----------------------------------------

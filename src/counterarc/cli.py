@@ -276,7 +276,13 @@ def _build_suite(
     client: LLMClient,
     embedder: Any | None,
     archive: TraceArchive | None = None,
+    frontier_mix_tau: float | None = None,
 ) -> BenchmarkSuite:
+    effective_tau = (
+        float(getattr(args, "frontier_mix_tau", 0.0))
+        if frontier_mix_tau is None
+        else float(frontier_mix_tau)
+    )
     return BenchmarkSuite(
         package,
         client=client,
@@ -289,6 +295,7 @@ def _build_suite(
         enable_claim_updates=not bool(args.disable_claim_updates),
         archive=archive,
         cost_objective=bool(args.cost_objective),
+        frontier_mix_tau=effective_tau,
     )
 
 
@@ -336,6 +343,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         args,
         client=client,
         embedder=_build_embedder(args.provider, args.embedder_model),
+        frontier_mix_tau=float(args.frontier_mix_tau),
     )
     summary = suite.run_crossplay(genome, presets, opponent_name=opponent)
     split = infer_split_provenance(args.presets, args.split)
@@ -346,6 +354,7 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "genome_id": genome.genome_id,
         "genome_hash": canonical_genome_hash(genome),
         "changed_slots_vs_gen0": _changed_slots_vs_gen0(genome),
+        "frontier_mix_tau": float(suite.frontier_mix_tau),
         "opponent_id": opponent,
         "split": split,
         "group_spaces": normalize_group_space_mode(args.group_spaces),
@@ -875,6 +884,7 @@ def _cmd_nash_conv(args: argparse.Namespace) -> int:
         args,
         client=client,
         embedder=_build_embedder(args.provider, args.embedder_model),
+        frontier_mix_tau=float(args.frontier_mix_tau),
     )
     small_blind = 1
     big_blind = 2
@@ -903,6 +913,7 @@ def _cmd_nash_conv(args: argparse.Namespace) -> int:
         "genome_id": genome.genome_id,
         "genome_hash": canonical_genome_hash(genome),
         "changed_slots_vs_gen0": _changed_slots_vs_gen0(genome),
+        "frontier_mix_tau": float(suite.frontier_mix_tau),
         "provider": client.provider,
         **result,
     }
@@ -985,6 +996,12 @@ def _common(parser: argparse.ArgumentParser, envs: Sequence[str]) -> None:
         "--cost-objective",
         action="store_true",
         help="Include -log(tokens_per_deal) efficiency objective in Pareto optimization",
+    )
+    parser.add_argument(
+        "--frontier-mix-tau",
+        type=float,
+        default=0.0,
+        help="Credal tie-set quantal frontier mixing temperature (0.0 disables mixing)",
     )
     parser.add_argument(
         "--split",
