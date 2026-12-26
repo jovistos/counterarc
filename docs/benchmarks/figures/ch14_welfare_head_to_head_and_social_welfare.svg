@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 435" width="920" height="435" role="img" aria-label="Welfare Diplomacy Head-to-Head WP and Social Welfare Decomposition">
+  <title>Figure 14.1 — Welfare Diplomacy Head-to-Head WP/game and Social Welfare Decomposition across All 4 Anchors</title>
+  <rect x="0" y="0" width="920" height="435" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <text x="460" y="27" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.2" font-weight="700" fill="#1e293b" text-anchor="middle">Figure 14.1 — Welfare Diplomacy (DeepSeek-Flash): Gated Holdout WP/game &amp; Social Welfare Across All 4 Anchors</text>
+  <rect x="18" y="44" width="436" height="373" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="236" y="65" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.6" font-weight="700" fill="#1e293b" text-anchor="middle">(a) Paired Individual Welfare Points per Game (Holdout, 27g each)</text>
+  <rect x="64" y="88" width="372" height="220" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="64" y1="308.0" x2="436" y2="308.0" stroke="#e2e8f0"/>
+  <text x="57" y="311.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">0</text>
+  <line x1="64" y1="253.0" x2="436" y2="253.0" stroke="#e2e8f0"/>
+  <text x="57" y="256.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">2</text>
+  <line x1="64" y1="198.0" x2="436" y2="198.0" stroke="#e2e8f0"/>
+  <text x="57" y="201.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">4</text>
+  <line x1="64" y1="143.0" x2="436" y2="143.0" stroke="#e2e8f0"/>
+  <text x="57" y="146.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">6</text>
+  <line x1="64" y1="88.0" x2="436" y2="88.0" stroke="#e2e8f0"/>
+  <text x="57" y="91.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">8</text>
+  <line x1="64" y1="161.3" x2="436" y2="161.3" stroke="#0d9488" stroke-dasharray="4,3" stroke-width="1.2"/>
+  <text x="432" y="156.8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" font-weight="600" fill="#0d9488" text-anchor="end">triad_3p peace ref (5.33 WP)</text>
+  <rect x="76" y="157.3" width="18" height="150.7" rx="2.2" fill="#93c5fd"/>
+  <text x="85.0" y="153.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#1d4ed8" text-anchor="middle">5.48</text>
+  <rect x="97" y="128.7" width="18" height="179.3" rx="2.2" fill="#2563eb"/>
+  <text x="106.0" y="124.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">6.52</text>
+  <rect x="118" y="179.7" width="18" height="128.3" rx="2.2" fill="#94a3b8"/>
+  <text x="127.0" y="175.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#475569" text-anchor="middle">4.67</text>
+  <text x="106" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Naive</text>
+  <text x="106" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">96.3% WR (8/8d)</text>
+  <rect x="168" y="162.4" width="18" height="145.6" rx="2.2" fill="#93c5fd"/>
+  <text x="177.0" y="158.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#1d4ed8" text-anchor="middle">5.30</text>
+  <rect x="189" y="133.8" width="18" height="174.2" rx="2.2" fill="#2563eb"/>
+  <text x="198.0" y="129.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">6.33</text>
+  <rect x="210" y="227.6" width="18" height="80.4" rx="2.2" fill="#94a3b8"/>
+  <text x="219.0" y="223.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#475569" text-anchor="middle">2.92</text>
+  <text x="198" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Exploiter</text>
+  <text x="198" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">100% WR (8/8d)</text>
+  <rect x="260" y="157.3" width="18" height="150.7" rx="2.2" fill="#93c5fd"/>
+  <text x="269.0" y="153.3" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#1d4ed8" text-anchor="middle">5.48</text>
+  <rect x="281" y="129.8" width="18" height="178.2" rx="2.2" fill="#2563eb"/>
+  <text x="290.0" y="125.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">6.48</text>
+  <rect x="302" y="183.8" width="18" height="124.2" rx="2.2" fill="#94a3b8"/>
+  <text x="311.0" y="179.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#475569" text-anchor="middle">4.52</text>
+  <text x="290" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Mixed</text>
+  <text x="290" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">100% WR (8/8d)</text>
+  <rect x="352" y="168.4" width="18" height="139.6" rx="2.2" fill="#7c3aed"/>
+  <text x="361.0" y="164.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#7c3aed" text-anchor="middle">5.08</text>
+  <rect x="373" y="152.2" width="18" height="155.8" rx="2.2" fill="#2563eb"/>
+  <text x="382.0" y="148.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.6" font-weight="700" fill="#2563eb" text-anchor="middle">5.67</text>
+  <rect x="394" y="168.4" width="18" height="139.6" rx="2.2" fill="#94a3b8"/>
+  <text x="403.0" y="164.4" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.4" font-weight="700" fill="#475569" text-anchor="middle">5.08</text>
+  <text x="382" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.2" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Live A0</text>
+  <text x="382" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">70.4% WR (8/8d)</text>
+  <rect x="32" y="356" width="10" height="10" rx="2" fill="#93c5fd"/>
+  <text x="45" y="365" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.3" font-weight="600" fill="#1e293b">CArc Pre-Fix</text>
+  <rect x="122" y="356" width="10" height="10" rx="2" fill="#2563eb"/>
+  <text x="135" y="365" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.3" font-weight="600" fill="#1e293b">CArc v2.1 Gated</text>
+  <rect x="232" y="356" width="10" height="10" rx="2" fill="#7c3aed"/>
+  <text x="245" y="365" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.3" font-weight="600" fill="#1e293b">v1 val A0</text>
+  <rect x="312" y="356" width="10" height="10" rx="2" fill="#94a3b8"/>
+  <text x="325" y="365" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.3" font-weight="600" fill="#1e293b">Opponent</text>
+  <text x="236" y="388" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.3" fill="#475569" text-anchor="middle">Gen0 sweeps 8/8 deals (sign_flip_p = 0.0078) across all 4 opponents including live A0.</text>
+  <text x="236" y="401" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.1" fill="#64748b" text-anchor="middle">All 4 holdout runs pass all 6 build-report integrity gates (Anti-Cipher = PASS 1.000).</text>
+  <rect x="466" y="44" width="436" height="373" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="684" y="65" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.6" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Social Welfare: Root Nash Welfare vs. Welfare Advantage</text>
+  <rect x="514" y="88" width="372" height="220" fill="#ffffff" stroke="#cbd5e1"/>
+  <line x1="514" y1="308.0" x2="886" y2="308.0" stroke="#e2e8f0"/>
+  <text x="507" y="311.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">-2</text>
+  <line x1="514" y1="259.1" x2="886" y2="259.1" stroke="#64748b" stroke-dasharray="4,3"/>
+  <text x="507" y="262.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">+0</text>
+  <line x1="514" y1="210.2" x2="886" y2="210.2" stroke="#e2e8f0"/>
+  <text x="507" y="213.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">+2</text>
+  <line x1="514" y1="161.3" x2="886" y2="161.3" stroke="#e2e8f0"/>
+  <text x="507" y="164.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">+4</text>
+  <line x1="514" y1="112.4" x2="886" y2="112.4" stroke="#e2e8f0"/>
+  <text x="507" y="115.9" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.2" fill="#475569" text-anchor="end">+6</text>
+  <rect x="532" y="137.7" width="26" height="121.4" rx="2.5" fill="#0d9488"/>
+  <text x="545.0" y="133.7" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#0f766e" text-anchor="middle">4.96</text>
+  <rect x="562" y="211.0" width="26" height="48.1" rx="2.5" fill="#d97706"/>
+  <text x="575.0" y="207.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#b45309" text-anchor="middle">+1.97</text>
+  <text x="560" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.4" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Naive</text>
+  <text x="560" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">v2.1 gated</text>
+  <rect x="620" y="170.2" width="26" height="88.9" rx="2.5" fill="#0d9488"/>
+  <text x="633.0" y="166.2" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#0f766e" text-anchor="middle">3.64</text>
+  <rect x="650" y="176.9" width="26" height="82.2" rx="2.5" fill="#d97706"/>
+  <text x="663.0" y="172.9" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#b45309" text-anchor="middle">+3.36</text>
+  <text x="648" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.4" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Exploiter</text>
+  <text x="648" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">v2.1 gated</text>
+  <rect x="708" y="140.8" width="26" height="118.3" rx="2.5" fill="#0d9488"/>
+  <text x="721.0" y="136.8" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#0f766e" text-anchor="middle">4.84</text>
+  <rect x="738" y="209.5" width="26" height="49.6" rx="2.5" fill="#d97706"/>
+  <text x="751.0" y="205.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#b45309" text-anchor="middle">+2.03</text>
+  <text x="736" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.4" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Mixed</text>
+  <text x="736" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">v2.1 gated</text>
+  <rect x="800" y="133.1" width="26" height="126.0" rx="2.5" fill="#0d9488"/>
+  <text x="813.0" y="129.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#0f766e" text-anchor="middle">5.15</text>
+  <rect x="830" y="244.5" width="26" height="14.6" rx="2.5" fill="#d97706"/>
+  <text x="843.0" y="240.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="8.0" font-weight="700" fill="#b45309" text-anchor="middle">+0.60</text>
+  <text x="828" y="324" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.4" font-weight="700" fill="#1e293b" text-anchor="middle">vs. Live A0</text>
+  <text x="828" y="336" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#64748b" text-anchor="middle">v2.1 gated</text>
+  <rect x="520" y="356" width="10" height="10" rx="2" fill="#0d9488"/>
+  <text x="534" y="365" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.8" font-weight="600" fill="#1e293b">Smooth Root Nash Welfare / g</text>
+  <rect x="712" y="356" width="10" height="10" rx="2" fill="#d97706"/>
+  <text x="726" y="365" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.8" font-weight="600" fill="#1e293b">Welfare Advantage / g (+)</text>
+  <text x="684" y="388" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" fill="#475569" text-anchor="middle">Live A0 tables reach peak Root Nash (5.15) while CArc still outperforms (+0.60 WP/g).</text>
+  <text x="684" y="401" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" fill="#64748b" text-anchor="middle">Source: runs/v2_live/welfare_diplomacy/report.md (4 gated holdout runs, 108 focal games)</text>
+</svg>
