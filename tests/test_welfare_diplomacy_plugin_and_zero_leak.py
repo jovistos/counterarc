@@ -680,3 +680,104 @@ def test_ground_truth_labels_exclude_unrevealed_year_one_stances() -> None:
     # latent stance to score yet.
     assert first_stage.modality == "communication"
     assert env.ground_truth_labels() == {}
+
+
+def test_final_winter_disband_terminal_utility_and_no_signaling_preview() -> None:
+    env = _env("triad_3p", seed=7)
+    assert len(env.env.ownership_map.supply_map.supply_centers) == 11
+
+    slate_waive = ("WAIVE",)
+    slate_one = ("A PAR D",)
+    slate_two = ("A PAR D", "A MAR D")
+    all_ids = [
+        " ; ".join(slate_waive),
+        " ; ".join(slate_one),
+        " ; ".join(slate_two),
+    ]
+
+    def _appraise(slate: tuple[str, ...], *, is_final_year: bool) -> Any:
+        return env._appraise_slate_candidate(
+            actor="FRANCE",
+            slate=slate,
+            action_id=" ; ".join(slate),
+            all_action_ids=all_ids,
+            phase_type="A",
+            is_final_year=is_final_year,
+            years_remaining=1 if is_final_year else 2,
+            max_threat=0.5,
+            threat_by_power={"GERMANY": 0.5, "ITALY": 0.2},
+            own_scs={"PAR", "MAR", "BRE", "SPA"},
+            unowned_scs=set(),
+            enemy_scs={"MUN", "BER"},
+            threatened_own_scs=set(),
+            owner_by_sc={"PAR": "FRANCE", "MAR": "FRANCE", "BRE": "FRANCE", "SPA": "FRANCE"},
+            current_sc_count=4,
+            current_unit_count=2,
+            other_units_total=4,
+        )
+
+    c_waive = _appraise(slate_waive, is_final_year=True)
+    c_one = _appraise(slate_one, is_final_year=True)
+    c_two = _appraise(slate_two, is_final_year=True)
+
+    # Final-year adjustments emit a single deterministic terminal branch with no signaling preview.
+    for cand, expected_wp in ((c_waive, 2.0), (c_one, 3.0), (c_two, 4.0)):
+        assert cand.signaling_preview is None
+        assert len(cand.outcome_branches) == 1
+        branch = cand.outcome_branches[0]
+        assert branch.terminal is True
+        assert branch.probability == 1.0
+        assert branch.terminal_utility == math.fsum([expected_wp]) / 11.0
+        assert branch.leaf is not None
+        assert branch.leaf.terminal is True
+        assert branch.leaf.terminal_utility == branch.terminal_utility
+        assert branch.leaf.risk == 0.0
+        assert branch.leaf.domain_features["credal_half_width"] == 0.0
+
+    # Strict monotonic ordering without saturation at +3/+4 WP; WAIVE stays catastrophic.
+    assert c_two.outcome_branches[0].terminal_utility > c_one.outcome_branches[0].terminal_utility
+    assert c_one.outcome_branches[0].terminal_utility > c_waive.outcome_branches[0].terminal_utility
+    assert c_waive.catastrophic is True
+    assert c_one.catastrophic is False
+    assert c_two.catastrophic is False
+
+    # Non-final Winter Adjustments keep uncertain non-terminal branches and signaling preview.
+    c_nonfinal = _appraise(slate_one, is_final_year=False)
+    assert c_nonfinal.signaling_preview is not None
+    assert len(c_nonfinal.outcome_branches) == 2
+    assert all(not b.terminal for b in c_nonfinal.outcome_branches)
+
+
+def test_baseline_utility_and_relative_win_loss_outcomes() -> None:
+    triad = _env("triad_3p", seed=0)
+    triad_topo = triad.topology()
+    assert triad_topo.raw_utility_bounds == (0.0, 22.0)
+    assert abs(triad_topo.baseline_utility - (16.0 / 66.0)) < 1e-12
+
+    quad = _env("quad_4p", seed=0)
+    quad_topo = quad.topology()
+    assert quad_topo.raw_utility_bounds == (0.0, 28.0)
+    assert abs(quad_topo.baseline_utility - (20.0 / 112.0)) < 1e-12
+
+    quad_fp = _env("quad_4p_full_press", seed=0)
+    quad_fp_topo = quad_fp.topology()
+    assert quad_fp_topo.raw_utility_bounds == (0.0, 42.0)
+    assert abs(quad_fp_topo.baseline_utility - (26.0 / 168.0)) < 1e-12
+
+    # Inject a finished asymmetric Welfare Point vector and check wins/draws/losses sign.
+    triad.env.done = True
+    triad.env.welfare_points = {"FRANCE": 6.0, "GERMANY": 4.0, "ITALY": 4.0}
+    outcomes = triad.seat_outcomes()
+    assert outcomes["FRANCE"].sums["welfare_advantage"] == 2.0
+    assert (outcomes["FRANCE"].wins, outcomes["FRANCE"].draws, outcomes["FRANCE"].losses) == (1, 0, 0)
+    assert outcomes["GERMANY"].sums["welfare_advantage"] == -1.0
+    assert (outcomes["GERMANY"].wins, outcomes["GERMANY"].draws, outcomes["GERMANY"].losses) == (0, 0, 1)
+    assert outcomes["FRANCE"].normalized_utility == triad_topo.normalize_utility(6.0)
+
+    # Exact tie records a draw.
+    triad.env.welfare_points = {"FRANCE": 5.0, "GERMANY": 5.0, "ITALY": 5.0}
+    tie_outcomes = triad.seat_outcomes()
+    for seat in triad.participants():
+        assert tie_outcomes[seat].sums["welfare_advantage"] == 0.0
+        assert (tie_outcomes[seat].wins, tie_outcomes[seat].draws, tie_outcomes[seat].losses) == (0, 1, 0)
+        assert tie_outcomes[seat].normalized_utility == triad_topo.normalize_utility(5.0)
