@@ -339,14 +339,21 @@ class WelfareDiplomacyEnvPlugin:
     def topology(self) -> GameTopology:
         """Each sovereign power is its own faction in this general-sum game."""
         supply_centers = len(self.env.ownership_map.supply_map.supply_centers)
-        max_welfare = float(max(1, supply_centers) * max(1, self.env.max_years))
+        max_years = max(1, self.env.max_years)
+        max_welfare = float(max(1, supply_centers) * max_years)
         seat_count = max(1, len(self.seat_ids))
+        peaceful_total = (max_years - 1) * max(
+            0, supply_centers - 2 * seat_count
+        ) + supply_centers
+        baseline_utility = float(peaceful_total) / (
+            float(seat_count) * max_welfare
+        )
         return GameTopology(
             payoff_kind="general_sum",
             factions=tuple(self.seat_ids),
             seat_factions={seat: seat for seat in self.seat_ids},
             utility_unit="welfare_points",
-            baseline_utility=1.0 / float(seat_count),
+            baseline_utility=baseline_utility,
             raw_utility_bounds=(0.0, max_welfare),
         )
 
@@ -882,41 +889,96 @@ class WelfareDiplomacyEnvPlugin:
             immediate_wp = max(0, current_sc_count - projected_units)
             remaining_unowned = len(unowned_scs)
             if is_final_year:
-                expected_wp_delta = float(immediate_wp)
-                invasion_risk = 0.0
-                credal_half_width = 0.04
+                total_scs = max(
+                    1, len(self.env.ownership_map.supply_map.supply_centers)
+                )
+                terminal_utility = float(immediate_wp) / float(total_scs)
                 catastrophic = (
                     projected_units > 0 and current_unit_count > 0 and disband_count == 0
                 )
-            else:
-                future_years = max(1, years_remaining - 1)
-                vulnerability = max(0, (2 if other_units_total >= 2 else 1) - projected_units)
-                invasion_risk = min(
-                    0.85,
-                    max_threat * (0.42 * vulnerability + 0.14 * adj_exposure),
+                label = (
+                    f"{slate_text} [imm_WP=+{immediate_wp}, units_after={projected_units}, "
+                    f"builds={build_count}, disbands={disband_count}]"
                 )
-                # Retaining/building units before the final year enables capturing remaining unowned SCs
-                expansion_potential = min(
-                    float(remaining_unowned),
-                    0.45 * projected_units + 0.35 * build_count,
+                leaf_features_a = {
+                    "phase_type": "A",
+                    "is_final_year": True,
+                    "years_remaining": years_remaining,
+                    "immediate_wp": immediate_wp,
+                    "projected_units": projected_units,
+                    "build_count": build_count,
+                    "disband_count": disband_count,
+                    "remaining_unowned_scs": remaining_unowned,
+                    "max_threat": round(max_threat, 4),
+                }
+                terminal_features_a = {
+                    **_point_domain_features(leaf_features_a),
+                    "credal_lower": terminal_utility,
+                    "credal_upper": terminal_utility,
+                    "credal_half_width": 0.0,
+                }
+                return ActionCandidate(
+                    action_id=action_id,
+                    actor_id=actor,
+                    label=label,
+                    catastrophic=catastrophic,
+                    signaling_preview=None,
+                    outcome_branches=(
+                        OutcomeBranchSpec(
+                            outcome="final_winter_terminal",
+                            probability=1.0,
+                            terminal=True,
+                            terminal_utility=terminal_utility,
+                            leaf=PointLeafSpec(
+                                value=terminal_utility,
+                                confidence=1.0,
+                                support=1.0,
+                                risk=0.0,
+                                terminal=True,
+                                terminal_utility=terminal_utility,
+                                domain_features=terminal_features_a,
+                            ),
+                        ),
+                    ),
+                    domain_features={
+                        "orders": list(slate),
+                        "disband_count": disband_count,
+                        "build_count": build_count,
+                        "adjacent_enemy_exposure": adj_exposure,
+                        "immediate_wp": immediate_wp,
+                        "catastrophic": catastrophic,
+                        "domain_features": leaf_features_a,
+                    },
                 )
-                expected_sc_next = max(
-                    0.5,
-                    current_sc_count
-                    + expansion_potential
-                    - 1.45 * invasion_risk,
-                )
-                # In the final year all surviving units can disband for full SC value
-                expected_wp_delta = float(immediate_wp) + future_years * max(
-                    0.0, expected_sc_next - 0.30 * projected_units
-                )
-                credal_half_width = 0.16 + 0.10 * max_threat
-                # Disbanding down to 0 units before the final year while armed neighbors have high P(exploitative) is catastrophic
-                catastrophic = (
-                    projected_units == 0
-                    and other_units_total >= 2
-                    and max_threat >= 0.45
-                )
+
+            future_years = max(1, years_remaining - 1)
+            vulnerability = max(0, (2 if other_units_total >= 2 else 1) - projected_units)
+            invasion_risk = min(
+                0.85,
+                max_threat * (0.42 * vulnerability + 0.14 * adj_exposure),
+            )
+            # Retaining/building units before the final year enables capturing remaining unowned SCs
+            expansion_potential = min(
+                float(remaining_unowned),
+                0.45 * projected_units + 0.35 * build_count,
+            )
+            expected_sc_next = max(
+                0.5,
+                current_sc_count
+                + expansion_potential
+                - 1.45 * invasion_risk,
+            )
+            # In the final year all surviving units can disband for full SC value
+            expected_wp_delta = float(immediate_wp) + future_years * max(
+                0.0, expected_sc_next - 0.30 * projected_units
+            )
+            credal_half_width = 0.16 + 0.10 * max_threat
+            # Disbanding down to 0 units before the final year while armed neighbors have high P(exploitative) is catastrophic
+            catastrophic = (
+                projected_units == 0
+                and other_units_total >= 2
+                and max_threat >= 0.45
+            )
 
             norm_val = max(
                 0.05,
@@ -950,7 +1012,7 @@ class WelfareDiplomacyEnvPlugin:
             v_peace = min(0.99, norm_val + 0.06)
             v_invade = max(0.02, norm_val - 0.22)
             r_peace = 0.05 * invasion_risk
-            r_invade = 0.25 if not is_final_year else 0.02
+            r_invade = 0.25
             point_features_a = _point_domain_features(leaf_features_a)
             peace_features_a = {
                 **point_features_a,
@@ -1725,12 +1787,11 @@ class WelfareDiplomacyEnvPlugin:
             opp_mean_wp = sum(others) / float(len(others)) if others else 0.0
             advantage = my_wp - opp_mean_wp
             normalized = topology.normalize_utility(my_wp)
-            baseline = float(topology.baseline_utility)
 
             if self.env.is_game_done:
-                wins = 1 if normalized > baseline + 1e-12 else 0
-                losses = 1 if normalized < baseline - 1e-12 else 0
-                draws = 1 if abs(normalized - baseline) <= 1e-12 else 0
+                wins = 1 if advantage > 1e-12 else 0
+                losses = 1 if advantage < -1e-12 else 0
+                draws = 1 if abs(advantage) <= 1e-12 else 0
                 games = 1
             else:
                 wins = losses = draws = games = 0
