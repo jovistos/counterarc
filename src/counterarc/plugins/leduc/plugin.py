@@ -48,6 +48,7 @@ from counterarc.core.epistemic_ir import (
     ActionCandidate,
     ActionLikelihoodOp,
     BeliefView,
+    CredalLeafSpec,
     EpistemicSeed,
     GoalOption,
     ObservationEvent,
@@ -212,11 +213,11 @@ def public_action_card_likelihoods(
                     if act == "raise":
                         prob = 0.14 if is_reraise else 0.34
                     elif act == "call":
-                        prob = 0.52 if is_reraise else 0.80
+                        prob = 0.74 if is_reraise else 0.80
                     elif act == "check":
                         prob = 0.56
                     elif act == "fold":
-                        prob = 0.38 if is_reraise else 0.08
+                        prob = 0.14 if is_reraise else 0.08
                     else:
                         prob = 0.5
                 else:
@@ -237,7 +238,7 @@ def public_action_card_likelihoods(
                 if act == "raise":
                     prob = 0.82 if is_reraise else 0.86
                 elif act == "call":
-                    prob = 0.45
+                    prob = 0.58 if raises == 0 else 0.45
                 elif act == "check":
                     prob = 0.32
                 elif act == "fold":
@@ -248,7 +249,7 @@ def public_action_card_likelihoods(
                 if act == "raise":
                     prob = 0.16 if is_reraise else 0.28
                 elif act == "call":
-                    prob = 0.74 if is_reraise else 0.84
+                    prob = 0.74 if is_reraise else (0.80 if raises == 0 else 0.84)
                 elif act == "check":
                     prob = 0.66
                 elif act == "fold":
@@ -889,8 +890,14 @@ class LeducEnvPlugin:
         }
 
         can_check = "check" in legal
+        r1_checks = sum(
+            1
+            for h in self.env.action_history
+            if h.get("round") == 1 and h.get("action") == "check"
+        )
         base_conf = 0.80
         base_risk = 0.15
+        credal_half_width = 0.11
         candidates: list[ActionCandidate] = []
         for action in legal:
             likelihoods = public_action_card_likelihoods(
@@ -987,30 +994,93 @@ class LeducEnvPlugin:
                 "public_card": pub_code,
                 "is_postflop": pub_code is not None,
             }
-            preview = ActionLikelihoodOp(
-                actor_id=actor,
-                action=action,
-                legal_actions=tuple(legal),
-                public_label_likelihoods=likelihoods,
-                domain_context=bet_ctx,
-                scope="public",
+            ends_hand = (
+                (action == "fold" and not is_free_fold)
+                or (round_idx == 1 and action == "call" and to_call > 0.0)
+                or (round_idx == 1 and action == "check" and r1_checks >= 1)
             )
-            outcome_branches = tuple(
-                OutcomeBranchSpec(
-                    outcome=outcome,
-                    probability=probability,
+            preview: ActionLikelihoodOp | None
+            if ends_hand:
+                # Hand-terminating actions leave no remaining decision in the hand,
+                # so public signaling exposure must be zero (mirrors WD final winter).
+                preview = None
+            elif is_free_fold:
+                preview = ActionLikelihoodOp(
+                    actor_id=actor,
+                    action=action,
+                    legal_actions=tuple(legal),
+                    public_label_likelihoods=likelihoods,
+                    domain_context=bet_ctx,
+                    scope="public",
+                )
+            else:
+                # Temper speculative preview likelihoods toward 0.5 by the remaining
+                # 1-street horizon so exposure stays commensurate with norm_delta's
+                # 1/12 BB scale. Observed bets in _apply_bet_action stay untempered.
+                horizon_alpha = 0.06 if round_idx == 0 else 0.03
+                preview_likelihoods = {
+                    card_code: 0.5 + horizon_alpha * (float(prob) - 0.5)
+                    for card_code, prob in likelihoods.items()
+                }
+                preview = ActionLikelihoodOp(
+                    actor_id=actor,
+                    action=action,
+                    legal_actions=tuple(legal),
+                    public_label_likelihoods=preview_likelihoods,
+                    exposure_labels=(),
+                    domain_context=bet_ctx,
+                    scope="public",
+                )
+
+            built_branches: list[OutcomeBranchSpec] = []
+            for outcome, probability, value, confidence, branch_risk in branches:
+                pt = PointLeafSpec(
+                    value=float(value),
+                    confidence=float(confidence),
+                    support=1.0,
+                    risk=float(branch_risk),
                     terminal=False,
-                    leaf=PointLeafSpec(
-                        value=float(value),
+                    domain_features=dict(leaf_extra),
+                )
+                leaf: PointLeafSpec | CredalLeafSpec
+                if is_free_fold:
+                    leaf = pt
+                else:
+                    upper_hw = (
+                        0.12
+                        if (action == "raise" and outcome == "opponent_continues")
+                        else credal_half_width
+                    )
+                    pt_low = PointLeafSpec(
+                        value=max(0.0, float(value) - credal_half_width),
                         confidence=float(confidence),
                         support=1.0,
                         risk=float(branch_risk),
                         terminal=False,
                         domain_features=dict(leaf_extra),
-                    ),
+                    )
+                    pt_high = PointLeafSpec(
+                        value=min(1.0, float(value) + upper_hw),
+                        confidence=float(confidence),
+                        support=1.0,
+                        risk=float(branch_risk),
+                        terminal=False,
+                        domain_features=dict(leaf_extra),
+                    )
+                    leaf = CredalLeafSpec(
+                        expected=pt,
+                        lower=pt_low,
+                        upper=pt_high,
+                    )
+                built_branches.append(
+                    OutcomeBranchSpec(
+                        outcome=outcome,
+                        probability=probability,
+                        terminal=False,
+                        leaf=leaf,
+                    )
                 )
-                for outcome, probability, value, confidence, branch_risk in branches
-            )
+            outcome_branches = tuple(built_branches)
             candidates.append(
                 ActionCandidate(
                     action_id=action,

@@ -11,6 +11,9 @@ from canonarc.tom import ConstraintSpace
 
 from counterarc.archive.rung0_gate import Rung0BehavioralGate, canonical_genome_hash
 from counterarc.archive.store import TraceArchive
+from counterarc.core.channels import TurnDecision
+from counterarc.core.llm import LLMClient
+from counterarc.core.match import observations_for_seat
 from counterarc.core.sandbox import SandboxedSlotRunner, SandboxExecutionError
 from counterarc.league.stats import compare_deal_outcomes
 from counterarc.optimizers.local_pareto import pareto_front
@@ -22,7 +25,9 @@ from counterarc.optimizers.protocol import (
     evaluate_batch_feasibility,
 )
 from counterarc.plugins.decrypto.plugin import DecryptoEnvPlugin
+from counterarc.plugins.leduc.plugin import LeducEnvPlugin
 from counterarc.plugins.welfare_diplomacy.plugin import WelfareDiplomacyEnvPlugin
+from counterarc.runtime.agent import CounterArcAgent
 from counterarc.runtime.genome import GEN0_GENOME
 
 
@@ -198,6 +203,152 @@ def test_wd_legal_actions_do_not_override_signal_value() -> None:
     actions = env.legal_actions("FRANCE", stage)
     assert actions
     assert all("signal_value" not in action.domain_features for action in actions)
+
+
+def _leduc_agents_for(env: LeducEnvPlugin) -> dict[str, CounterArcAgent]:
+    client = LLMClient(provider="stub")
+    agents = {
+        seat: CounterArcAgent(
+            seat,
+            genome=GEN0_GENOME,
+            client=client,
+            seat_ids=env.participants(),
+            fact_predicates=env.epistemic_seed(seat).fact_predicates,
+        )
+        for seat in env.participants()
+    }
+    initial = env.initial_observations()
+    for seat, agent in agents.items():
+        agent.initialize_epistemics(env.epistemic_seed(seat))
+        agent.observe(observations_for_seat(initial, seat))
+    return agents
+
+
+def _advance_leduc_to_round1(
+    env: LeducEnvPlugin,
+    agents: dict[str, CounterArcAgent],
+    pre_flop_actions: tuple[str, ...],
+) -> None:
+    for act in pre_flop_actions:
+        stage = env.current_stage()
+        assert stage is not None
+        events = env.apply(
+            (TurnDecision(actor_id=stage.actor_ids[0], stage_id=stage.stage_id, action_id=act),)
+        )
+        for seat, agent in agents.items():
+            agent.observe(observations_for_seat(events, seat))
+
+
+def test_leduc_hand_terminal_actions_have_zero_post_terminal_exposure() -> None:
+    # 1) Round-1 check-check showdown closure has signaling_preview=None & public_exposure=0.0.
+    env_cc = LeducEnvPlugin(
+        {
+            "variant": "standard",
+            "hands": ["SJ", "HK"],
+            "public_card": "SQ",
+            "small_blind_player": 0,
+            "seed": 5,
+        }
+    )
+    agents_cc = _leduc_agents_for(env_cc)
+    _advance_leduc_to_round1(env_cc, agents_cc, ("call", "check", "check"))
+    stage_cc = env_cc.current_stage()
+    assert stage_cc is not None
+    actor_cc = stage_cc.actor_ids[0]
+    actions_cc = env_cc.legal_actions(actor_cc, stage_cc, belief_view=agents_cc[actor_cc].belief_view())
+    by_id_cc = {a.action_id: a for a in actions_cc}
+    assert by_id_cc["check"].signaling_preview is None
+    assert by_id_cc["raise"].signaling_preview is not None
+    res_cc = agents_cc[actor_cc].planner.evaluate(
+        actions_cc, step=stage_cc.step, actor_id=actor_cc, legal_actions=stage_cc.action_ids
+    )
+    planned_cc = {p.action_id: p for p in res_cc.all_candidates}
+    assert planned_cc["check"].public_exposure == pytest.approx(0.0)
+
+    # 2) Post-flop SJ facing a Round-1 raise: both fold and closing call have
+    # zero post-terminal exposure, and fold strictly outranks the -EV call.
+    env_r = LeducEnvPlugin(
+        {
+            "variant": "standard",
+            "hands": ["HK", "SJ"],
+            "public_card": "SQ",
+            "small_blind_player": 0,
+            "seed": 5,
+        }
+    )
+    agents_r = _leduc_agents_for(env_r)
+    _advance_leduc_to_round1(env_r, agents_r, ("call", "check", "raise"))
+    stage_r = env_r.current_stage()
+    assert stage_r is not None
+    actor_r = stage_r.actor_ids[0]
+    assert actor_r == "player_1"  # SJ holder facing HK Round-1 bet
+    actions_r = env_r.legal_actions(actor_r, stage_r, belief_view=agents_r[actor_r].belief_view())
+    by_id_r = {a.action_id: a for a in actions_r}
+    assert by_id_r["fold"].signaling_preview is None
+    assert by_id_r["call"].signaling_preview is None
+    assert by_id_r["raise"].signaling_preview is not None
+    res_r = agents_r[actor_r].planner.evaluate(
+        actions_r, step=stage_r.step, actor_id=actor_r, legal_actions=stage_r.action_ids
+    )
+    planned_r = {p.action_id: p for p in res_r.all_candidates}
+    assert planned_r["fold"].public_exposure == pytest.approx(0.0)
+    assert planned_r["call"].public_exposure == pytest.approx(0.0)
+    assert planned_r["fold"].total_value > planned_r["call"].total_value
+    assert planned_r["fold"].effective_priority > planned_r["call"].effective_priority
+    assert max(res_r.candidates, key=lambda p: p.effective_priority).action_id == "fold"
+
+
+def test_leduc_preflop_positive_ev_sb_call_not_dominated_by_fold() -> None:
+    env = LeducEnvPlugin(
+        {
+            "variant": "standard",
+            "hands": ["SJ", "HK"],
+            "public_card": "SQ",
+            "small_blind_player": 0,
+            "seed": 9,
+        }
+    )
+    agents = _leduc_agents_for(env)
+    stage = env.current_stage()
+    assert stage is not None
+    actor = stage.actor_ids[0]
+    assert actor == "player_0"  # Small Blind holding SJ
+    actions = env.legal_actions(actor, stage, belief_view=agents[actor].belief_view())
+    res = agents[actor].planner.evaluate(
+        actions, step=stage.step, actor_id=actor, legal_actions=stage.action_ids
+    )
+    planned = {p.action_id: p for p in res.all_candidates}
+    assert planned["fold"].public_exposure == pytest.approx(0.0)
+    assert planned["call"].metadata["domain_features"]["ev_vs_fold_bb"] > 0.0
+    assert planned["call"].total_value > planned["fold"].total_value
+    assert "call" in [p.action_id for p in res.candidates]
+    assert planned["call"].continuation_upper > planned["call"].continuation_lower
+
+
+def test_leduc_legal_actions_do_not_override_signal_value() -> None:
+    env = LeducEnvPlugin(
+        {
+            "variant": "standard",
+            "hands": ["SJ", "HK"],
+            "public_card": "SQ",
+            "small_blind_player": 0,
+            "seed": 13,
+        }
+    )
+    agents = _leduc_agents_for(env)
+    # Round 0
+    stage0 = env.current_stage()
+    assert stage0 is not None
+    actions0 = env.legal_actions(stage0.actor_ids[0], stage0)
+    assert actions0
+    assert all("signal_value" not in action.domain_features for action in actions0)
+    # Round 1
+    _advance_leduc_to_round1(env, agents, ("call", "check"))
+    stage1 = env.current_stage()
+    assert stage1 is not None
+    actions1 = env.legal_actions(stage1.actor_ids[0], stage1)
+    assert actions1
+    assert all("signal_value" not in action.domain_features for action in actions1)
 
 
 def test_compare_deal_outcomes_paired_stats() -> None:

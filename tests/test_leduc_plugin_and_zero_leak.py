@@ -14,6 +14,7 @@ from counterarc.core.channels import ChannelSpec, SeatOutcome, TurnDecision
 from counterarc.core.epistemic_ir import (
     ActionCandidate,
     ActionLikelihoodOp,
+    CredalLeafSpec,
     EpistemicSeed,
     ObservationEvent,
     OutcomeBranchSpec,
@@ -223,15 +224,20 @@ def test_legal_actions_are_typed_and_free_fold_is_catastrophic() -> None:
         assert isinstance(candidate, ActionCandidate)
         assert not hasattr(candidate, "public_observation")
         assert not hasattr(candidate, "metadata")
-        assert isinstance(candidate.signaling_preview, ActionLikelihoodOp)
-        assert candidate.signaling_preview.legal_actions == stage.action_ids
-        assert set(candidate.signaling_preview.public_label_likelihoods) == set(
-            LEDUC_DECK_CODES
-        )
+        if candidate.action_id == "fold":
+            assert candidate.signaling_preview is None
+        else:
+            assert isinstance(candidate.signaling_preview, ActionLikelihoodOp)
+            assert candidate.signaling_preview.legal_actions == stage.action_ids
+            assert candidate.signaling_preview.exposure_labels == ()
+            assert set(candidate.signaling_preview.public_label_likelihoods) == set(
+                LEDUC_DECK_CODES
+            )
         assert candidate.outcome_branches
         for branch in candidate.outcome_branches:
             assert isinstance(branch, OutcomeBranchSpec)
-            assert isinstance(branch.leaf, PointLeafSpec)
+            assert isinstance(branch.leaf, CredalLeafSpec)
+            assert branch.leaf.upper.value > branch.leaf.lower.value
             assert branch.probability > 0.0
         assert sum(
             branch.probability for branch in candidate.outcome_branches
@@ -257,6 +263,8 @@ def test_legal_actions_are_typed_and_free_fold_is_catastrophic() -> None:
     assert next_candidates["fold"].catastrophic is True
     assert next_candidates["check"].catastrophic is False
     assert next_candidates["fold"].catastrophic_guard is None
+    assert isinstance(next_candidates["fold"].signaling_preview, ActionLikelihoodOp)
+    assert isinstance(next_candidates["fold"].outcome_branches[0].leaf, PointLeafSpec)
 
 
 def test_public_card_reveal_emits_typed_ops_and_updates_beliefs() -> None:
@@ -360,9 +368,12 @@ def test_round0_legal_actions_strictly_invariant_to_hidden_cards() -> None:
     for candidate in actions_a:
         assert "public_card" not in candidate["domain_features"]
         assert "opponent_card" not in candidate["domain_features"]
-        assert set(candidate["signaling_preview"]["public_label_likelihoods"]) == set(
-            LEDUC_DECK_CODES
-        )
+        if candidate["action_id"] == "fold":
+            assert candidate["signaling_preview"] is None
+        else:
+            assert set(
+                candidate["signaling_preview"]["public_label_likelihoods"]
+            ) == set(LEDUC_DECK_CODES)
 
 
 @pytest.mark.parametrize("variant", ["standard", "table_talk", "deep_raises"])
