@@ -13,8 +13,9 @@
 > `frontier_policy.py`, `discourse_policy.py`, `strategic_playbook.md`, `persuasion_framer.md`).
 > Live `schema_version: 2` (`sealed_report`) Avalon evaluations, the 4-stage v2.1 architectural
 > ablation, and 6-slot `champion.json` forensics (`gen0-counterarc-g1-c1`) live under
-> [`runs/v2_live/avalon/`](../../runs/v2_live/avalon/report.md) (Section 10.6), alongside the
-> offline deterministic multi-environment atlas under [`runs/v2_atlas/`](../../runs/v2_atlas/report.md).
+> [`runs/v2_live/avalon/`](../../runs/v2_live/avalon/report.md) (Section 10.6), 6-gate-verified live
+> Welfare Diplomacy `holdout` benchmarks across all four anchors (`naive`, `exploiter`, `mixed`, `a0`; `8/8` deal sweeps each) and same-split `val` `A0` ablations live in [Chapter 14](ch14_welfare_diplomacy_atlas.md) ([`runs/v2_live/welfare_diplomacy/report.md`](../../runs/v2_live/welfare_diplomacy/report.md)),
+> and the offline deterministic multi-environment atlas lives under [`runs/v2_atlas/`](../../runs/v2_atlas/report.md).
 > Historical pre-v2 5-slot run artifacts in Sections 10.2–10.5 remain quarantined under
 > [`runs/legacy_v1/`](../../runs/legacy_v1/) for longitudinal reference.
 
