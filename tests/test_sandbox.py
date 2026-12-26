@@ -326,9 +326,27 @@ def test_validate_runtime_smoke_samples_obey_core_telemetry_identities() -> None
     assert payload["is_repeat_table"] == (last_table is not None and last_table == payload["action"])
     assert close(payload["actor_reliability"], actor_total / (actor_total + 3.0))
     table_total = payload["table_action_count"] / table_share if table_share > 0 else 0.0
-    assert close(payload["table_reliability"], table_total / (table_total + 6.0))
-    expected_surprise = (1.0 / max(1, choice_count)) - table_share if table_total > 0 else 0.0
+    t_rel = table_total / (table_total + 6.0)
+    assert close(payload["table_reliability"], t_rel)
+    actor_prior = payload["actor_prior"]
+    labels = payload["labels"]
+    ll = payload["label_likelihoods"]
+    prior_mass = sum(max(0.0, actor_prior[lbl]) for lbl in labels)
+    peak_ll = max(ll[lbl] for lbl in labels)
+    expected_ll = sum(max(0.0, actor_prior[lbl]) * ll[lbl] for lbl in labels) / prior_mass
+    expected_plaus = min(1.0, max(0.0, expected_ll / max(peak_ll, 1e-12)))
+    expected_prior_surprise = 1.0 - expected_plaus
+    assert close(payload["expected_action_likelihood"], expected_ll)
+    assert close(payload["prior_plausibility"], expected_plaus)
+    assert close(payload["prior_surprise"], expected_prior_surprise)
+    expected_emp = (1.0 / max(1, choice_count)) - table_share if table_total > 0 and choice_count > 1 else 0.0
+    expected_surprise = (1.0 - 0.5 * t_rel) * expected_prior_surprise + (0.5 * t_rel) * expected_emp
     assert abs(payload["table_surprise"] - expected_surprise) < 1e-6
+    if choice_count >= 2 and actor_total > 0:
+        expected_rate = min(1.0, max(1e-3, expected_ll)) if peak_ll <= 1.0 else (1.0 / max(1, choice_count))
+        assert close(payload["actor_frequency_excess"], actor_share - expected_rate)
+    else:
+        assert close(payload["actor_frequency_excess"], 0.0)
     expected_excess = actor_share - table_share if actor_total > 0 and table_total > 0 else 0.0
     assert abs(payload["consensus_excess"] - expected_excess) < 1e-6
     freedom_n = max(0, choice_count - 1)

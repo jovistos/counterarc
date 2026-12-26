@@ -878,6 +878,49 @@ class HeterogeneousBeliefTracker:
             }
         last_actor_action = ledger.last_actor_action.get(actor)
         last_table_action = ledger.last_table_action
+        prior_mass = sum(max(0.0, float(actor_prior.get(label, 0.0))) for label in labels)
+        peak_action_likelihood = max(
+            (float(label_likelihoods.get(label, self.likelihood_floor)) for label in labels),
+            default=0.0,
+        )
+        if peak_action_likelihood > 0.0 and prior_mass > 0.0:
+            expected_action_likelihood = (
+                sum(
+                    max(0.0, float(actor_prior.get(label, 0.0)))
+                    * float(label_likelihoods.get(label, self.likelihood_floor))
+                    for label in labels
+                )
+                / prior_mass
+            )
+            prior_plausibility = clamp(
+                expected_action_likelihood / max(peak_action_likelihood, 1e-12),
+                0.0,
+                1.0,
+            )
+        else:
+            expected_action_likelihood = 0.0
+            prior_plausibility = 1.0
+        prior_surprise = clamp(1.0 - prior_plausibility, 0.0, 1.0)
+        if choice_count >= 2 and actor_total > 0:
+            expected_rate = (
+                clamp(expected_action_likelihood, 1e-3, 1.0)
+                if peak_action_likelihood <= 1.0
+                else (1.0 / float(max(1, choice_count)))
+            )
+            actor_frequency_excess = actor_action_share - expected_rate
+        else:
+            actor_frequency_excess = 0.0
+        empirical_surprise = (
+            (1.0 / max(1, choice_count)) - table_action_share
+            if table_total > 0 and choice_count > 1
+            else 0.0
+        )
+        t_rel = saturate(table_total, 6.0)
+        blended_surprise = clamp(
+            (1.0 - 0.5 * t_rel) * prior_surprise + (0.5 * t_rel) * empirical_surprise,
+            -1.0,
+            1.0,
+        )
         return {
             "action": act,
             "actor_id": actor,
@@ -899,18 +942,18 @@ class HeterogeneousBeliefTracker:
             "label_likelihoods": label_likelihoods,
             "actor_prior": actor_prior,
             "actor_reliability": saturate(actor_total, 3.0),
-            "table_reliability": saturate(table_total, 6.0),
+            "table_reliability": t_rel,
             "is_repeat_actor": bool(
                 last_actor_action is not None and last_actor_action == act
             ),
             "is_repeat_table": bool(
                 last_table_action is not None and last_table_action == act
             ),
-            "table_surprise": (
-                (1.0 / max(1, choice_count)) - table_action_share
-                if table_total > 0
-                else 0.0
-            ),
+            "expected_action_likelihood": float(expected_action_likelihood),
+            "prior_plausibility": float(prior_plausibility),
+            "prior_surprise": float(prior_surprise),
+            "actor_frequency_excess": float(actor_frequency_excess),
+            "table_surprise": float(blended_surprise),
             "consensus_excess": (
                 actor_action_share - table_action_share
                 if actor_total > 0 and table_total > 0

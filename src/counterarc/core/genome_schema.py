@@ -540,7 +540,11 @@ _LIKELIHOOD_SAMPLES = (
         "table_reliability": 0.0,
         "is_repeat_actor": False,
         "is_repeat_table": False,
-        "table_surprise": 0.0,
+        "expected_action_likelihood": 0.5,
+        "prior_plausibility": 0.5 / 0.7,
+        "prior_surprise": 1.0 - (0.5 / 0.7),
+        "actor_frequency_excess": 0.0,
+        "table_surprise": 1.0 - (0.5 / 0.7),
         "consensus_excess": 0.0,
         "choice_freedom": 0.4,
         "space_entropy": 0.85,
@@ -574,7 +578,12 @@ _LIKELIHOOD_SAMPLES = (
         "table_reliability": 0.5714285714285714,
         "is_repeat_actor": True,
         "is_repeat_table": False,
-        "table_surprise": -0.4166666666666667,
+        "expected_action_likelihood": 0.504,
+        "prior_plausibility": 0.504 / 0.52,
+        "prior_surprise": 1.0 - (0.504 / 0.52),
+        "actor_frequency_excess": 0.8 - 0.504,
+        "table_surprise": (1.0 - 0.5 * (8.0 / 14.0)) * (1.0 - (0.504 / 0.52))
+        + (0.5 * (8.0 / 14.0)) * ((1.0 / 3.0) - 0.75),
         "consensus_excess": 0.05,
         "choice_freedom": 0.4,
         "space_entropy": 0.62,
@@ -608,7 +617,11 @@ _LIKELIHOOD_SAMPLES = (
         "table_reliability": 0.45454545454545453,
         "is_repeat_actor": True,
         "is_repeat_table": True,
-        "table_surprise": -0.1,
+        "expected_action_likelihood": 0.85,
+        "prior_plausibility": 1.0,
+        "prior_surprise": 0.0,
+        "actor_frequency_excess": 0.5 - 0.85,
+        "table_surprise": (0.5 * (5.0 / 11.0)) * (0.5 - 0.6),
         "consensus_excess": -0.1,
         "choice_freedom": 0.25,
         "space_entropy": 0.0,
@@ -732,7 +745,7 @@ _DISCOURSE_SAMPLE = {
 
 LIKELIHOOD_CONTRACT_DOC = """Pure function `modulate_observation(payload: dict) -> dict` (sandboxed: pure math only; math prelude: safe_float, clamp, num, saturate, signed_saturate, lerp).
 Core skips forced singleton actions (`choice_count <= 1`) automatically unless forced, and updates L0/L1/L2 actor mixtures using strictly normalized Bayesian evidences.
-Guaranteed payload keys: action, actor_id, observer_id, space_kind, is_self_actor, choice_count, actor_action_count, actor_total_actions, actor_action_share, is_novel_for_actor, table_action_count, table_action_share, last_actor_action, last_table_action, is_repeat_actor, is_repeat_table, likelihood_spread, likelihood_tv_from_uniform, labels, label_likelihoods, actor_prior, actor_reliability, table_reliability, table_surprise, consensus_excess, choice_freedom, space_entropy, is_actor_pinned, actor_breach_count, actor_breach_rate, broke_recent_commitment, domain_context.
+Guaranteed payload keys: action, actor_id, observer_id, space_kind, is_self_actor, choice_count, actor_action_count, actor_total_actions, actor_action_share, is_novel_for_actor, table_action_count, table_action_share, last_actor_action, last_table_action, is_repeat_actor, is_repeat_table, likelihood_spread, likelihood_tv_from_uniform, labels, label_likelihoods, actor_prior, actor_reliability, table_reliability, expected_action_likelihood, prior_plausibility, prior_surprise, actor_frequency_excess, table_surprise, consensus_excess, choice_freedom, space_entropy, is_actor_pinned, actor_breach_count, actor_breach_rate, broke_recent_commitment, domain_context.
 Allowed return keys: evidence_sharpness [0,4], strategic_bias [0.25,4], noise_blend [0,0.95], mixture_decay [0,0.5], label_multipliers str -> [0.1,10]."""
 
 LEAF_CONTRACT_DOC = """Pure function `score_nonterminal_leaf(payload: dict) -> float`.

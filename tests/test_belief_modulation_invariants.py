@@ -405,8 +405,18 @@ def test_modulation_payload_exposes_label_prior_surprise_and_reliability() -> No
     )
     assert payload["actor_reliability"] == pytest.approx(3.0 / 6.0)
     assert payload["table_reliability"] == pytest.approx(4.0 / 10.0)
-    # Table share of "raise" is 1/4; uniform over 3 legal actions is 1/3.
-    assert payload["table_surprise"] == pytest.approx((1.0 / 3.0) - 0.25)
+    # Prior-predictive surprise blended with empirical table surprise (table_total=4, t_rel=4/10).
+    prior_s1 = tracker.focal_space.marginals()["seat_1"]
+    exp_ll = prior_s1["evil"] * 0.8 + prior_s1["good"] * 0.3
+    expected_prior_surprise = 1.0 - (exp_ll / 0.8)
+    expected_emp = (1.0 / 3.0) - 0.25
+    t_rel = 4.0 / 10.0
+    assert payload["expected_action_likelihood"] == pytest.approx(exp_ll)
+    assert payload["prior_plausibility"] == pytest.approx(exp_ll / 0.8)
+    assert payload["prior_surprise"] == pytest.approx(expected_prior_surprise)
+    assert payload["table_surprise"] == pytest.approx(
+        (1.0 - 0.5 * t_rel) * expected_prior_surprise + (0.5 * t_rel) * expected_emp
+    )
     # Actor has never raised (0/3) while the table baseline is 1/4.
     assert payload["consensus_excess"] == pytest.approx(-0.25)
     assert payload["is_repeat_actor"] is False
@@ -428,11 +438,13 @@ def test_modulation_payload_exposes_label_prior_surprise_and_reliability() -> No
         ledger=ledger,
     )
     assert public_payload["label_likelihoods"] == {"evil": 0.9, "good": 0.1}
-    # Table share of "call" is 3/4, below uniform surprise.
+    # Table share of "call" is 3/4, blended with prior-predictive surprise.
+    pub_exp_ll = prior_s1["evil"] * 0.9 + prior_s1["good"] * 0.1
+    pub_prior_surprise = 1.0 - (pub_exp_ll / 0.9)
+    pub_emp = (1.0 / 3.0) - 0.75
     assert public_payload["table_surprise"] == pytest.approx(
-        (1.0 / 3.0) - 0.75
+        (1.0 - 0.5 * t_rel) * pub_prior_surprise + (0.5 * t_rel) * pub_emp
     )
-    assert public_payload["table_surprise"] < 0.0
 
     uniform_observation = ActionObservation(
         actor_id="seat_1",
