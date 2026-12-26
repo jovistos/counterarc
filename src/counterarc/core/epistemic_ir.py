@@ -318,6 +318,7 @@ class OutcomeBranchSpec(BaseModel):
         default_factory=lambda: PointLeafSpec(),
     )
     fragile_survival: FragileRoleSurvivalSpec | None = None
+    observation_op: ActionLikelihoodOp | None = None
 
 
 class SubsetZeroGuard(BaseModel):

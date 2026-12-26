@@ -23,6 +23,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import numpy as np
 from canonarc.engine.config import RetrievalQuery
 from canonarc.epistemics import POVSpec
 from canonarc.models import CommitmentRecord, EpisodeInput, EpistemicUpdate, StepDelta
@@ -38,7 +39,7 @@ from counterarc.core.epistemic_ir import (
 )
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float, saturate
 
-from .belief_tracker import ActionObservation, HeterogeneousBeliefTracker
+from .belief_tracker import ActionObservation, HeterogeneousBeliefTracker, _world_probabilities
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,7 @@ class PlannedAction:
     ally_bonus: float = 0.0
     priority_score: float | None = None
     terminal_safety_penalty: float = 1.0
+    expected_info_gain: float = 0.0
 
     def __post_init__(self) -> None:
         signal_point = safe_float(self.unconditional_signal, 0.0)
@@ -91,6 +93,11 @@ class PlannedAction:
             self,
             "terminal_safety_penalty",
             clamp(safe_float(self.terminal_safety_penalty, 1.0), 0.0, 2.0),
+        )
+        object.__setattr__(
+            self,
+            "expected_info_gain",
+            clamp(safe_float(self.expected_info_gain, 0.0), 0.0, 1.0),
         )
 
     @property
@@ -129,7 +136,7 @@ class PlannedAction:
             "total_value": float(self.total_value),
             "expected_risk": float(self.expected_risk),
             "expected_confidence": float(self.expected_confidence),
-            "expected_info_gain": 0.0,
+            "expected_info_gain": float(self.expected_info_gain),
             "terminal_transition": bool(self.terminal_transition),
             "domain_features": domain_features,
         }
@@ -196,11 +203,14 @@ class SpeculativeSignalingPlanner:
         public_observer: POVSpec | None = None,
         commitment_breach_penalty: float = 0.25,
         active_commitments_provider: Callable[[str, int], tuple[CommitmentRecord, ...]] | None = None,
+        voi_weight: float = 0.04,
     ) -> None:
         if float(exposure_weight) < 0.0:
             raise ValueError("exposure_weight must be >= 0")
         if float(commitment_breach_penalty) < 0.0:
             raise ValueError("commitment_breach_penalty must be >= 0")
+        if float(voi_weight) < 0.0:
+            raise ValueError("voi_weight must be >= 0")
         self.timeline = timeline
         self.focal_id = str(focal_id)
         self.tracker = tracker
@@ -211,6 +221,7 @@ class SpeculativeSignalingPlanner:
         self.public_observer = public_observer or POVSpec.public()
         self.commitment_breach_penalty = float(commitment_breach_penalty)
         self._active_commitments_provider = active_commitments_provider
+        self.voi_weight = float(voi_weight)
         self._last_leaf_payloads: list[dict[str, Any]] = []
         self._max_captured_leaf_payloads = 16
 
@@ -781,6 +792,128 @@ class SpeculativeSignalingPlanner:
             avg_id_risk,
         )
 
+    @staticmethod
+    def _binary_entropy(q: float) -> float:
+        p = max(0.0, min(1.0, float(q)))
+        if p <= 1e-15 or p >= 1.0 - 1e-15:
+            return 0.0
+        return -(p * math.log(p) + (1.0 - p) * math.log(1.0 - p))
+
+    def _subset_threshold_info_gain(
+        self,
+        spec: SubsetThresholdLeafSpec,
+        log_capacity: float,
+    ) -> float:
+        space = self.tracker.focal_space
+        known_entities = [str(item) for item in spec.entities if str(item) in space.entities]
+        known_labels = [str(item) for item in spec.target_labels if str(item) in space.labels]
+        if not known_entities or not known_labels:
+            return 0.0
+        required = max(1, int(spec.threshold_count))
+        activation_rate = max(0.0, min(1.0, float(spec.activation_rate)))
+        q_bar = 0.0
+        cond_entropy = 0.0
+        for count in range(0, len(known_entities) + 1):
+            p_count = float(
+                space.prob_subset_count(
+                    known_entities, known_labels, min_count=count, max_count=count
+                )
+            )
+            if p_count <= 1e-12:
+                continue
+            if count < required:
+                q_c = 0.0
+            else:
+                survival = 0.0
+                for failures in range(required):
+                    survival += (
+                        math.comb(count, failures)
+                        * (activation_rate**failures)
+                        * ((1.0 - activation_rate) ** (count - failures))
+                    )
+                q_c = max(0.0, min(1.0, 1.0 - survival))
+            q_bar += p_count * q_c
+            cond_entropy += p_count * self._binary_entropy(q_c)
+        mi = self._binary_entropy(q_bar) - cond_entropy
+        return clamp(mi / log_capacity, 0.0, 1.0)
+
+    def _expected_info_gain(
+        self,
+        candidate: ActionCandidate,
+        branches: Sequence[tuple[OutcomeBranchSpec, float]],
+    ) -> float:
+        """Exact normalized Shannon mutual information in ``[0.0, 1.0]``."""
+        if candidate.terminal or not branches:
+            return 0.0
+        if all(bool(branch.terminal) for branch, _weight in branches):
+            return 0.0
+        focal_entropy = float(self.tracker.entropies().get("focal", 0.0))
+        if focal_entropy <= 1e-9:
+            return 0.0
+        log_capacity = max(math.log(2.0), float(self.tracker._initial_log_capacity))
+        space = self.tracker.focal_space
+        total_ig = 0.0
+
+        # 1. Threshold-outcome branches (SubsetThresholdLeafSpec)
+        for branch, weight in branches:
+            if branch.terminal or weight <= 1e-12:
+                continue
+            if isinstance(branch.leaf, SubsetThresholdLeafSpec):
+                total_ig += float(weight) * self._subset_threshold_info_gain(
+                    branch.leaf, log_capacity
+                )
+
+        # 2. Response-observation branches (OutcomeBranchSpec.observation_op)
+        obs_branches = [
+            branch
+            for branch, _weight in branches
+            if branch.observation_op is not None
+        ]
+        if len(obs_branches) >= 2:
+            likelihood_cols: list[np.ndarray] = []
+            for branch in obs_branches:
+                op = branch.observation_op
+                assert op is not None
+                if str(op.actor_id) not in space.entities:
+                    continue
+                observation = ActionObservation(
+                    actor_id=str(op.actor_id),
+                    action=str(op.action),
+                    legal_actions=tuple(str(item) for item in op.legal_actions),
+                    public_label_likelihoods=op.public_label_likelihoods,
+                    strategic_label_likelihoods=op.strategic_label_likelihoods,
+                    condition_entities=op.condition_entities,
+                    condition_labels=op.condition_labels,
+                    conditioned_label_likelihoods=op.conditioned_label_likelihoods,
+                    approval=op.approval,
+                    exposure_labels=op.exposure_labels,
+                    domain_context=dict(op.domain_context),
+                    public=op.scope == "public",
+                    group_members=() if op.scope == "public" else op.group_members,
+                    force_likelihood_update=op.force_likelihood_update,
+                )
+                _l0, _l1, l2 = self.tracker._raw_components(observation, space)
+                likelihood_cols.append(np.maximum(1e-12, np.asarray(l2, dtype=float)))
+            if len(likelihood_cols) >= 2:
+                world_probs = _world_probabilities(space)
+                if float(world_probs.sum()) > 0.0:
+                    mat = np.stack(likelihood_cols, axis=1)  # (W, B)
+                    row_sums = mat.sum(axis=1, keepdims=True)
+                    p_resp = mat / np.maximum(row_sums, 1e-12)
+                    p_bar = world_probs @ p_resp  # (B,)
+                    mask_bar = p_bar > 1e-15
+                    h_marg = float(-np.sum(p_bar[mask_bar] * np.log(p_bar[mask_bar])))
+                    safe_resp = np.where(p_resp > 1e-15, p_resp, 1.0)
+                    h_rows = -np.sum(
+                        np.where(p_resp > 1e-15, p_resp * np.log(safe_resp), 0.0),
+                        axis=1,
+                    )
+                    h_cond = float(np.sum(world_probs * h_rows))
+                    resp_mi = (h_marg - h_cond) / log_capacity
+                    total_ig += clamp(resp_mi, 0.0, 1.0)
+
+        return clamp(total_ig, 0.0, 1.0)
+
     def _active_commitments(self, actor_id: str, step: int) -> tuple[CommitmentRecord, ...]:
         if self._active_commitments_provider is not None:
             return tuple(self._active_commitments_provider(actor_id, int(step)))
@@ -889,10 +1022,11 @@ class SpeculativeSignalingPlanner:
             eligible = list(plans)
 
         entropies = self.tracker.entropies()
+        focal_entropy = float(entropies.get("focal", 0.0))
         payload = {
             "actions": [plan.frontier_candidate() for plan in eligible],
             "focal_id": self.focal_id,
-            "focal_entropy": float(entropies.get("focal", 0.0)),
+            "focal_entropy": focal_entropy,
             "public_entropy": float(entropies.get("public", 0.0)),
         }
         raw = self.slot_runner.call(
@@ -931,6 +1065,15 @@ class SpeculativeSignalingPlanner:
                 if math.isfinite(fval):
                     priority_map[str(key)] = fval
 
+        frontier_src = self.slot_runner.slots.get("frontier_policy.py", "")
+        frontier_handles_voi = "expected_info_gain" in frontier_src
+        if self.voi_weight > 0.0 and focal_entropy > 1e-9 and not frontier_handles_voi:
+            for plan in eligible:
+                if plan.expected_info_gain > 0.0 and plan.action_id in priority_map:
+                    priority_map[plan.action_id] += (
+                        self.voi_weight * focal_entropy * float(plan.expected_info_gain)
+                    )
+
         soft_vetoes: set[str] = set()
         raw_vetoes = raw.get("soft_veto_ids")
         if isinstance(raw_vetoes, Collection) and not isinstance(raw_vetoes, (str, bytes)):
@@ -955,7 +1098,7 @@ class SpeculativeSignalingPlanner:
                 conservatism=conservatism,
             )
             safety_val = float(plan.safety_value)
-            info_gain = float(plan.metadata.get("expected_info_gain", 0.0))
+            info_gain = float(plan.expected_info_gain)
             coordinates = {
                 "signal": signal_iv,
                 "continuation": continuation_iv,
@@ -992,7 +1135,7 @@ class SpeculativeSignalingPlanner:
             top = max(
                 undominated,
                 key=lambda plan: (
-                    priority_map.get(plan.action_id, plan.total_value),
+                    priority_map.get(plan.action_id, plan.effective_priority),
                     plan.action_id,
                 ),
             )
@@ -1005,7 +1148,9 @@ class SpeculativeSignalingPlanner:
         scored_undominated = tuple(
             replace(
                 plan,
-                priority_score=float(priority_map.get(plan.action_id, plan.total_value)),
+                priority_score=float(
+                    priority_map.get(plan.action_id, plan.effective_priority)
+                ),
             )
             for plan in undominated
         )
@@ -1038,6 +1183,7 @@ class SpeculativeSignalingPlanner:
         legal_ids = tuple(str(action) for action in legal_actions) or tuple(
             action.action_id for action in actions
         )
+        focal_entropy = float(self.tracker.entropies().get("focal", 0.0))
         scored: list[PlannedAction] = []
         for candidate in actions:
             observation, summary = self._observation_for(
@@ -1065,7 +1211,8 @@ class SpeculativeSignalingPlanner:
                         "scale": float(st.scale),
                     }
                 )
-            for branch, weight in self._branch_weights(candidate):
+            branches = self._branch_weights(candidate)
+            for branch, weight in branches:
                 leaf = branch.leaf
                 if isinstance(leaf, SubsetThresholdLeafSpec):
                     eval_specs.append(
@@ -1156,6 +1303,12 @@ class SpeculativeSignalingPlanner:
                 merged_features = dict(candidate_meta["domain_features"])
                 merged_features["identification_risk"] = float(identification_risk)
                 candidate_meta["domain_features"] = merged_features
+            info_gain = self._expected_info_gain(candidate, branches)
+            voi_bonus = (
+                self.voi_weight * focal_entropy * info_gain
+                if self.voi_weight > 0.0 and focal_entropy > 1e-9 and info_gain > 0.0
+                else 0.0
+            )
             total = unconditional_signal + continuation
             scored.append(
                 PlannedAction(
@@ -1178,7 +1331,8 @@ class SpeculativeSignalingPlanner:
                     expected_risk=float(expected_risk),
                     expected_confidence=float(expected_conf),
                     ally_bonus=float(ally_bonus),
-                    priority_score=float(total),
+                    priority_score=float(total + voi_bonus),
+                    expected_info_gain=float(info_gain),
                 )
             )
         undominated, pruned = self._apply_shield(scored)

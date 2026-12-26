@@ -1072,12 +1072,33 @@ class LeducEnvPlugin:
                         lower=pt_low,
                         upper=pt_high,
                     )
+                obs_op: ActionLikelihoodOp | None = None
+                if not ends_hand and action == "raise" and round_idx == 0:
+                    if outcome == "opponent_folds":
+                        obs_op = ActionLikelihoodOp(
+                            actor_id=opp_id,
+                            action="fold",
+                            legal_actions=("fold", "call", "raise"),
+                            public_label_likelihoods=next_fold_l,
+                            domain_context=bet_ctx,
+                            scope="public",
+                        )
+                    elif outcome == "opponent_continues":
+                        obs_op = ActionLikelihoodOp(
+                            actor_id=opp_id,
+                            action="call",
+                            legal_actions=("fold", "call", "raise"),
+                            public_label_likelihoods=next_call_l,
+                            domain_context=bet_ctx,
+                            scope="public",
+                        )
                 built_branches.append(
                     OutcomeBranchSpec(
                         outcome=outcome,
                         probability=probability,
                         terminal=False,
                         leaf=leaf,
+                        observation_op=obs_op,
                     )
                 )
             outcome_branches = tuple(built_branches)
