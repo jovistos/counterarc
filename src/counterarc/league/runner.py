@@ -627,30 +627,59 @@ class DuplicateMatchRunner:
                 seed=rotation_seed,
             )
             records.append(rotation_record)
-            aggregate = PopulationAggregate.from_outcomes(
-                [
-                    merged_outcomes[seat]
-                    for seat in candidate_seats
-                    if seat in merged_outcomes
-                ]
-            )
-            current = candidate_by_faction.get(faction)
-            candidate_by_faction[faction] = (
-                aggregate if current is None else current + aggregate
-            )
-            opponent_aggregate = PopulationAggregate.from_outcomes(
-                [
-                    merged_outcomes[seat]
+            candidate_factions = {
+                topology.faction_of(seat)
+                for seat in candidate_seats
+                if seat in merged_outcomes
+            }
+            for cand_faction in sorted(candidate_factions):
+                aggregate = PopulationAggregate.from_outcomes(
+                    [
+                        merged_outcomes[seat]
+                        for seat in candidate_seats
+                        if seat in merged_outcomes
+                        and topology.faction_of(seat) == cand_faction
+                    ]
+                )
+                current = candidate_by_faction.get(cand_faction)
+                candidate_by_faction[cand_faction] = (
+                    aggregate if current is None else current + aggregate
+                )
+            if len(candidate_factions) <= 1:
+                opponent_aggregate = PopulationAggregate.from_outcomes(
+                    [
+                        merged_outcomes[seat]
+                        for seat in opponent_seats
+                        if seat in merged_outcomes
+                    ]
+                )
+                current_opponent = opponent_by_faction.get(faction)
+                opponent_by_faction[faction] = (
+                    opponent_aggregate
+                    if current_opponent is None
+                    else current_opponent + opponent_aggregate
+                )
+            else:
+                opponent_factions = {
+                    topology.faction_of(seat)
                     for seat in opponent_seats
                     if seat in merged_outcomes
-                ]
-            )
-            current_opponent = opponent_by_faction.get(faction)
-            opponent_by_faction[faction] = (
-                opponent_aggregate
-                if current_opponent is None
-                else current_opponent + opponent_aggregate
-            )
+                }
+                for opp_faction in sorted(opponent_factions):
+                    opponent_aggregate = PopulationAggregate.from_outcomes(
+                        [
+                            merged_outcomes[seat]
+                            for seat in opponent_seats
+                            if seat in merged_outcomes
+                            and topology.faction_of(seat) == opp_faction
+                        ]
+                    )
+                    current_opponent = opponent_by_faction.get(opp_faction)
+                    opponent_by_faction[opp_faction] = (
+                        opponent_aggregate
+                        if current_opponent is None
+                        else current_opponent + opponent_aggregate
+                    )
 
         candidate_outcomes: list[SeatOutcome] = []
         opponent_outcomes: list[SeatOutcome] = []
