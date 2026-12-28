@@ -511,6 +511,30 @@ class VerifiedSpeechPipeline:
             private_plan=accepted.private_plan,
         )
 
+    @staticmethod
+    def _word_trigrams(text: str) -> set[tuple[str, str, str]]:
+        tokens = [
+            match.group(0).casefold()
+            for match in re.finditer(r"[A-Za-z0-9_']+", str(text))
+        ]
+        if len(tokens) < 3:
+            return set()
+        return {
+            (tokens[index], tokens[index + 1], tokens[index + 2])
+            for index in range(len(tokens) - 2)
+        }
+
+    def _prior_speech_trigrams(self, step: int) -> frozenset[tuple[str, str, str]]:
+        seen: set[tuple[str, str, str]] = set()
+        for episode in self.memory.retrieve_pov_episodes(step):
+            meta = episode.metadata or {}
+            utt = meta.get("utterance_text")
+            if isinstance(utt, str) and utt.strip():
+                seen.update(self._word_trigrams(utt))
+            elif str(episode.predicate) in {"public_speech", "group_speech"}:
+                seen.update(self._word_trigrams(str(episode.summary)))
+        return frozenset(seen)
+
     # -- Main entry -----------------------------------------------------
     def generate(
         self,
@@ -592,6 +616,11 @@ class VerifiedSpeechPipeline:
                 )
             )
         appraisal_cache: dict[str, SpeechEpistemicAppraisal] = {}
+        prior_trigrams = (
+            self._prior_speech_trigrams(int(step))
+            if len(preflight.accepted) > 1
+            else frozenset()
+        )
         evaluated: list[tuple[float, _Accepted]] = []
         for accepted in preflight.accepted:
             enriched = self._commitments_for(
@@ -620,6 +649,14 @@ class VerifiedSpeechPipeline:
                         cached_appraisal = SpeechEpistemicAppraisal()
                     appraisal_cache[enriched.text] = cached_appraisal
                 appraisal = cached_appraisal
+            repetition_penalty = 0.0
+            if prior_trigrams:
+                cand_trigrams = self._word_trigrams(enriched.text)
+                if cand_trigrams:
+                    overlap = len(cand_trigrams & prior_trigrams) / float(
+                        len(cand_trigrams)
+                    )
+                    repetition_penalty = 0.15 * overlap
             score = (
                 float(enriched.scorecard.overall_score)
                 + float(posture.plausibility_weight) * float(appraisal.ally_alignment)
@@ -627,6 +664,7 @@ class VerifiedSpeechPipeline:
                 * (observer_shift + float(appraisal.adversary_exposure))
                 - 0.15 * float(enriched.overflow)
                 - (0.25 if enriched.sanitized else 0.0)
+                - repetition_penalty
             )
             evaluated.append((score, enriched))
         channel_id = (
