@@ -11,6 +11,9 @@ htmlcov/
 # Local run artifacts and archives
 runs/
 
+# Downloaded academic reference papers (per-game PDFs under docs/papers/<game>/)
+docs/papers/
+
 # Reference material kept at the repo root, intentionally untracked
 legacy_extracted/
 
