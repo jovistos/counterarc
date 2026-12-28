@@ -278,11 +278,13 @@ def _build_suite(
     archive: TraceArchive | None = None,
     frontier_mix_tau: float | None = None,
 ) -> BenchmarkSuite:
-    effective_tau = (
-        float(getattr(args, "frontier_mix_tau", 0.0))
-        if frontier_mix_tau is None
-        else float(frontier_mix_tau)
-    )
+    if frontier_mix_tau is None:
+        try:
+            effective_tau = float(args.frontier_mix_tau)
+        except AttributeError:
+            effective_tau = 0.0
+    else:
+        effective_tau = float(frontier_mix_tau)
     return BenchmarkSuite(
         package,
         client=client,
@@ -329,7 +331,25 @@ def _summary_payload(summary: Any, *, suite: BenchmarkSuite, client: LLMClient) 
 def _cmd_crossplay(args: argparse.Namespace) -> int:
     registry = PluginRegistry()
     package = registry.get(args.env)
-    opponent = _resolve_opponent(package, args.opponent)
+    try:
+        raw_candidate_policy = args.candidate_policy
+    except AttributeError:
+        raw_candidate_policy = None
+    candidate_policy = (
+        _resolve_opponent(package, raw_candidate_policy)
+        if raw_candidate_policy
+        else None
+    )
+    try:
+        rotation_mode = args.rotation_mode
+    except AttributeError:
+        rotation_mode = "auto"
+    if rotation_mode == "selfplay" and args.opponent is None:
+        opponent = candidate_policy or (
+            "gen0" if "gen0" in package.opponents else package.default_opponent
+        )
+    else:
+        opponent = _resolve_opponent(package, args.opponent)
     genome = load_genome(args.genome)
     presets = _presets_for(package, args)
     client = _build_client(
@@ -345,17 +365,24 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         embedder=_build_embedder(args.provider, args.embedder_model),
         frontier_mix_tau=float(args.frontier_mix_tau),
     )
-    summary = suite.run_crossplay(genome, presets, opponent_name=opponent)
+    summary = suite.run_crossplay(
+        genome,
+        presets,
+        opponent_name=opponent,
+        rotation_mode=rotation_mode,
+        candidate_policy_name=candidate_policy,
+    )
     split = infer_split_provenance(args.presets, args.split)
     payload: dict[str, Any] = {
         "schema_version": REPORT_SCHEMA_VERSION,
         "command": "crossplay",
         "env": args.env,
-        "genome_id": genome.genome_id,
+        "genome_id": candidate_policy if candidate_policy is not None else genome.genome_id,
         "genome_hash": canonical_genome_hash(genome),
-        "changed_slots_vs_gen0": _changed_slots_vs_gen0(genome),
+        "changed_slots_vs_gen0": [] if candidate_policy is not None else _changed_slots_vs_gen0(genome),
         "frontier_mix_tau": float(suite.frontier_mix_tau),
         "opponent_id": opponent,
+        "rotation_mode": str(rotation_mode),
         "split": split,
         "group_spaces": normalize_group_space_mode(args.group_spaces),
         "presets": len(presets),
@@ -365,6 +392,8 @@ def _cmd_crossplay(args: argparse.Namespace) -> int:
         "embedder_model": _embedder_id(suite.embedder),
         **_summary_payload(summary, suite=suite, client=client),
     }
+    if candidate_policy is not None:
+        payload["candidate_policy_id"] = str(candidate_policy)
     if args.output:
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -1040,6 +1069,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _common(crossplay, envs)
     crossplay.add_argument("--opponent", default=None)
+    crossplay.add_argument(
+        "--candidate-policy",
+        default=None,
+        help="Optional anchor policy override for candidate seats (e.g. a0 for homogeneous A0 self-play)",
+    )
+    crossplay.add_argument(
+        "--rotation-mode",
+        default="auto",
+        choices=("auto", "coalition_defense", "selfplay"),
+        help="Seat rotation design: auto (1-vs-(N-1)), coalition_defense ((N-1)-vs-1), or selfplay (all-N candidate)",
+    )
     crossplay.add_argument("--presets", default="train")
     crossplay.add_argument("--max-presets", type=int, default=None)
     crossplay.add_argument("--genome", default="gen0")
