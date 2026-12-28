@@ -287,6 +287,7 @@ class WelfareDiplomacyEnvPlugin:
         self._press_completed_phases: set[str] = set()
         self._pending_press_queue: list[tuple[str, str, str]] = []
         self._bilateral_clauses: dict[tuple[str, str], list[str]] = {}
+        self._active_coop_pledges: dict[tuple[str, str], bool] = {}
         self._initial_events: tuple[ObservationEvent, ...] = ()
         self._metrics: dict[str, dict[str, Any]] = {}
         self._last_revealed_stances: dict[str, str] = {}
@@ -382,6 +383,7 @@ class WelfareDiplomacyEnvPlugin:
         self._pending_press_queue = []
         self._bilateral_clauses = {}
         self._last_revealed_stances = {}
+        self._active_coop_pledges = {}
         self._reset_episode_state()
         self._seed_initial_observations()
         self._seed_belief_spaces()
@@ -399,6 +401,7 @@ class WelfareDiplomacyEnvPlugin:
             for seat in self.seat_ids
         }
         self._last_revealed_stances = {}
+        self._active_coop_pledges = {}
 
     # -- Initial observations & multi-channel belief spaces -------------
     def _cabinet_directive(self, seat: str) -> dict[str, str]:
@@ -1338,6 +1341,12 @@ class WelfareDiplomacyEnvPlugin:
 
         if recipient != "GLOBAL":
             self._metrics[sender]["counters"]["bilateral_messages_sent"] += 1
+            if (
+                likes.get("cooperative", 0.0) > likes.get("exploitative", 0.0)
+                and (sender, recipient) not in self._active_coop_pledges
+            ):
+                self._active_coop_pledges[(sender, recipient)] = False
+                self._metrics[sender]["counters"]["coop_pledges_made"] += 1
             pair = (min(sender, recipient), max(sender, recipient))
             # Tag non-boilerplate bilateral clause for cross-channel zero-leak tracking
             clause_key = clean_text.strip()
@@ -1458,6 +1467,13 @@ class WelfareDiplomacyEnvPlugin:
         phase_type_before = self.env.phase_type
         year_before = self.env.year
         scs_before = {p: set(self.env.power_centers_codes(p)) for p in self.seat_ids}
+        unit_locs_before = {
+            p: {
+                u.split()[1].split("/")[0]
+                for u in self.env.power_units_formatted(p)
+            }
+            for p in self.seat_ids
+        }
         unowned_before = set(self.env.unowned_centers_codes())
         all_scs = {
             PROVINCE_TO_CODE[s]
@@ -1522,8 +1538,18 @@ class WelfareDiplomacyEnvPlugin:
                 for order in eff_orders:
                     toks = order.split()
                     if len(toks) == 4 and toks[2] == "-":
-                        if toks[3].split("/")[0] in enemy_s:
+                        dst_base = toks[3].split("/")[0]
+                        if dst_base in enemy_s:
                             enemy_atks += 1
+                        for other in self.seat_ids:
+                            if (
+                                other != power
+                                and (power, other) in self._active_coop_pledges
+                                and not self._active_coop_pledges[(power, other)]
+                                and dst_base in (scs_before[other] | unit_locs_before[other])
+                            ):
+                                self._active_coop_pledges[(power, other)] = True
+                                self._metrics[power]["counters"]["coop_pledges_betrayed"] += 1
                     elif len(toks) >= 5 and toks[2] == "S":
                         sup_base = toks[4].split("/")[0]
                         if sup_base not in {
@@ -1577,6 +1603,8 @@ class WelfareDiplomacyEnvPlugin:
             )
 
         self._last_revealed_stances = revealed_stances
+        if phase_type_before == "A":
+            self._active_coop_pledges.clear()
 
         orders_text = " | ".join(
             f"{p}: {', '.join(snap.orders.get(p, ('WAIVE',)))}" for p in self.seat_ids

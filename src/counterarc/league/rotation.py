@@ -15,6 +15,7 @@ from typing import Literal, Protocol, runtime_checkable
 from counterarc.core.topology import GameTopology
 
 Owner = Literal["candidate", "opponent"]
+RotationMode = Literal["auto", "coalition_defense", "selfplay"]
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,104 @@ def auto_rotation_design(topology: GameTopology) -> RotationDesign:
     return FocalFactionRotationDesign()
 
 
+class CoalitionDefenseRotationDesign:
+    """(N-1)-vs-1 coalition defense: opponent infiltrates each faction in turn."""
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        if len(topology.factions) < 2:
+            raise ValueError(
+                "CoalitionDefenseRotationDesign requires at least two factions"
+            )
+        rotations: list[tuple[SeatRoleAssignment, ...]] = []
+        for infiltrator_faction in topology.factions:
+            assignments: list[SeatRoleAssignment] = []
+            for seat_id in topology.seat_factions:
+                faction_id = topology.faction_of(seat_id)
+                owner: Owner = (
+                    "opponent" if faction_id == infiltrator_faction else "candidate"
+                )
+                assignments.append(
+                    SeatRoleAssignment(
+                        seat_id=str(seat_id),
+                        faction_id=faction_id,
+                        owner=owner,
+                        policy_id=(
+                            candidate_policy_id
+                            if owner == "candidate"
+                            else opponent_policy_id
+                        ),
+                    )
+                )
+            rotations.append(tuple(assignments))
+        return tuple(rotations)
+
+
+class HomogeneousSelfPlayDesign:
+    """Single non-rotated match per deal where all seats run the candidate policy."""
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        del opponent_policy_id
+        assignments = tuple(
+            SeatRoleAssignment(
+                seat_id=str(seat_id),
+                faction_id=topology.faction_of(seat_id),
+                owner="candidate",
+                policy_id=str(candidate_policy_id),
+            )
+            for seat_id in topology.seat_factions
+        )
+        return (assignments,)
+
+
+def resolve_rotation_design(
+    topology: GameTopology,
+    mode: RotationMode = "auto",
+) -> RotationDesign:
+    """Resolves a declarative rotation mode against ``topology``."""
+    clean = str(mode).strip().lower()
+    if clean == "auto":
+        return auto_rotation_design(topology)
+    if clean == "coalition_defense":
+        return CoalitionDefenseRotationDesign()
+    if clean == "selfplay":
+        return HomogeneousSelfPlayDesign()
+    raise ValueError(
+        f"unknown rotation mode {mode!r}; expected auto, coalition_defense, or selfplay"
+    )
+
+
+@dataclass(frozen=True)
+class ModeRotationDesign:
+    """Topology-deferred RotationDesign wrapper for declarative CLI modes."""
+
+    mode: RotationMode = "auto"
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        return resolve_rotation_design(topology, self.mode).rotations(
+            topology,
+            candidate_policy_id=candidate_policy_id,
+            opponent_policy_id=opponent_policy_id,
+        )
+
+
 def candidate_faction(rotation: Sequence[SeatRoleAssignment]) -> str:
     for assignment in rotation:
         if assignment.owner == "candidate":
@@ -211,14 +310,19 @@ def opponent_seats(rotation: Sequence[SeatRoleAssignment]) -> tuple[str, ...]:
 
 
 __all__ = [
+    "CoalitionDefenseRotationDesign",
     "FactionSwapDesign",
     "FocalFactionRotationDesign",
+    "HomogeneousSelfPlayDesign",
+    "ModeRotationDesign",
     "Owner",
     "ProfileTableDesign",
     "RotationDesign",
+    "RotationMode",
     "SeatRoleAssignment",
     "auto_rotation_design",
     "candidate_faction",
     "candidate_seats",
     "opponent_seats",
+    "resolve_rotation_design",
 ]

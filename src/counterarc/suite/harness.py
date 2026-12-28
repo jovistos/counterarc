@@ -26,6 +26,7 @@ from counterarc.critic.postmortem import EpistemicCritic
 from counterarc.league.anti_cipher import FrozenListenerGate
 from counterarc.league.metagame import MetaGameLeague
 from counterarc.league.regret import RegretReport, UnilateralRegretEvaluator
+from counterarc.league.rotation import ModeRotationDesign, RotationMode
 from counterarc.league.runner import (
     DealEvaluationResult,
     DuplicateMatchRunner,
@@ -101,7 +102,7 @@ class BenchmarkSuite:
         self._league_genomes: dict[str, HarnessGenome] = {}
         self._league_loaded = False
         self._deal_cache: dict[
-            tuple[str, str, str, int, bool, int, str, bool, str, float], DealEvaluationResult
+            tuple[str, str, str, int, bool, int, str, bool, str, float, str], DealEvaluationResult
         ] = {}
         self._deal_cache_hits: int = 0
 
@@ -205,9 +206,14 @@ class BenchmarkSuite:
         candidate_genome: HarnessGenome,
         *,
         opponent_genome: HarnessGenome | None = None,
+        candidate_policy_name: str | None = None,
     ):
         def build(env: EpisodeEnv, assignment: Any, seed: int) -> EpistemicParticipant:
             if assignment.owner == "candidate":
+                if candidate_policy_name is not None:
+                    return self._build_opponent(
+                        env, assignment.seat_id, candidate_policy_name, seed
+                    )
                 return self._counterarc_agent(
                     env, assignment.seat_id, candidate_genome, seed
                 )
@@ -221,7 +227,10 @@ class BenchmarkSuite:
 
     def _counter_provider(self, agent: EpistemicParticipant) -> Mapping[str, int]:
         if isinstance(agent, CounterArcAgent):
-            return agent.counters
+            return {
+                **agent.counters,
+                "facade_reversals_detected": len(agent.memory.facade_reversals),
+            }
         return {}
 
     # -- Slot gating and preset helpers ---------------------------------
@@ -267,6 +276,8 @@ class BenchmarkSuite:
         candidate_policy_id: str = "candidate",
         opponent_policy_id: str | None = None,
         deal_index_offset: int = 0,
+        rotation_mode: RotationMode = "auto",
+        candidate_policy_name: str | None = None,
     ) -> tuple[tuple[DealEvaluationResult, ...], EvaluationSummary, dict[str, Any]]:
         clean_presets = tuple(dict(preset) for preset in presets)
         if not clean_presets:
@@ -278,8 +289,15 @@ class BenchmarkSuite:
                 opponent_policy_id = opponent_genome.genome_id
             else:
                 opponent_policy_id = self.package.default_opponent
+        effective_candidate_policy_id = (
+            str(candidate_policy_name)
+            if candidate_policy_name is not None and candidate_policy_id == "candidate"
+            else str(candidate_policy_id)
+        )
         builder = self._participant_builder(
-            genome, opponent_genome=opponent_genome
+            genome,
+            opponent_genome=opponent_genome,
+            candidate_policy_name=candidate_policy_name,
         )
         def env_factory(preset: Mapping[str, Any], seed: int) -> EpisodeEnv:
             effective_preset = (
@@ -298,9 +316,15 @@ class BenchmarkSuite:
             actor_concurrency=self.actor_concurrency,
             base_seed=self.seed,
         )
+        rotation_design = (
+            None
+            if rotation_mode == "auto"
+            else ModeRotationDesign(rotation_mode)
+        )
         runner = DuplicateMatchRunner(
             env_factory=env_factory,
             participant_builder=builder,
+            rotation_design=rotation_design,
             anti_cipher_gate=self.anti_cipher_gate,
             counter_provider=self._counter_provider,
             base_seed=self.seed,
@@ -308,7 +332,11 @@ class BenchmarkSuite:
             max_parallel_actors=executor.per_match_actor_budget(len(clean_presets)),
         )
 
-        genome_hash = canonical_genome_hash(genome)
+        genome_hash = (
+            f"policy:{candidate_policy_name}"
+            if candidate_policy_name is not None
+            else canonical_genome_hash(genome)
+        )
         opp_cache_id = (
             f"genome:{canonical_genome_hash(opponent_genome)}"
             if opponent_genome is not None
@@ -343,6 +371,7 @@ class BenchmarkSuite:
                 bool(self.enable_claim_updates),
                 embedder_cache_id,
                 float(self.frontier_mix_tau),
+                str(rotation_mode),
             )
             cached = self._deal_cache.get(cache_key)
             if cached is not None:
@@ -352,7 +381,7 @@ class BenchmarkSuite:
                 preset,
                 deal_id=f"deal_{effective_index:04d}",
                 deal_index=effective_index,
-                candidate_policy_id=candidate_policy_id,
+                candidate_policy_id=effective_candidate_policy_id,
                 opponent_policy_id=opponent_policy_id,
             )
             self._deal_cache[cache_key] = result
@@ -384,12 +413,16 @@ class BenchmarkSuite:
         *,
         opponent_name: str | None = None,
         opponent_genome: HarnessGenome | None = None,
+        rotation_mode: RotationMode = "auto",
+        candidate_policy_name: str | None = None,
     ) -> EvaluationSummary:
         _deals, summary, _usage = self._evaluate_deals(
             genome,
             presets,
             opponent_name=opponent_name,
             opponent_genome=opponent_genome,
+            rotation_mode=rotation_mode,
+            candidate_policy_name=candidate_policy_name,
         )
         return summary
 

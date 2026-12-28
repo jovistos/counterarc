@@ -205,3 +205,62 @@ def test_resolve_proposer_max_tokens_defaults_to_unlimited() -> None:
     assert proposer.max_tokens is None
 
 
+def test_cli_crossplay_coalition_defense_and_selfplay(tmp_path: Path, capsys) -> None:
+    assert (
+        main(
+            [
+                "crossplay",
+                "--env",
+                "welfare_diplomacy",
+                "--opponent",
+                "exploiter",
+                "--rotation-mode",
+                "coalition_defense",
+                "--presets",
+                "triad_3p",
+                "--max-presets",
+                "1",
+                "--genome",
+                "gen0",
+                "--runs-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    coalition = _json_output(capsys)
+    assert coalition["rotation_mode"] == "coalition_defense"
+    assert coalition["candidate"]["games"] == 6
+    assert coalition["opponent"]["games"] == 3
+    assert set(coalition["candidate_by_faction"]) == {"FRANCE", "GERMANY", "ITALY"}
+    assert coalition["opponent"]["counters"].get("coop_pledges_made", 0) >= 1
+
+    assert (
+        main(
+            [
+                "crossplay",
+                "--env",
+                "welfare_diplomacy",
+                "--candidate-policy",
+                "naive",
+                "--rotation-mode",
+                "selfplay",
+                "--presets",
+                "triad_3p",
+                "--max-presets",
+                "1",
+                "--runs-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    selfplay = _json_output(capsys)
+    assert selfplay["rotation_mode"] == "selfplay"
+    assert selfplay["candidate_policy_id"] == "naive"
+    assert selfplay["candidate"]["games"] == 3
+    assert selfplay["opponent"]["games"] == 0
+    assert set(selfplay["candidate_by_faction"]) == {"FRANCE", "GERMANY", "ITALY"}
+
+
+
