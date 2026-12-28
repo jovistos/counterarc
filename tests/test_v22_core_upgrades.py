@@ -800,3 +800,30 @@ def appraise_frontier(payload):
     p_tv = SpeculativeSignalingPlanner(None, "p0", t_tv, r_tv, voi_weight=0.04)
     res_tv = p_tv.evaluate((probe_cand,), step=1).by_id("probe")
     assert res_tv.effective_priority == pytest.approx(res_tv.total_value + expected_bonus)
+
+
+def test_speech_best_of_n_breaks_ties_away_from_prior_trigrams() -> None:
+    from counterarc.core.llm import LLMClient
+    from counterarc.runtime.memory import WorldMemoryAdapter
+    from counterarc.runtime.speech import VerifiedSpeechPipeline
+
+    memory = WorldMemoryAdapter("p0", seat_ids=("p0", "p1", "p2"))
+    pipeline = VerifiedSpeechPipeline(
+        memory,
+        focal_id="p0",
+        genome=GEN0_GENOME,
+        client=LLMClient(provider="stub"),
+        best_of_n=2,
+    )
+    prior_text = "We should approve the proposed team of p0 and p1 this round."
+    pipeline.generate(1, stage_id="discuss_1", candidates=[prior_text])
+
+    repeated_text = "We should approve the proposed team of p0 and p1 right now."
+    fresh_text = "Backing p0 alongside p1 gives our side the cleanest path forward."
+    outcome = pipeline.generate(
+        2,
+        stage_id="discuss_2",
+        candidates=[repeated_text, fresh_text],
+    )
+    assert outcome.text == fresh_text
+
