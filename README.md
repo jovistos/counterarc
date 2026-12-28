@@ -4,9 +4,78 @@
 
 # CounterArc v2
 
-CounterArc is a domain-general multi-agent epistemic agent harness built above
-the public `canonarc` world-state engine. Environment rules live in plugins;
-the runtime, league, critic, archive, and optimizers are domain-neutral.
+CounterArc is a domain-general **epistemic cognitive architecture** and
+**empirical game-theoretic evolution harness** for multi-agent environments
+built above the public `canonarc` world-state engine. Environment rules live in
+plugins; the cognitive runtime, league, critic, archive, and optimizers are
+strictly domain-neutral.
+
+Depending on your vantage point, CounterArc can be understood through three
+complementary lenses:
+
+- **Plain English**: *A cognitive architecture that gives LLM agents Theory of
+  Mind, leak-free memory, and game-theoretic planning across hidden-information
+  games.*
+- **Research / Cognitive & Multi-Agent AI**: *A domain-general epistemic
+  cognitive architecture paired with an empirical game-theoretic evolution
+  harness.*
+- **Systems / Software Engineering**: *A 5-layer hexagonal cognitive runtime
+  and tournament harness for imperfect-information multi-agent environments.*
+
+> **Documentation**: See the [Conceptual Textbook (`docs/textbook/`)](docs/textbook/README.md)
+> for the full architectural and mathematical walkthrough (starting with
+> [Chapter 1](docs/textbook/ch01_foundations_and_architecture.md)), and the
+> [Benchmark & Metric Atlases (`docs/benchmarks/`)](docs/benchmarks/README.md)
+> for gated empirical evaluations and SOTA comparisons.
+
+## Epistemic Cognitive Architecture + Game-Theoretic Evolution Lab
+
+In cognitive science and AI (from classic systems such as ACT-R and Soar to
+modern language-agent frameworks such as CoALA), a **cognitive architecture**
+defines the fixed mental organization of an agent—separating *how* perception,
+memory, beliefs, planning, and speech interact from the rules of any single
+task.
+
+Rather than treating one raw LLM prompt as the entire agent (the flat-transcript
+`A0` baseline), CounterArc embeds the LLM inside **five structured cognitive
+faculties** parameterized by a bounded **6-slot cognitive genome**
+(`DEFAULT_COGNITIVE_SCHEMA`) and recorded turn-by-turn in an
+`EpisodeCognitiveTrace`:
+
+1. **Episodic & Social Memory (`WorldMemoryAdapter`)** — owns a physically
+   isolated per-seat `canonarc.World.ephemeral()` timeline, tracks visibility
+   provenance (`public`, `group`, `chain`), and detects opponent commitment
+   breaches and cross-channel hypocrisy.
+2. **Theory of Mind / Dual-Space Belief Updating (`HeterogeneousBeliefTracker`)** —
+   maintains parallel probability distributions separating *what this seat
+   privately knows* (`focal_space`) from *what a neutral spectator or rival
+   coalition believes* (`public_space` and subgroup/projected spaces).
+3. **Silent Team Coordination (`SymmetryCoordinator`)** — breaks symmetry on
+   simultaneous allied tasks silently via `scope="group"` common knowledge and
+   public-history SHA-256 rank rotation.
+4. **Executive Signaling Lookahead & Action Selection (`SpeculativeSignalingPlanner` + `FrontierActionSelector`)** —
+   weighs future continuation payoffs against what an action reveals about the
+   agent's own private secrets (fragile-role survival discounting and
+   credal-interval Pareto shielding).
+5. **Pragmatic Speech & Self-Censorship (`CrediblePersuasionFramer` + `VerifiedSpeechPipeline`)** —
+   previews how listeners will update beliefs on candidate arguments, adapts
+   rhetorical posture to audience divergence and trustworthiness, and audits
+   drafts against four hard anti-leak verification rules before speaking.
+
+Two design distinctions set CounterArc apart from conventional LLM agent
+frameworks:
+
+- **Epistemic (Theory-of-Mind) cognition vs. single-agent tool loops**: Most LLM
+  agent frameworks (ReAct, Reflexion, graph/tool-calling loops) optimize a
+  single agent acting in a non-adversarial environment. CounterArc is built
+  around **asymmetric information**—keeping private secrets from contaminating
+  public actions and speech while inferring what other minds believe.
+- **One agent's mind (Layers 1–2) vs. the evolutionary & game-theoretic lab
+  wrapped around it (Layers 3–4)**: Layers 1–2 (`core` + `runtime`) define the
+  per-seat cognitive architecture on a single turn; Layers 3–4 (`league` +
+  `critic` + `archive` + `optimizers`) wrap that mind inside topology-aware
+  tournaments, stationary PSRO equilibrium solvers, hindsight counterfactual
+  critics, and sandboxed multi-objective genome evolution.
 
 ## Architecture (strict 5-layer DAG)
 
