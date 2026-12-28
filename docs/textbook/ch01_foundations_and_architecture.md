@@ -122,6 +122,22 @@ Rather than hoping one giant prompt will juggle all four concerns implicitly, Co
 | **Crowd-Blending & Cheap-Talk Gullibility** | No separation between consensus-imitation ($L_1$) and informed strategy ($L_2$); no ledger of broken promises. | Adaptive $L_0/L_1/L_2$ behavioral mixtures, echo-discounted `RelationalClaimOp`s, and `ContradictionDetector` breach/hypocrisy ledgers. | **Ch. 2** |
 | **Simultaneous Allied Collisions** | Identical policies facing symmetric prompts cannot break symmetry silently without a shared coordination key. | `SymmetryCoordinator` using `scope="group"` common knowledge + public-history SHA-256 rank rotation. | **Ch. 1 & 3** |
 
+#### CounterArc as an Epistemic Cognitive Architecture
+
+Stepping back from that table reveals an important conceptual insight: **CounterArc is an epistemic cognitive architecture** (and an evolutionary game-theoretic laboratory built around it), not merely a prompt wrapper.
+
+In cognitive science and AI—stretching from classical cognitive architectures like **ACT-R** and **Soar** to modern language-agent taxonomies like **CoALA** (Cognitive Architectures for Language Agents)—a *cognitive architecture* defines the fixed structural faculties of a mind, separating *how* perception, memory, beliefs, planning, and communication interact from the domain knowledge of any one task.
+
+Instead of asking a single autoregressive LLM forward pass to *be* the whole mind (the flat-transcript `A0` approach), CounterArc embeds the LLM as a bounded component inside **five explicit cognitive faculties**, parameterized by a **6-slot cognitive genome** (`DEFAULT_COGNITIVE_SCHEMA`) and recorded turn-by-turn in an `EpisodeCognitiveTrace`:
+
+1. **Episodic & Social Memory (`WorldMemoryAdapter`)**: Stores *only* what this seat experienced inside its own isolated world, tracks how each fact arrived (`public`, `group`, `chain`), and remembers promises, betrayals, and cross-channel hypocrisy.
+2. **Theory of Mind & Dual-Space Belief Updating (`HeterogeneousBeliefTracker`)**: Maintains separate mental models of *"what I privately know is true"* (`focal_space`) versus *"what a neutral spectator or rival coalition believes"* (`public_space` and group/projected spaces).
+3. **Silent Team Coordination (`SymmetryCoordinator`)**: Enables allies to divide simultaneous tasks silently using shared common knowledge without whispering.
+4. **Executive Signaling Lookahead & Action Selection (`SpeculativeSignalingPlanner` + `FrontierActionSelector`)**: Weighs future payoffs *alongside* what an action reveals about the agent's own secrets before acting.
+5. **Pragmatic Speech & Self-Censorship (`CrediblePersuasionFramer` + `VerifiedSpeechPipeline`)**: Simulates how an audience will interpret an argument, calibrates rhetorical posture, and audits drafts against four hard leak-and-grounding checks *before* speaking aloud.
+
+Unlike familiar single-agent LLM frameworks (such as ReAct, Reflexion, or tool-calling graph loops) designed for one user-facing assistant in a non-adversarial world, CounterArc's cognitive architecture is **epistemic-first**: every faculty is engineered for **asymmetric information**, where protecting private secrets and modeling other minds are inseparable from winning.
+
 ---
 
 ## 1.2 Separating the Brain from the Board: Hexagonal Isolation and the Strict 5-Layer DAG
@@ -163,6 +179,17 @@ Let's walk up the five floors in plain English before inspecting the full module
 - **Layer 3 (`league`) — The Tournament Director & Game Theorist**: Runs duplicate seat-swapped matches, statistical significance tests, sequential paired racing, anti-steganography listener checks, and meta-game Nash/CCE solvers. It talks only to Layer 1 ports—treating every agent as a black-box `EpistemicParticipant`.
 - **Layer 4 (`critic`, `archive`, `optimizers`) — The Coach & Evolutionary Lab**: Analyzes completed match traces *after* games finish (`critic`), stores immutable lineage history and zero-token behavioral gates (`archive`), and evolves improved cognitive genomes (`optimizers`, keeping external `gepa` quarantined inside one single adapter file).
 - **Layer 5 (`suite`, `plugins`, `cli`) — The Wiring Harness, Game Adapters & Command Line**: Houses the four built-in game plugins (each of which translates its own game rules down into Layer 1 `core` types without ever touching `runtime`!), the unified `BenchmarkSuite` wiring everything together, and the `counterarc` CLI.
+
+> [!NOTE]
+> **One Agent's Mind (Layers 1–2) vs. The Game-Theoretic Lab Wrapped Around It (Layers 3–4)**
+> A clean way to hold all five floors in your head—and to explain CounterArc to others—is to notice that the pyramid pairs **an agent cognitive architecture** on the bottom two floors with **a scientific tournament and evolution lab** on the floors above:
+> - **Layers 1–2 (`core` + `runtime`)** are **the epistemic cognitive runtime**: how a single isolated mind perceives, believes, coordinates, plans, and speaks on one turn.
+> - **Layers 3–4 (`league` + `critic` + `archive` + `optimizers`)** are **the empirical game-theoretic & evolutionary meta-harness**: pitting populations of those minds against each other, computing equilibrium mixtures and omniscient post-mortem critiques, and evolving bounded heuristics inside the 6-slot cognitive genome without letting game rules leak downward.
+>
+> Depending on your audience, three one-sentence descriptions capture the whole system:
+> - **Plain English**: *"A cognitive architecture that gives LLM agents Theory of Mind, leak-free memory, and game-theoretic planning across hidden-information games."*
+> - **Academic / Research**: *"A domain-general epistemic cognitive architecture paired with an empirical game-theoretic evolution harness."*
+> - **Systems / Engineering**: *"A 5-layer hexagonal cognitive runtime and tournament harness for imperfect-information multi-agent environments."*
 
 #### Complete 5-Layer Package & Import Reference
 
@@ -693,6 +720,7 @@ Yet locking each player inside a leak-proof room only guarantees that each agent
 - **Common Knowledge vs. Mutual Knowledge**: Robert J. Aumann (*"Agreeing to Disagree"*, *Annals of Statistics*, 1976) and Ronald Fagin, Joseph Y. Halpern, Yoram Moses, and Moshe Y. Vardi (*Reasoning About Knowledge*, MIT Press, 1995) formalized the distinction between individual knowledge ($K_i \varphi$), mutual knowledge ($\bigwedge_{i \in G} K_i \varphi$), and group common knowledge ($C_G \varphi$) captured by CounterArc's `chain` versus `group` and `public` visibility scopes.
 - **Proper Scoring Rules & Calibration**: Glenn W. Brier (1950) and Tilmann Gneiting & Adrian E. Raftery (*"Strictly Proper Scoring Rules, Prediction, and Estimation"*, *JASA*, 2007) proved that Brier score and logarithmic loss are strictly proper scoring rules incentivizing honest probability reporting, complemented by binned Expected Calibration Error for neural and LLM confidence diagnostics (Guo et al., *ICML*, 2017).
 - **Hexagonal Architecture**: Alistair Cockburn's *Ports and Adapters* pattern (2005) introduced protocol-driven boundary inversion so core reasoning logic remains completely invariant across environments, user interfaces, and optimizers.
+- **Cognitive Architectures & Language Agents**: Allen Newell (*Unified Theories of Cognition*, Harvard University Press, 1990) and John R. Anderson (*How Can the Human Mind Occur in the Physical Universe?*, Oxford University Press, 2007) established modular cognitive architectures separating working/episodic memory, procedural decision-making, and perceptual buffers, extended to modern LLM-backed cognitive modularity by Theodore R. Sumers, Shunyu Yao, Karthik Narasimhan, and Thomas L. Griffiths (*"Cognitive Architectures for Language Agents" [CoALA]*, *TMLR*, 2024)—which CounterArc generalizes to multi-agent asymmetric-information and Theory-of-Mind settings.
 
 ---
 

@@ -191,7 +191,7 @@ Yet testing on *one* game leaves open whether these abstractions generalize acro
 - Vendored instance-isolated Avalon state machine, presets, sanitizer, and `_BinarySideBeliefView` external anchors: [`src/counterarc/plugins/avalon/engine.py`](../../src/counterarc/plugins/avalon/engine.py), [`src/counterarc/plugins/avalon/presets.py`](../../src/counterarc/plugins/avalon/presets.py), [`src/counterarc/plugins/avalon/sanitizer.py`](../../src/counterarc/plugins/avalon/sanitizer.py), [`src/counterarc/plugins/avalon/opponents.py`](../../src/counterarc/plugins/avalon/opponents.py)
 - Avalon plugin, epistemic exposure/survival, zero-leak, and smoke test suites: [`tests/test_avalon_plugin_and_zero_leak.py`](../../tests/test_avalon_plugin_and_zero_leak.py), [`tests/test_epistemic_exposure_and_survival.py`](../../tests/test_epistemic_exposure_and_survival.py), [`tests/test_avalon_vendored_engine.py`](../../tests/test_avalon_vendored_engine.py), [`tests/test_avalon_evolution_smoke.py`](../../tests/test_avalon_evolution_smoke.py)
 
-> **Empirical Atlas**: See [Chapter 11](../benchmarks/ch11_avalon_benchmark_atlas_and_metrics.md) for the Avalon metric guide and gated v2 (`schema_version: 2`, `sealed_report`) baseline record.
+> **Empirical Atlas**: See [Chapter 11](../benchmarks/avalon/ch11_avalon_benchmark_atlas_and_metrics.md) for the Avalon metric guide and gated v2 (`schema_version: 2`, `sealed_report`) baseline record.
 
 ---
 
