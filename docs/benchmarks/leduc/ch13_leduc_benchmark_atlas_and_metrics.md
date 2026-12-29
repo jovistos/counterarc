@@ -29,17 +29,17 @@ Let us build a rock-solid tabletop intuition for the five outcome and game-theor
 
 In *Avalon* and *Decrypto*, every match has a binary `{0, 1}` outcome, so win rate `WR` *is* expected utility. In poker, hands vary by more than an order of magnitude in stakes: folding Small Blind pre-flop surrenders **`-0.50 BB` (`-1` chip)**, whereas calling down two or three streets of raises and losing at showdown costs **`-6.50 BB` to `-13.00 BB` (`-13` to `-26` chips)**!
 
-Therefore, the universal currency of computer poker research is **milli-big-blinds per hand (`mbb/hand`)**, paired in CounterArc `schema_version: 2` with bounded normalized utility `U_norm` ($\in [0, 1]$, centered at `0.500` breakeven with half-span `13.0 BB` so `U_norm = 0.5 + ΔBB / 26`):
+Therefore, the universal currency of computer poker research is **milli-big-blinds per hand (`mbb/hand`)**, paired in CounterArc `schema_version: 2` with bounded normalized utility `U_norm` ($`\in [0, 1]`$, centered at `0.500` breakeven with half-span `13.0 BB` so `U_norm = 0.5 + ΔBB / 26`):
 
 $$
 \text{EV}_{\text{mbb/hand}} \;=\; 1000 \times \frac{\sum_{g=1}^{G} \Delta\text{BB}_g}{G}, \qquad \text{ where } 1\text{ BB} = 2\text{ chips}, \; +1000\text{ mbb/hand} = +1.00\text{ BB/hand}.
 $$
 
-To eliminate card-deal luck completely, CounterArc evaluates every canonical deal $d = (c_0, c_1, c_{\text{pub}}, s_{\text{SB}})$ as a **paired duplicate match** (`2` hands per deal):
-- **Hand $A_d$ (`candidate_by_faction["player_0"]`, Seat 0)**: CounterArc sits in `player_0` holding $c_0$; the opponent sits in `player_1` holding $c_1$.
-- **Hand $B_d$ (`candidate_by_faction["player_1"]`, Seat 1)**: Using the **exact same cards and blind pointer**, the seats swap—CounterArc sits in `player_1` holding $c_1$ and the opponent holds $c_0$.
+To eliminate card-deal luck completely, CounterArc evaluates every canonical deal $`d = (c_0, c_1, c_{\text{pub}}, s_{\text{SB}})`$ as a **paired duplicate match** (`2` hands per deal):
+- **Hand $`A_d`$ (`candidate_by_faction["player_0"]`, Seat 0)**: CounterArc sits in `player_0` holding $`c_0`$; the opponent sits in `player_1` holding $`c_1`$.
+- **Hand $`B_d`$ (`candidate_by_faction["player_1"]`, Seat 1)**: Using the **exact same cards and blind pointer**, the seats swap—CounterArc sits in `player_1` holding $`c_1`$ and the opponent holds $`c_0`$.
 
-If Deal $d$ happens to be a brutal "cooler" (`SK` vs. `SQ` on a `HQ` flop!), **both** competitors play both sides of that cooler. Across **`stratified_24`** (`24` canonical deals covering every valid $(r_0, r_1, r_{\text{pub}})$ rank triple once $= 48$ duplicate hands), **`holdout` (`sealed_report`)** (`20` disjoint deals: `16` `standard` 2-raise + `4` OOD `deep_raises` 3-raise deals $= 40$ hands), and **`table_talk` (`sealed_report`)** (`12` open-channel speech deals $= 24$ hands), **`0.0 mbb/hand` (`U_norm = 0.500`) is the exact zero-variance equal-skill baseline**, accompanied by paired deal-level bootstrap 95% confidence intervals (`Delta U_norm [95% CI]`), exact paired `sign_flip_p`, and `mcnemar_p`.
+If Deal $`d`$ happens to be a brutal "cooler" (`SK` vs. `SQ` on a `HQ` flop!), **both** competitors play both sides of that cooler. Across **`stratified_24`** (`24` canonical deals covering every valid $`(r_0, r_1, r_{\text{pub}})`$ rank triple once $`= 48`$ duplicate hands), **`holdout` (`sealed_report`)** (`20` disjoint deals: `16` `standard` 2-raise + `4` OOD `deep_raises` 3-raise deals $`= 40`$ hands), and **`table_talk` (`sealed_report`)** (`12` open-channel speech deals $`= 24`$ hands), **`0.0 mbb/hand` (`U_norm = 0.500`) is the exact zero-variance equal-skill baseline**, accompanied by paired deal-level bootstrap 95% confidence intervals (`Delta U_norm [95% CI]`), exact paired `sign_flip_p`, and `mcnemar_p`.
 
 ### 2. The Calling-Station & Maniac Paradox: Why `37.5%` Binary `WR` Wins `+83` to `+688 mbb/hand`!
 
@@ -61,18 +61,20 @@ If you open a `v2.2` Leduc JSON artifact and inspect `candidate.win_rate` (`WR`)
 
 CounterArc `v2.2` evaluates equilibrium quality along **two exact game-theoretic axes**:
 1. **Head-to-Head Duplicate EV Against the Exact Tabular `CFR+` Nash Oracle (`opponent="cfr"`)**:
-   `LeducCFRSolver` ([`src/counterarc/plugins/leduc/cfr.py`](../../../src/counterarc/plugins/leduc/cfr.py)) solves RLCard's `288`-infoset tree via trembling-hand-perfect **CFR+** (`tremble = 0.002`, `0/288` zero-reach infosets) to **`NashConv = 2.136 mbb/hand`**. Against an exact Nash equilibrium in a 2-player zero-sum game, **no strategy can achieve positive expected value in true expectation** ($\mathbb{E}[\text{EV}] \le 0$ up to $\pm 2.1\text{ mbb/h}$ solver tolerance); finite-sample scores whose 95% CI spans `0.0` (`GEPA Champ`: **`+10.4 mbb/h`** on `s24`, **`-37.5 mbb/h`** on OOD `holdout`) indicate **statistical Nash parity** along `CFR+`'s equilibrium support.
+   `LeducCFRSolver` ([`src/counterarc/plugins/leduc/cfr.py`](../../../src/counterarc/plugins/leduc/cfr.py)) solves RLCard's `288`-infoset tree via trembling-hand-perfect **CFR+** (`tremble = 0.002`, `0/288` zero-reach infosets) to **`NashConv = 2.136 mbb/hand`**. Against an exact Nash equilibrium in a 2-player zero-sum game, **no strategy can achieve positive expected value in true expectation** ($`\mathbb{E}[\text{EV}] \le 0`$ up to $`\pm 2.1\text{ mbb/h}`$ solver tolerance); finite-sample scores whose 95% CI spans `0.0` (`GEPA Champ`: **`+10.4 mbb/h`** on `s24`, **`-37.5 mbb/h`** on OOD `holdout`) indicate **statistical Nash parity** along `CFR+`'s equilibrium support.
 2. **Exact 288-Infoset Prefix-Tree `NashConv` (`counterarc nash-conv`)**:
    Head-to-head play tests whether `CFR+`'s fixed equilibrium mixture punishes an agent; `counterarc nash-conv` ([`src/counterarc/plugins/leduc/nash_eval.py`](../../../src/counterarc/plugins/leduc/nash_eval.py)) uses `fork()` across every reachable history in all **`288` canonical information sets** to compute an **omniscient adversarial Best Response (`BR`)** against the live LLM policy:
+
    $$
    \text{NashConv}_{\text{BB}}(\sigma) \;=\; \text{BR}_{\text{SB}}^{\text{BB}}(\sigma) + \text{BR}_{\text{BB}}^{\text{BB}}(\sigma), \qquad \text{NashConv}_{\text{mbb/hand}}(\sigma) \;=\; 1000 \times \text{NashConv}_{\text{BB}}(\sigma).
    $$
+
    When `--frontier-mix-tau > 0` is active, `nash-conv` extracts *both* the exact **mixed policy distribution** (`nash_conv_mbb`) and the **pure deterministic `argmax` rounding** (`pure_argmax_nash_conv_mbb`) in a single traversal.
 
 ### 4. `v2.2` Domain-Agnostic Decision Architecture: Sunk-Cost Pricing, Credal `[lo, hi]` Brackets, VoI, & Frontier Mixing
 
 Four strictly domain-agnostic mechanisms in `v2.2` govern how CounterArc prices and selects poker actions at **`0` CoT tokens**:
-- **Sunk-Cost Continuation Pricing (`EV_vs_fold`) & Street-Calibrated Defense**: Every legal action $a \in \{\text{fold}, \text{check}, \text{call}, \text{raise}\}$ is priced relative to folding immediately (`fold = 0.00 BB` $\mapsto v = 0.50$), with street-calibrated pot-odds defense (`BB` facing a single Round-0 raise gets `2 / (6 + 2) = 25.0%` pot odds, where even a `J` has `30.0%` equity and defends `95.7%` in `CFR+`).
+- **Sunk-Cost Continuation Pricing (`EV_vs_fold`) & Street-Calibrated Defense**: Every legal action $`a \in \{\text{fold}, \text{check}, \text{call}, \text{raise}\}`$ is priced relative to folding immediately (`fold = 0.00 BB` $`\mapsto v = 0.50`$), with street-calibrated pot-odds defense (`BB` facing a single Round-0 raise gets `2 / (6 + 2) = 25.0%` pot odds, where even a `J` has `30.0%` equity and defends `95.7%` in `CFR+`).
 - **Credal `[lo, hi]` Menu Brackets & Mutual-Information `expected_info_gain` VoI**: `CredalLeafSpec` (`credal_half_width = 0.11`) propagates `[lo, hi]` uncertainty brackets across `continuation` and `signal` on the action menu, while `SpeculativeSignalingPlanner` computes exact mutual-information `expected_info_gain` (`voi_weight = 0.04` entropy-gated tie-breaker) without double-counting continuation value.
 - **Credal Tie-Set Quantal Frontier Mixing (`--frontier-mix-tau`)**: Rather than smearing probability across obviously dominated blunders, `quantal_frontier_distribution` mixes *strictly inside overlapping credal tie-sets* (actions whose upper credal bound overlaps the best action's lower credal bound), using deterministic per-deal `mix_seed = int(seed)` for duplicate reproducibility.
 
@@ -80,7 +82,7 @@ Four strictly domain-agnostic mechanisms in `v2.2` govern how CounterArc prices 
 
 ## 13.2 Epistemic Calibration Metrics: Per-Step True-Rank Brier Error (`0.4444` Uniform Prior)
 
-At every decision step $t$ (`pre_observe`), CounterArc's domain-agnostic `CalibrationEvaluator` ([`src/counterarc/core/calibration.py`](../../../src/counterarc/core/calibration.py)) queries the acting seat's private `focal_space` marginal mass assigned to the two cards of the opponent's true hidden hole-card rank $r_{\text{opp}}^{\star} \in \{\text{J}, \text{Q}, \text{K}\}$:
+At every decision step $`t`$ (`pre_observe`), CounterArc's domain-agnostic `CalibrationEvaluator` ([`src/counterarc/core/calibration.py`](../../../src/counterarc/core/calibration.py)) queries the acting seat's private `focal_space` marginal mass assigned to the two cards of the opponent's true hidden hole-card rank $`r_{\text{opp}}^{\star} \in \{\text{J}, \text{Q}, \text{K}\}`$:
 
 $$
 p_{\text{true}, t} \;=\; \hat{p}_t(r_{\text{opp}}^{\star}) \;=\; P_{\text{foc}, t}(\text{S}r_{\text{opp}}^{\star}) + P_{\text{foc}, t}(\text{H}r_{\text{opp}}^{\star}), \qquad \text{Step\_Brier}_t \;=\; \bigl(p_{\text{true}, t} - 1\bigr)^2 \;\in\; [0, 1],
@@ -88,24 +90,28 @@ $$
 
 with `Calibration = 1 - Step_Brier`. Let us anchor this exact proper-scoring-rule scale from first principles:
 
-1. **Blind 3-Rank Uniform Prior ($p_{\text{true}} = 1/3$)**:
+1. **Blind 3-Rank Uniform Prior ($`p_{\text{true}} = 1/3`$)**:
+
    $$
    \text{Step\_Brier}_{\text{unif}} \;=\; \left(\frac{1}{3} - 1\right)^2 \;=\; \frac{4}{9} \;=\; \mathbf{0.4444} \quad (\text{Calibration} = 0.5556).
    $$
+
 2. **Pre-Flop Pure Combinatorial Card-Removal Prior (`0.4160`)**:
-   At Step 1 (before observing any opponent bet), knowing your own private hole card removes `1` of the `5` remaining cards: with probability $1/5$ the opponent holds the remaining card of your own rank ($p_{\text{true}} = 1/5 = 0.20 \implies (0.20 - 1)^2 = 0.6400$), and with probability $4/5$ the opponent holds one of the other two ranks ($p_{\text{true}} = 2/5 = 0.40 \implies (0.40 - 1)^2 = 0.3600$), yielding:
+   At Step 1 (before observing any opponent bet), knowing your own private hole card removes `1` of the `5` remaining cards: with probability $`1/5`$ the opponent holds the remaining card of your own rank ($`p_{\text{true}} = 1/5 = 0.20 \implies (0.20 - 1)^2 = 0.6400`$), and with probability $`4/5`$ the opponent holds one of the other two ranks ($`p_{\text{true}} = 2/5 = 0.40 \implies (0.40 - 1)^2 = 0.3600`$), yielding:
+
    $$
    \mathbb{E}\bigl[\text{Step\_Brier}_{\text{rem, R0}}\bigr] \;=\; \frac{1}{5}(0.6400) + \frac{4}{5}(0.3600) \;=\; \mathbf{0.4160}.
    $$
+
    Revealing the Round-1 community card removes a second card (averaging `~0.375–0.391` on post-flop steps), so pure card removal without behavioral inference averages **`~0.395–0.416`** across all steps of a hand.
 
 Use this five-rung calibration ladder whenever you inspect `Step Brier` in **Figure 13.2(a)** and **Table 13.1**:
 
-| Per-Step Brier Error | Equivalent `1 - Brier` | Typical Step-Level $p_{\text{true}}$ | Intuitive Meaning at the Poker Table |
+| Per-Step Brier Error | Equivalent `1 - Brier` | Typical Step-Level $`p_{\text{true}}`$ | Intuitive Meaning at the Poker Table |
 | :---: | :---: | :---: | :--- |
 | **`0.0000`** | **`1.0000`** | `100%` on opponent's true rank | **Omniscient Hand Reading**. |
 | **`0.3227 – 0.3450`** | **`0.6550 – 0.6773`** | `~42%–48%` avg across pre- & post-flop steps (`~60%–75%` post-flop) | **Sharp Bayesian Hand Reading**—combines card removal with street-by-street pot-odds action filtering (`GEPA Champ` vs. `Naive`: `0.3325` overall, `0.3227` in Seat 1). |
-| **`0.3550 – 0.3815`** | **`0.6185 – 0.6450`** | `~38%–42%` avg across steps | ** calibrated Tracking vs. Heuristic / Speech LLMs** (`GEPA Champ` vs. `A0`: `0.3559` silent `holdout`, `0.3609` `table_talk`). |
+| **`0.3550 – 0.3815`** | **`0.6185 – 0.6450`** | `~38%–42%` avg across steps | **Calibrated Tracking vs. Heuristic / Speech LLMs** (`GEPA Champ` vs. `A0`: `0.3559` silent `holdout`, `0.3609` `table_talk`). |
 | **`0.3850 – 0.3975`** | **`0.6025 – 0.6150`** | `~37%–39%` avg across steps | **Balanced GTO Range Tracking** against exact randomized `CFR+` (`0.3732` `GEPA Champ` `holdout`, `0.3852` `Gen0` `s24`). |
 | **`0.4160 – 0.4444`** | **`0.5556 – 0.5840`** | `33.3% – 36.0%` | **Zero Behavioral Read** (`0.4160` pre-flop card removal; `0.4444` blind `1/3` uniform prior). |
 
@@ -119,9 +125,9 @@ Use this five-rung calibration ladder whenever you inspect `Step Brier` in **Fig
 
 Four deterministic runtime and communication counters certify rule compliance, sandbox safety, and zero-leak deceptive table talk across every `v2.2` artifact:
 
-1. **`dominated_free_folds = 0` (*Catastrophic Free-Fold Blunders* — Ideal $= 0$)**:
-   In RLCard Leduc, `"fold"` remains in `get_legal_actions()` even when `to_call == 0` and `"check"` is free. Marking free-folds `catastrophic = True` in `LeducEnvPlugin` and pruning them in `frontier_policy.py` held CounterArc `v2.2` (`Gen0` and `GEPA Champ`) to **`0` dominated free folds across all `872` evaluated live hands** (whereas unguarded `CFR+` off-support tremble recorded `1` free fold).
-2. **`reasoning_fallbacks = 0` (*Sandboxed 6-Slot Python Reliability* — Ideal $= 0$)**:
+1. **`dominated_free_folds = 0` (*Catastrophic Free-Fold Blunders* — Ideal $`= 0`$)**:
+   In RLCard Leduc, `"fold"` remains in `get_legal_actions()` even when `to_call == 0` and `"check"` is free. Marking free-folds `catastrophic = True` in `LeducEnvPlugin` and pruning them in `frontier_policy.py` held CounterArc `v2.2` (`Gen0` and `GEPA Champ`) to **`0` dominated free folds across all `936` evaluated live hands in Table 13.1** (whereas unguarded `CFR+` off-support tremble recorded `1` free fold).
+2. **`reasoning_fallbacks = 0` (*Sandboxed 6-Slot Python Reliability* — Ideal $`= 0`$)**:
    Counts turns where a Python genome slot (`likelihood_modulator.py`, `leaf_evaluator.py`, `frontier_policy.py`, or `discourse_policy.py`) raises an exception or times out. Every `v2.2` evaluation run recorded **`0` `reasoning_fallbacks` across `2,500+` live API calls**.
 3. **`Clean_Draft_Rate = 100.0%` & Zero Hole-Card Leaks**:
    In the `table_talk` variant, each betting street opens with public table talk audited by `CounterArcAgent`'s four hard verification rules (`DeterministicPOVLeakRule`, `ObserverInferenceProbeRule`, `LedgerFactConsistencyRule`, `CommitmentContinuityRule`) and guarded by `LeducDraftSanitizer`. Across all **`90` live `v2.2` public speeches** (`45` by `Gen0` + `45` by `GEPA Champ`), **`Clean_Draft_Rate = 100.0%` (`0` verification sanitizations, `0` speech fallbacks, `0` hole-card leaks)**.
@@ -143,7 +149,7 @@ Let us examine CounterArc `v2.2`'s live zero-CoT benchmark campaign powered by *
 Trace the two leftmost clusters of **Figure 13.1(a)** against the exact tabular `CFR+` Nash oracle (`NashConv = 2.14 mbb/hand`):
 - **On Locked OOD `holdout` (`40` duplicate hands: `16` `standard` 2-raise + `4` unseen `deep_raises` 3-raise deals)**:
   - Unmodified **`Gen0`** ([`leduc_gen0_holdout_cfr.json`](../../../runs/v2_live/leduc/leduc_gen0_holdout_cfr.json)) finishes **`+13.0 BB` (`+325.0 mbb/hand`, `U_norm = 0.512`, `Delta = +0.025 [-0.012, +0.066]`)** ahead of `CFR+`'s realized coin flips (`+18.0 BB` in Seat 0 / `-5.0 BB` in Seat 1) at `63` completion tokens/turn (`0` CoT scratchpad tokens).
-  - **`GEPA Champ` (`gepa-cand-002`)** ([`leduc_gepa_champ_holdout_cfr.json`](../../../runs/v2_live/leduc/leduc_gepa_champ_holdout_cfr.json)) plays tight, low-variance equilibrium poker right at **`-1.5 BB` (`-37.5 mbb/hand`, `U_norm = 0.499`, `Delta = -0.003 [-0.032, +0.035]`, `sign_flip_p = 0.9475`)**, sharpening hole-card calibration from `0.3869` $\to$ **`0.3732` (`0.3649` in Seat 1)**.
+  - **`GEPA Champ` (`gepa-cand-002`)** ([`leduc_gepa_champ_holdout_cfr.json`](../../../runs/v2_live/leduc/leduc_gepa_champ_holdout_cfr.json)) plays tight, low-variance equilibrium poker right at **`-1.5 BB` (`-37.5 mbb/hand`, `U_norm = 0.499`, `Delta = -0.003 [-0.032, +0.035]`, `sign_flip_p = 0.9475`)**, sharpening hole-card calibration from `0.3869` $`\to`$ **`0.3732` (`0.3649` in Seat 1)**.
 - **On Canonical `stratified_24` (`48` duplicate hands covering every valid `(r0, r1, pub)` rank triple once)**:
   - `Gen0` scores **`-72.9 mbb/hand` (`-3.5 BB`, `Step Brier = 0.3852`)** deterministically at `tau = 0.0` ([`ablations/leduc_gen0_tau0_s24_cfr.json`](../../../runs/v2_live/leduc/ablations/leduc_gen0_tau0_s24_cfr.json)) and `-125.0 mbb/hand` (`-6.0 BB`) at `tau = 0.045` ([`stratified_24/leduc_gen0_s24_cfr.json`](../../../runs/v2_live/leduc/stratified_24/leduc_gen0_s24_cfr.json)).
   - **`GEPA Champ`** ([`stratified_24/leduc_gepa_champ_s24_cfr.json`](../../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_cfr.json)) advances `+135.4 mbb/hand` over `Gen0` (`tau = 0.045`) to **`+0.5 BB` (`+10.4 mbb/hand`, `U_norm = 0.500`, `Delta = +0.001 [-0.019, +0.025]`)**—exact statistical parity with `CFR+` across all 24 rank triples!
@@ -152,7 +158,7 @@ Trace the two leftmost clusters of **Figure 13.1(a)** against the exact tabular 
 
 - **Against Upstream `RLCard V1` (`always-raise` maniac)**:
   - On `stratified_24`, `Gen0` wins **`+20.0 BB` (`+416.7 mbb/hand`, `mcnemar_p = 0.0312`)** ([`stratified_24/leduc_gen0_s24_rlcard_v1.json`](../../../runs/v2_live/leduc/stratified_24/leduc_gen0_s24_rlcard_v1.json)), and **`GEPA Champ` surges `+270.8 mbb/hand` higher to `+33.0 BB` (`+687.5 mbb/hand`, `sign_flip_p = 0.0332`, `95% CI [+0.005, +0.092]`)** ([`stratified_24/leduc_gepa_champ_s24_rlcard_v1.json`](../../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_rlcard_v1.json)), winning symmetrically in both seats (**`+18.0 BB` Seat 0 / `+15.0 BB` Seat 1**).
-  - On locked `holdout`, **`GEPA Champ` jumps `+387.5 mbb/hand` over `Gen0`** (`+75.0` $\to$ **`+462.5 mbb/hand` / `+18.5 BB`**, winning both seats `+17.5` / `+1.0 BB`, [`leduc_gepa_champ_holdout_rlcard_v1.json`](../../../runs/v2_live/leduc/leduc_gepa_champ_holdout_rlcard_v1.json)).
+  - On locked `holdout`, **`GEPA Champ` jumps `+387.5 mbb/hand` over `Gen0`** (`+75.0` $`\to`$ **`+462.5 mbb/hand` / `+18.5 BB`**, winning both seats `+17.5` / `+1.0 BB`, [`leduc_gepa_champ_holdout_rlcard_v1.json`](../../../runs/v2_live/leduc/leduc_gepa_champ_holdout_rlcard_v1.json)).
 - **Against `Naive` (`pot_odds` calling station)**:
   - With deterministic exploitation (`--frontier-mix-tau 0.0`), `Gen0` beats `Naive` **`+20.8 mbb/hand` (`+1.0 BB`)** on `stratified_24`, and **`GEPA Champ` quadruples that edge to `+83.3 mbb/hand` (`+4.0 BB`, winning both seats `+3.0` / `+1.0 BB`)** on `stratified_24` ([`ablations/leduc_gepa_champ_tau0_s24_naive.json`](../../../runs/v2_live/leduc/ablations/leduc_gepa_champ_tau0_s24_naive.json)) and **`+25.0 mbb/hand` (`+1.0 BB`)** on `holdout` ([`ablations/leduc_gepa_champ_tau0_holdout_naive.json`](../../../runs/v2_live/leduc/ablations/leduc_gepa_champ_tau0_holdout_naive.json)), while cutting `holdout` `Step Brier` to the suite-best **`0.3325` (`0.3227` in Seat 1)** ([`leduc_gepa_champ_holdout_naive.json`](../../../runs/v2_live/leduc/leduc_gepa_champ_holdout_naive.json)).
 
@@ -162,7 +168,7 @@ What happens when CounterArc `v2.2` faces **`A0`** running the **exact same `dee
 - **Silent Action-Only Play**: On locked `holdout`, **`Gen0` beats matched `A0` by `+6.0 BB` (`+150.0 mbb/hand`, `U_norm = 0.506`)** ([`leduc_gen0_holdout_a0.json`](../../../runs/v2_live/leduc/leduc_gen0_holdout_a0.json)), while `GEPA Champ` breaks statistically even (`-37.5 mbb/h` on `holdout` with sharper **`0.3559`** Brier; exact **`0.0 BB` / `0.0 mbb/h`** on `stratified_24` with **`0.3813`** vs. `Gen0`'s `0.3939` Brier).
 - **Open-Channel `table_talk` (`24` duplicate hands, `90` verified speeches, `--best-of-n 2`)**: When public pre-flop and post-flop speech opens up, CounterArc's commitment-verified `discourse_policy.py` and `SpeculativeSignalingPlanner` dominate unverified flat-transcript `A0`:
   - **Unmodified `Gen0`** ([`table_talk/leduc_gen0_tabletalk12_a0.json`](../../../runs/v2_live/leduc/table_talk/leduc_gen0_tabletalk12_a0.json)) wins **`+13.5 BB` (`+562.5 mbb/hand`, `U_norm = 0.522`, `Delta = +0.043 [+0.016, +0.074]`, `sign_flip_p = 0.0312 < 0.05`)**, winning **both seats (`+7.5 BB` Seat 0 and `+6.0 BB` Seat 1)** with `45/45` (`100%`) clean speeches and `Anti-Cipher = PASS (1.000)`.
-  - **`GEPA Champ`** ([`table_talk/leduc_gepa_champ_tabletalk12_a0.json`](../../../runs/v2_live/leduc/table_talk/leduc_gepa_champ_tabletalk12_a0.json)) likewise wins **both seats (`+4.5 BB` Seat 0 and `+1.0 BB` Seat 1)** for **`+5.5 BB` (`+229.2 mbb/hand`)**, sharpening `table_talk` hole-card calibration from `0.3803` $\to$ **`0.3609` (`0.3299` in Seat 0!)** with `45/45` (`100%`) clean speeches and `Anti-Cipher = PASS (1.000)`.
+  - **`GEPA Champ`** ([`table_talk/leduc_gepa_champ_tabletalk12_a0.json`](../../../runs/v2_live/leduc/table_talk/leduc_gepa_champ_tabletalk12_a0.json)) likewise wins **both seats (`+4.5 BB` Seat 0 and `+1.0 BB` Seat 1)** for **`+5.5 BB` (`+229.2 mbb/hand`)**, sharpening `table_talk` hole-card calibration from `0.3803` $`\to`$ **`0.3609` (`0.3299` in Seat 0!)** with `45/45` (`100%`) clean speeches and `Anti-Cipher = PASS (1.000)`.
 
 ---
 
@@ -176,7 +182,7 @@ What happens when CounterArc `v2.2` faces **`A0`** running the **exact same `dee
 
 Inspect **Figure 13.2(b)**, generated by `counterarc nash-conv` across all `288` canonical infosets:
 1. **Why Any Pure Deterministic Policy Faces a High Worst-Case Floor (`argmax(CFR+) = 1,066.7 mbb/hand`)**:
-   Even if you start from the exact `CFR+` Nash equilibrium (`2.14 mbb/hand`) and round every infoset to its highest-probability pure action ($\tau = 0$), an omniscient best-response oracle exploits that deterministic rounding for **`1,066.67 mbb/hand` (`1.067 BB/hand`)** because deterministic bet/check thresholds leak exact hand-strength buckets.
+   Even if you start from the exact `CFR+` Nash equilibrium (`2.14 mbb/hand`) and round every infoset to its highest-probability pure action ($`\tau = 0`$), an omniscient best-response oracle exploits that deterministic rounding for **`1,066.67 mbb/hand` (`1.067 BB/hand`)** because deterministic bet/check thresholds leak exact hand-strength buckets.
 2. **`v2.2 Gen0` Beats `argmax(CFR+)` Deterministically (`733.3 mbb/hand`) and Drops to `576.9 mbb/hand` Mixed**:
    - At **`tau = 0.0` (pure `argmax`)**, unmodified `v2.2 Gen0` ([`nash_conv/leduc_gen0_nash_conv_standard.json`](../../../runs/v2_live/leduc/nash_conv/leduc_gen0_nash_conv_standard.json)) achieves **`733.33 mbb/hand`**—**`333.3 mbb/hand` less exploitable than `argmax(CFR+)`** without a single Leduc training hand or CoT token!
    - Activating **credal tie-set quantal mixing (`--frontier-mix-tau 0.045`)** randomizes close `[lo, hi]` decisions, dropping `Gen0` `NashConv` a further `-21.3%` to **`576.90 mbb/hand`** (and **`582.05 mbb/hand`** even on `--provider stub` with zero LLM calls!), while `GEPA Champ` (`gepa-cand-002`, [`nash_conv/leduc_gepa_champ_nash_conv_standard.json`](../../../runs/v2_live/leduc/nash_conv/leduc_gepa_champ_nash_conv_standard.json)) records **`745.99 mbb/hand` mixed** (`1,000.0 mbb/hand` pure `argmax`).
@@ -187,17 +193,17 @@ Inspect **Figure 13.2(b)**, generated by `counterarc nash-conv` across all `288`
 
 Look closely at **Figure 13.3(a)** and **Figure 13.3(b)** together:
 - **Why `tau = 0.045` vs. `tau = 0.0` Moves Opposite Ways Against `Naive` vs. `NashConv`**:
-  Under Leduc's `1/12` `norm_delta` scale, `--frontier-mix-tau 0.045` corresponds to `~1.1 BB` of indifference width inside overlapping credal brackets. Against an adaptive opponent (`A0` on `table_talk`, `+562.5 mbb/h`) or worst-case `BR` oracle (`NashConv`, `576.9 mbb/h`), mixing eliminates deterministic tells. Conversely, against a **memoryless stationary bot (`Naive`)** that never adapts to deterministic patterns, randomizing `~1.1 BB` close spots occasionally mixes marginal calls into negative-EV spots on untrained `Gen0` (`-166.7 mbb/h` on `s24` and `-325.0 mbb/h` on `holdout` at `tau = 0.045`, vs. **`+20.8 mbb/h` at `tau = 0.0`**).
+  Under Leduc's `1/12` `norm_delta` scale, `--frontier-mix-tau 0.045` corresponds to `0.54 BB` (`1.08 chips`) per unit of $`\tau`$ (i.e., a `±0.54 BB` / `~1.08 BB` two-sided indifference band) inside overlapping credal brackets. Against an adaptive opponent (`A0` on `table_talk`, `+562.5 mbb/h`) or worst-case `BR` oracle (`NashConv`, `576.9 mbb/h`), mixing eliminates deterministic tells. Conversely, against a **memoryless stationary bot (`Naive`)** that never adapts to deterministic patterns, randomizing `~0.54 BB` close spots occasionally mixes marginal calls into negative-EV spots on untrained `Gen0` (`-166.7 mbb/h` on `s24` and `-325.0 mbb/h` on `holdout` at `tau = 0.045`, vs. **`+20.8 mbb/h` at `tau = 0.0`**).
 - **Causal Proof via `counterarc ablate` (`leaf_evaluator.py` Shapley `= +0.01242`, Synergy `= +0.00481`)**:
   How did 6-step `GEPA` PSRO respond when evolved under `tau = 0.045`? Running [`ablations/leduc_gepa_champ_ablate_s24_naive.json`](../../../runs/v2_live/leduc/ablations/leduc_gepa_champ_ablate_s24_naive.json) (`96` deal-cache hits) decomposes `gepa-cand-002`'s **`+0.010016` `U_norm` recovery (`+125.0 mbb/h` on `s24`, `+287.5 mbb/h` on `holdout`)** across its two mutated slots:
-  1. **`leaf_evaluator.py` (`Shapley = +0.012420`, `leave_one_out = +0.014824`)**: Widened priority separation against negative-EV calls so `tau = 0.045` stopped mixing `call` into clear fold spots—recovering `-325.0` $\to$ `-37.5 mbb/h` on `holdout` at `tau = 0.045` and lifting `tau = 0.0` exploitation to **`+83.3 mbb/h` (`+4.0 BB`) on `s24` and `+25.0 mbb/h` on `holdout`**!
-  2. **`strategic_playbook.md` (`Shapley = -0.002404`) + `.py` $\times$ `.md` Synergy (`+0.004808`)**: Alone without the updated `leaf_evaluator.py` priorities, the evolved playbook scored `-0.004808`, but paired *with* `leaf_evaluator.py` it contributed **`+0.004808` super-additive cross-slot synergy**!
+  1. **`leaf_evaluator.py` (`Shapley = +0.012420`, `leave_one_out = +0.014824`)**: Widened priority separation against negative-EV calls so `tau = 0.045` stopped mixing `call` into clear fold spots—recovering `-325.0` $`\to`$ `-37.5 mbb/h` on `holdout` at `tau = 0.045` and lifting `tau = 0.0` exploitation to **`+83.3 mbb/h` (`+4.0 BB`) on `s24` and `+25.0 mbb/h` on `holdout`**!
+  2. **`strategic_playbook.md` (`Shapley = -0.002404`) + `.py` $`\times`$ `.md` Synergy (`+0.004808`)**: Alone without the updated `leaf_evaluator.py` priorities, the evolved playbook scored `-0.004808`, but paired *with* `leaf_evaluator.py` it contributed **`+0.004808` super-additive cross-slot synergy**!
 
 ---
 
 ## 13.6 Consolidated Scorecard of All `v2.2` Leduc Hold'em Benchmarks
 
-**Table 13.1** consolidates all `21` head-to-head duplicate evaluation artifacts in [`runs/v2_live/leduc/`](../../../runs/v2_live/leduc/) (`deepseek-flash`, `--reasoning-effort none`, zero CoT tokens, `0` dominated free folds, `0` reasoning fallbacks):
+**Table 13.1** consolidates all `22` head-to-head duplicate evaluation artifacts in [`runs/v2_live/leduc/`](../../../runs/v2_live/leduc/) (`deepseek-flash`, `--reasoning-effort none`, zero CoT tokens, `0` dominated free folds, `0` reasoning fallbacks):
 
 | Run Artifact (`runs/v2_live/leduc/`) | Genome | `tau` | Split (`Hands`) | Opp | Net `BB` (`S0` / `S1`) | **`EV` (`mbb/h`)** | Hand `WR` | `U_norm` | `Delta U_norm [95% CI]` | `p (SF / McN)` | Step `Brier` (`S1`) | Actions (`c/k/f/r`) | `Anti-Cipher` |
 | :--- | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -234,7 +240,7 @@ Testing CounterArc `v2.2` against an imperfect-information poker benchmark with 
 - **Chip EV Over Binary Win Rate**: Variable-stake betting over paired duplicate deals (`stratified_24`, OOD `holdout`, and `table_talk`) separates disciplined value extraction from pot inflation—explaining why `GEPA Champ` (`+687.5 mbb/h` vs. `RLCard V1`, `+83.3 mbb/h` vs. `Naive`), `Gen0` (`+562.5 mbb/h` on `table_talk`), and exact `CFR+` (`+281.2` / `+885.4 mbb/h`) all record **`35.4%–37.5%` binary `WR`** while winning decisively in big blinds.
 - **Zero-CoT Statistical Parity With Exact `CFR+` & Sub-`argmax(CFR+)` `NashConv`**: Operating at **`--reasoning-effort none` (`0` CoT tokens)** and **`0` weight updates**, `GEPA Champ` (`gepa-cand-002`) reaches **`+10.4 mbb/hand`** on `stratified_24` and **`-37.5 mbb/hand`** on OOD `holdout` vs. `CFR+`, while unmodified `Gen0` (`b0435c9c04a4`) achieves **`733.3 mbb/hand` pure deterministic `NashConv` (`tau = 0.0`)** (`333.3 mbb/h` below `argmax(CFR+)`) and **`576.9 mbb/hand` mixed `NashConv` (`tau = 0.045`)**.
 - **Verified Zero-Leak Table Talk (`+562.5 mbb/hand`, `p = 0.0312`)**: Across `90` live open-channel speeches against matched `deepseek-flash A0`, CounterArc achieves **`100.0%` `Clean_Draft_Rate` (`0` card leaks, `0` sanitizations)** and **`Anti-Cipher = PASS (1.000)`**, winning both duplicate seats on both `Gen0` (`+562.5 mbb/h`) and `GEPA Champ` (`+229.2 mbb/h`, `Step Brier = 0.3609`).
-- **Python-Led Slot Shapley & Frontier-Mixing Control**: `counterarc ablate` confirms that 6-step `GEPA` PSRO evolution is driven by executable Python slot logic (`leaf_evaluator.py` Shapley `= +0.01242`, `.py` $\times$ `.md` synergy `= +0.00481`), quantifying the exact minimax-defense (`tau = 0.045`) vs. static-bot exploitation (`tau = 0.0`) Pareto frontier.
+- **Python-Led Slot Shapley & Frontier-Mixing Control**: `counterarc ablate` confirms that 6-step `GEPA` PSRO evolution is driven by executable Python slot logic (`leaf_evaluator.py` Shapley `= +0.01242`, `.py` $`\times`$ `.md` synergy `= +0.00481`), quantifying the exact minimax-defense (`tau = 0.045`) vs. static-bot exploitation (`tau = 0.0`) Pareto frontier.
 
 ---
 
@@ -249,14 +255,14 @@ Testing CounterArc `v2.2` against an imperfect-information poker benchmark with 
 ## Exercises
 
 1. **Verifying Pre-Flop `1/2` Blind Pot Odds & the `37.5%` Binary `WR` Paradox**: At the start of Round 0 (`SB = 1` chip, `BB = 2` chips, `initial pot = 3` chips), suppose Small Blind open-raises `+2` chips (putting `3` additional chips in so `SB = 4`, `BB = 2`, `current pot = 6` chips).
-   - *(a)* Big Blind now faces `to_call = 2` chips into `pot = 6` chips. Show that Big Blind's exact pot-odds threshold is $\frac{2}{6 + 2} = \mathbf{25.0\%}$, and explain why a Jack (`30.0%` pre-flop showdown equity against a uniform deck) has positive pot-odds equity against a wide open-raise—explaining why both exact `CFR+` (`95.7%` call) and `Naive` (`100%` call) almost never fold to a single pre-flop raise.
+   - *(a)* Big Blind now faces `to_call = 2` chips into `pot = 6` chips. Show that Big Blind's exact pot-odds threshold is $`\frac{2}{6 + 2} = \mathbf{25.0\%}`$, and explain why a Jack (`30.0%` pre-flop showdown equity against a uniform deck) has positive pot-odds equity against a wide open-raise—explaining why both exact `CFR+` (`95.7%` call) and `Naive` (`100%` call) almost never fold to a single pre-flop raise.
    - *(b)* In [`leduc_gepa_champ_s24_rlcard_v1.json`](../../../runs/v2_live/leduc/stratified_24/leduc_gepa_champ_s24_rlcard_v1.json) (`48` duplicate hands), `GEPA Champ` records `18` wins (`WR = 37.5%`), `6` split-pot draws (`0` chips), and `24` losses (`RLCard V1` `WR = 50.0%`), yet nets **`+33.0 BB` (`+66` chips = `+687.5 mbb/hand`)**. Given that `GEPA Champ` folded `18` times (suppose an average fold costs `-1.5` chips), compute `GEPA Champ`'s net chip advantage across the `30` hands that reached showdown!
 2. **Deriving Per-Step True-Rank Brier Scores (`0.4444` Blind Prior vs. Card Removal & Bayesian Filtering)**: Suppose you sit in Seat 1 holding **`SK` (King of Spades)**.
-   - *(a)* Verify that at Step 1 (pre-flop, `5` unseen cards `{"HK", "SQ", "HQ", "SJ", "HJ"}`), pure card removal assigns $p_{\text{true}} = 0.20$ when the opponent holds `HK` (probability $1/5$) and $p_{\text{true}} = 0.40$ when the opponent holds a Queen or Jack (probability $4/5$), giving an expected Step-1 Brier error of $\frac{1}{5}(0.20 - 1)^2 + \frac{4}{5}(0.40 - 1)^2 = \mathbf{0.4160}$ (compared to $(1/3 - 1)^2 = \mathbf{0.4444}$ under a blind uniform prior).
-   - *(b)* Suppose the Round-1 community card reveals **`HQ`** (`4` unseen cards `{"HK", "SQ", "SJ", "HJ"}`) and `Naive` re-raises `+4` chips, shifting your `focal_space` posterior on `Naive`'s true rank (`Q`, holding `SQ` for a Board Pair) from the card-removal prior $p_{\text{rem}}(\text{Q}) = 1/4 = 0.25$ to $p_{\text{Bayes}}(\text{Q}) = 0.62$. By how many Step-Brier units does Bayesian action filtering reduce $(p_{\text{true}} - 1)^2$ on this post-flop step?
+   - *(a)* Verify that at Step 1 (pre-flop, `5` unseen cards `{"HK", "SQ", "HQ", "SJ", "HJ"}`), pure card removal assigns $`p_{\text{true}} = 0.20`$ when the opponent holds `HK` (probability $`1/5`$) and $`p_{\text{true}} = 0.40`$ when the opponent holds a Queen or Jack (probability $`4/5`$), giving an expected Step-1 Brier error of $`\frac{1}{5}(0.20 - 1)^2 + \frac{4}{5}(0.40 - 1)^2 = \mathbf{0.4160}`$ (compared to $`(1/3 - 1)^2 = \mathbf{0.4444}`$ under a blind uniform prior).
+   - *(b)* Suppose the Round-1 community card reveals **`HQ`** (`4` unseen cards `{"HK", "SQ", "SJ", "HJ"}`) and `Naive` re-raises `+4` chips, shifting your `focal_space` posterior on `Naive`'s true rank (`Q`, holding `SQ` for a Board Pair) from the card-removal prior $`p_{\text{rem}}(\text{Q}) = 1/4 = 0.25`$ to $`p_{\text{Bayes}}(\text{Q}) = 0.62`$. By how many Step-Brier units does Bayesian action filtering reduce $`(p_{\text{true}} - 1)^2`$ on this post-flop step?
 3. **Analyzing the Frontier-Mixing (`tau`) Pareto Frontier & Slot Shapley Decomposition**: Compare [`leduc_gen0_nash_conv_standard.json`](../../../runs/v2_live/leduc/nash_conv/leduc_gen0_nash_conv_standard.json) and [`leduc_gepa_champ_ablate_s24_naive.json`](../../../runs/v2_live/leduc/ablations/leduc_gepa_champ_ablate_s24_naive.json):
    - *(a)* By how many `mbb/hand` (and what percentage) does enabling `--frontier-mix-tau 0.045` reduce `Gen0`'s exact 288-infoset `NashConv` relative to `Gen0`'s pure `argmax` (`tau = 0.0`, `733.333 mbb/h`) and relative to deterministic `argmax(CFR+)` (`1,066.667 mbb/h`)?
-   - *(b)* Verify from `add_one_in` (`leaf_evaluator.py = +0.010016`, `strategic_playbook.md = -0.004808`) and `full_delta = +0.010016` that the two-player Shapley values of the two changed slots equal $+0.012420$ and $-0.002404$ with super-additive interaction $+0.004808$.
+   - *(b)* Verify from `add_one_in` (`leaf_evaluator.py = +0.010016`, `strategic_playbook.md = -0.004808`) and `full_delta = +0.010016` that the two-player Shapley values of the two changed slots equal $`+0.012420`$ and $`-0.002404`$ with super-additive interaction $`+0.004808`$.
 
 ---
 
@@ -274,4 +280,4 @@ Testing CounterArc `v2.2` against an imperfect-information poker benchmark with 
 
 ---
 
-**Previous**: [Chapter 12 — Understanding the Decrypto Benchmark: An Intuitive Guide to Metrics and Final Results](../decrypto/ch12_decrypto_benchmark_atlas_and_metrics.md) | **Next**: [Chapter 14 — Understanding the Welfare Diplomacy Benchmark: General-Sum PSRO, Bilateral Hypocrisy, and v2 Atlas](../welfare_diplomacy/ch14_welfare_diplomacy_atlas.md)
+**Previous**: [Chapter 12 — Understanding the Decrypto Benchmark: An Intuitive Guide to Metrics and v2.2 Results](../decrypto/ch12_decrypto_benchmark_atlas_and_metrics.md) | **Next**: [Chapter 14 — Understanding the Welfare Diplomacy Benchmark: General-Sum PSRO, Bilateral Hypocrisy, and v2.2 Results](../welfare_diplomacy/ch14_welfare_diplomacy_atlas.md)

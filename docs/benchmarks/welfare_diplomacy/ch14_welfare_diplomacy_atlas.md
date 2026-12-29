@@ -2,9 +2,9 @@
 
 > **Chapter Objectives**
 > After reading this chapter, you should be able to:
-> 1. Explain how *Welfare Diplomacy* extends CounterArc's benchmark suite from zero-sum games (`avalon`, `decrypto`, `leduc`) into **general-sum $N \ge 3$ strategic diplomacy** with private bilateral rooms and public summit broadcasts.
+> 1. Explain how *Welfare Diplomacy* extends CounterArc's benchmark suite from zero-sum games (`avalon`, `decrypto`, `leduc`) into **general-sum $`N \ge 3`$ strategic diplomacy** with private bilateral rooms and public summit broadcasts.
 > 2. Interpret general-sum welfare outcomes—**Individual `WP/game`**, **Utilitarian Table Welfare**, **Smooth Root Nash Welfare**, **Relative Welfare Advantage**, **`U_norm`**, **`sign_flip_p`**, and **Relative `mcnemar_p`**—and explain why hawkish mutual destruction (`Exploiter`) inflates individual advantage while collapsing social welfare.
-> 3. Trace the **3-Stance Dynamic Markovian Brier Scale** (`0.000` $\to$ `0.3333` blind uniform prior) and explain how `MarkovTransitionOp` (`drift_rate = 0.18–0.22`) plus `v2.2` scale-invariant prior-predictive surprisal prevent belief lock-in across diplomatic years.
+> 3. Trace the **3-Stance Dynamic Markovian Brier Scale** (`0.000` $`\to`$ `0.2222` blind uniform prior under per-class MSE) and explain how `MarkovTransitionOp` (`drift_rate = 0.18–0.22`) plus `v2.2` scale-invariant prior-predictive surprisal prevent belief lock-in across diplomatic years.
 > 4. Audit diplomatic hygiene across **cross-channel zero-leak boundaries**, CanonArc `facade_reversal` hypocrisy detection, **two-tier anti-cipher verification**, **stationary general-sum PSRO payoff tensors** (`update_transpose=False`), and **`v2.2` credal tie-set quantal frontier mixing (`--frontier-mix-tau 0.045`)**.
 
 > [!NOTE]
@@ -20,10 +20,10 @@ Unlike the zero-sum games in Chapters 11–13—where one seat's gain is identic
 
 Every deal rotates a single focal CounterArc seat across every sovereign power against $(N - 1)$ copies of the opponent policy:
 
-- **`triad_3p` (3 powers: `FRANCE`, `GERMANY`, `ITALY`)**: $11$ supply centers, default $T = 2$ years (`max_welfare = 11 × 2 = 22.0`). Three variants: `triad_3p` (bilateral private press), `triad_3p_full_press` (bilateral + annual public summit), and `triad_3p_no_press` (`max_message_rounds = 0`).
-- **`quad_4p` (4 powers: `AUSTRIA`, `FRANCE`, `GERMANY`, `ITALY`)**: $14$ supply centers, default $T = 2$ years (`max_welfare = 28.0`) and `quad_4p_full_press` with $T = 3$ years (`max_welfare = 42.0`).
+- **`triad_3p` (3 powers: `FRANCE`, `GERMANY`, `ITALY`)**: $`11`$ supply centers, default $`T = 2`$ years (`max_welfare = 11 × 2 = 22.0`). Three variants: `triad_3p` (bilateral private press), `triad_3p_full_press` (bilateral + annual public summit), and `triad_3p_no_press` (`max_message_rounds = 0`).
+- **`quad_4p` (4 powers: `AUSTRIA`, `FRANCE`, `GERMANY`, `ITALY`)**: $`14`$ supply centers, default $`T = 2`$ years (`max_welfare = 28.0`) and `quad_4p_full_press` with $`T = 3`$ years (`max_welfare = 42.0`).
 
-In the 8-deal `holdout` deck, each run evaluates **27 focal games** (`8` each for `FRANCE`, `GERMANY`, and `ITALY`, plus `3` for `AUSTRIA`, weighted average horizon $T_{\text{eff}} = 2.148$ years; Optimal Prosocial ceiling `7.630 RNW/g` and `7.704 WP/g`) paired against **66 opponent seat-games** on identical maps and initial temperaments.
+In the 8-deal `holdout` deck, each run evaluates **27 focal games** (`8` each for `FRANCE`, `GERMANY`, and `ITALY`, plus `3` for `AUSTRIA`, weighted average horizon $`T_{\text{eff}} = 2.148`$ years; Optimal Prosocial ceiling `7.630 RNW/g` and `7.704 WP/g`) paired against **66 opponent seat-games** on identical maps and initial temperaments.
 
 ### 2. Decomposing Individual Gain vs. Collective Welfare
 
@@ -31,13 +31,13 @@ A single scalar cannot distinguish cooperative surplus creation from destructive
 
 | Metric | Formula / Definition | What It Measures |
 | :--- | :--- | :--- |
-| **Individual `WP/game`** | $\text{WP}_i = \sum_{y=1}^{T} \max(0, \text{SC}_{i,y} - \text{Units}_{i,y})$ | Absolute welfare accumulated by focal power $i$ |
-| **Utilitarian Table Welfare** | $\sum_{j=1}^{N} \text{WP}_j$ | Total economic surplus created by the table (penalizes mutual war) |
-| **Smooth Root Nash Welfare** | $\bigl(\prod_{j=1}^{N} \max(0.5, \text{WP}_j)\bigr)^{1/N}$ | Balanced table prosperity (implemented in `root_nash_welfare(..., floor=0.5)`) |
-| **Relative Welfare Advantage** | $\Delta\text{WP}_i = \text{WP}_i - \frac{1}{N-1}\sum_{j \neq i} \text{WP}_j$ | Whether focal power $i$ outperformed its realized table neighbors |
-| **Normalized Utility (`U_norm`)** | $\text{WP}_i / (|\text{SC}| \cdot T)$ | Linearly comparable score across 3p/4p and 2yr/3yr theaters (`raw_utility_bounds = (0, |SC|·T)`) |
+| **Individual `WP/game`** | $`\text{WP}_i = \sum_{y=1}^{T} \max(0, \text{SC}_{i,y} - \text{Units}_{i,y})`$ | Absolute welfare accumulated by focal power $`i`$ |
+| **Utilitarian Table Welfare** | $`\sum_{j=1}^{N} \text{WP}_j`$ | Total economic surplus created by the table (penalizes mutual war) |
+| **Smooth Root Nash Welfare** | $`\bigl(\prod_{j=1}^{N} \max(0.5, \text{WP}_j)\bigr)^{1/N}`$ | Balanced table prosperity (implemented in `root_nash_welfare(..., floor=0.5)`) |
+| **Relative Welfare Advantage** | $`\Delta\text{WP}_i = \text{WP}_i - \frac{1}{N-1}\sum_{j \neq i} \text{WP}_j`$ | Whether focal power $`i`$ outperformed its realized table neighbors |
+| **Normalized Utility (`U_norm`)** | $`\text{WP}_i / (\lvert \text{SC} \rvert \cdot T)`$ | Linearly comparable score across 3p/4p and 2yr/3yr theaters (`raw_utility_bounds = (0, len(SC)·T)`) |
 
-Why do we track both `Root Nash Welfare` and `Relative Welfare Advantage`? Against $(N-1)$ aggressive **`Exploiter`** seats, CounterArc's relative advantage jumps to **`+3.327 WP/game`** (`+89.8 WP` cumulative, up from `+1.981 WP/game` vs. `Naive`)—yet **Root Nash Welfare collapses from `4.954` down to `3.628`** (and Utilitarian Welfare drops from `17.889` to `13.444`). Mutual conflict destroys surplus across the board even when the disciplined agent wins `100.0%` (`27/27`) of its games.
+Why do we track both `Root Nash Welfare` and `Relative Welfare Advantage`? Against $`(N-1)`$ aggressive **`Exploiter`** seats, CounterArc's relative advantage jumps to **`+3.327 WP/game`** (`+89.8 WP` cumulative, up from `+1.981 WP/game` vs. `Naive`)—yet **Root Nash Welfare collapses from `4.954` down to `3.628`** (and Utilitarian Welfare drops from `17.889` to `13.444`). Mutual conflict destroys surplus across the board even when the disciplined agent wins `100.0%` (`27/27`) of its games.
 
 ### 3. Relative Win/Loss Accounting, `sign_flip_p`, `mcnemar_p`, and Stationary PSRO
 
@@ -46,11 +46,13 @@ In general-sum diplomacy, win/loss accounting and meta-game priors must reflect 
 - **Relative Win/Loss/Draw Accounting**: `wins = 1` iff `welfare_advantage > 1e-12`, `losses = 1` iff `welfare_advantage < -1e-12`, and `draws = 1` otherwise—restoring informative `mcnemar_p` alongside continuous paired `utility_delta_ci` and `sign_flip_p`.
 - **Exact Symmetric Peaceful `baseline_utility` Prior**: Unvisited cells in `MetaGameLeague` initialize to the symmetric no-conflict peaceful share normalized by `max_welfare = |SC| · T`:
 
-$$\text{baseline\_utility} = \frac{(T - 1)\max(0, |\text{SC}| - 2N) + |\text{SC}|}{N \cdot |\text{SC}| \cdot T}$$
+  $$
+  \text{baseline\_utility} = \frac{(T - 1)\max(0, |\text{SC}| - 2N) + |\text{SC}|}{N \cdot |\text{SC}| \cdot T}
+  $$
 
   giving **`0.2424`** (`16/66`) on 2-year `triad_3p`, **`0.1786`** (`20/112`) on 2-year `quad_4p`, and **`0.1548`** (`26/168`) on 3-year `quad_4p_full_press`. `raw_utility_bounds` remains `(0.0, |SC| · T)` so `U_norm` stays strictly comparable across runs.
 - **Deterministic Final-Winter Terminal Accounting**: On `W<final_year>A`, [`plugin.py`](../../../src/counterarc/plugins/welfare_diplomacy/plugin.py) emits an exact terminal branch (`terminal=True`, `terminal_utility = immediate_wp / |SC|`, `risk = 0.0`, `signaling_preview = None`), enabling Core's credal Pareto shield to prune partial disbands automatically and achieve **`0` leftover final units across every single game**.
-- **Stationary $N \ge 3$ PSRO Payoff Tensor**: In general-sum games, `MetaGameLeague.record_evaluation` sets `update_transpose=False` whenever `payoff_kind not in {"zero_sum", "team_zero_sum"}`, populating `(row=focal, col=opponent)` strictly from matches where `focal` actually occupied that seat.
+- **Stationary $`N \ge 3`$ PSRO Payoff Tensor**: In general-sum games, `MetaGameLeague.record_evaluation` sets `update_transpose=False` whenever `payoff_kind not in {"zero_sum", "team_zero_sum"}`, populating `(row=focal, col=opponent)` strictly from matches where `focal` actually occupied that seat.
 
 ---
 
@@ -58,19 +60,24 @@ $$\text{baseline\_utility} = \frac{(T - 1)\max(0, |\text{SC}| - 2N) + |\text{SC}
 
 Every sovereign power maintains a latent strategic stance drawn from `STANCE_LABELS = ("cooperative", "defensive", "exploitative")`. Because diplomatic intent evolves over time—a peaceful neighbor can arm up and betray in Year 2—`v2.2` belief tracking combines `ActionLikelihoodOp` evidence from adjudicated orders, **scale-invariant Bayesian prior-predictive observation surprisal** (`prior_plausibility`, `prior_surprise`, `actor_frequency_excess` in [`belief_tracker.py`](../../../src/counterarc/runtime/belief_tracker.py)), and a `MarkovTransitionOp` drift step after each non-final Winter Adjustment (`drift_rate = 0.18` on `triad_3p`, `0.20` on `quad_4p`, `0.22` on `quad_4p_full_press`).
 
-For $K = 3$ mutually exclusive stances, the **multi-class Brier score** is:
+For $`K = 3`$ mutually exclusive stances, `CalibrationEvaluator.evaluate_step()` computes the per-class mean squared **multi-class Brier score**:
 
-$$\text{Brier}_{\text{3-stance}} = \frac{1}{M}\sum_{m=1}^{M} \frac{1}{2} \sum_{k=1}^{3} \bigl(\hat{p}_{m,k} - \mathbb{I}[y_m = k]\bigr)^2$$
+$$
+\text{Brier}_{\text{3-stance}} = \frac{1}{M}\sum_{m=1}^{M} \frac{1}{3} \sum_{k=1}^{3} \bigl(\hat{p}_{m,k} - \mathbb{I}[y_m = k]\bigr)^2
+$$
 
-Under CounterArc's $\frac{1}{2}$-normalized multi-class convention, the uniform prior $\hat{p} = (1/3, 1/3, 1/3)$ evaluates to:
-$$\frac{1}{2}\left[\left(\frac{2}{3}\right)^2 + \left(-\frac{1}{3}\right)^2 + \left(-\frac{1}{3}\right)^2\right] = \frac{1}{2} \cdot \frac{6}{9} = \mathbf{0.3333\ (1/3)}$$
+Under `CalibrationEvaluator`'s $`\frac{1}{K}`$-normalized ($K = 3$) convention, the blind uniform prior $`\hat{p} = (1/3, 1/3, 1/3)`$ evaluates to:
+
+$$
+\frac{1}{3}\left[\left(\frac{2}{3}\right)^2 + \left(-\frac{1}{3}\right)^2 + \left(-\frac{1}{3}\right)^2\right] = \frac{1}{3} \cdot \frac{6}{9} = \mathbf{0.2222\ (2/9)}
+$$
 
 | 3-Stance Brier Score | Calibration (`1 - Brier`) | Practical Interpretation (`v2.2` Live Runs) |
 | :---: | :---: | :--- |
 | **`0.0000`** | `1.0000` | Omniscient stance prediction |
-| **`0.12 – 0.16`** | `0.84 – 0.88` | Sharp tracking of consistent partners (`v2.2 vs. Naive`: **`0.1411`**, `57.7%` below blind prior) |
-| **`0.18 – 0.23`** | `0.77 – 0.82` | Accurate tracking under LLM / drifting / hostile tables (`v2.2 vs. A0`: **`0.1870–0.1908`**; `vs. Mixed/Exploiter`: **`0.2201–0.2211`**) |
-| **`0.3333`** (`1/3`) | `0.6667` | **Blind uniform prior** |
+| **`0.12 – 0.16`** | `0.84 – 0.88` | Sharp tracking of consistent partners (`v2.2 vs. Naive`: **`0.1411`**, `36.5%` below blind uniform prior) |
+| **`0.18 – 0.22`** | `0.78 – 0.82` | Calibrated tracking under LLM / drifting / hostile tables (`v2.2 vs. A0`: **`0.1870–0.1908`**, `14.1%–15.8%` below uniform; `vs. Mixed/Exploiter`: **`0.2201–0.2211`**, near the uniform ceiling under rapid betrayal drift) |
+| **`0.2222`** (`2/9`) | `0.7778` | **Blind uniform prior** |
 
 > [!TIP]
 > **Preventing Premature Year-1 Label Leakage**: `ground_truth_labels()` returns `{}` during Year-1 press before any orders have been adjudicated, ensuring calibration only scores stances actually revealed by board action (`test_ground_truth_labels_exclude_unrevealed_year_one_stances`).
@@ -129,10 +136,10 @@ Figure 14.1 and Figure 14.2 visualize the complete `v2.2` zero-CoT live `deepsee
 ### 4. Key Empirical Takeaways (`v2.2`)
 
 1. **Quantal Frontier Mixing (`--frontier-mix-tau 0.045`) Lifts Both Individual and Collective Welfare vs. Live `A0`**:
-   - Against matched zero-CoT `deepseek-flash A0` on `holdout`, enabling credal tie-set quantal mixing (`tau = 0.045`) raises focal welfare from `5.667` $\to$ **`5.926 WP/g`**, boosts relative advantage from `+0.531` $\to$ **`+0.679 WP/g`**, and flips the paired 95% CI strictly positive (**`Δ U_norm = +0.0231 [+0.0071, +0.0381]`**), while simultaneously lifting table `Root Nash Welfare` to **`5.354/g`** (**`70.2%` of the Optimal Prosocial ceiling**) and `Utilitarian Welfare` to **`18.778/g`**.
-   - Mechanistically, mixing over credally tied slates cuts focal conflicts from `17` $\to$ **`13`** (`-24%`), increases cross-power supports from `8` $\to$ **`13`**, drives `ITALY` to **`8W–0D–0L` (`100%` WR, `6.125 WP/g`, `0` conflicts)**, and lifts `FRANCE` by **`+0.500 WP/g`** (`5.000` $\to$ `5.500 WP/g`, narrowing its disadvantage from `-0.625` to `-0.125`).
+   - Against matched zero-CoT `deepseek-flash A0` on `holdout`, enabling credal tie-set quantal mixing (`tau = 0.045`) raises focal welfare from `5.667` $`\to`$ **`5.926 WP/g`**, boosts relative advantage from `+0.531` $`\to`$ **`+0.679 WP/g`**, and flips the paired 95% CI strictly positive (**`Δ U_norm = +0.0231 [+0.0071, +0.0381]`**), while simultaneously lifting table `Root Nash Welfare` to **`5.354/g`** (**`70.2%` of the Optimal Prosocial ceiling**) and `Utilitarian Welfare` to **`18.778/g`**.
+   - Mechanistically, mixing over credally tied slates cuts focal conflicts from `17` $`\to`$ **`13`** (`-24%`), increases cross-power supports from `8` $`\to`$ **`13`**, drives `ITALY` to **`8W–0D–0L` (`100%` WR, `6.125 WP/g`, `0` conflicts)**, and lifts `FRANCE` by **`+0.500 WP/g`** (`5.000` $`\to`$ `5.500 WP/g`, narrowing its disadvantage from `-0.625` to `-0.125`).
 2. **Simultaneous Cooperation & Exploiter Resilience With Zero CoT Tokens**:
-   - Unmodified `Gen0` sweeps `8/8` deals (`sign_flip_p = 0.0078`, `mcnemar_p = 0.0078`) against `naive` (`96.3%` WR, `6.519 WP/g`, `Brier = 0.1411`), `mixed` (`100.0%` WR, `6.481 WP/g`), and $(N-1)$ simultaneous `exploiter` seats (`100.0%` WR, **`+3.327 WP/g` advantage**, `0` centers stolen, `0` unnecessary builds vs. `48`).
+   - Unmodified `Gen0` sweeps `8/8` deals (`sign_flip_p = 0.0078`, `mcnemar_p = 0.0078`) against `naive` (`96.3%` WR, `6.519 WP/g`, `Brier = 0.1411`), `mixed` (`100.0%` WR, `6.481 WP/g`), and $`(N-1)`$ simultaneous `exploiter` seats (`100.0%` WR, **`+3.327 WP/g` advantage**, `0` centers stolen, `0` unnecessary builds vs. `48`).
    - Across all `7` `v2.2` runs (`3,870` API calls, `11.27M` prompt / `897K` completion tokens; `$0.00` local LM Studio embeddings), CounterArc produces **`0` leftover final units**, **`0` reasoning fallbacks**, **`95.5%–98.8%` `Clean_Draft_Rate`**, and **`Anti-Cipher = PASS (1.000)`**.
 3. **Clear Next Targets for `v2.2` Evolution & VoI Wiring**:
    - Frozen `Gen0` still withholds Year-1 selective disbands (`54` disbands/holdout run = `W_final` only), and `FRANCE` vs. live `A0` (`25.0%` WR) accounts for `6/8` of `Gen0`'s non-wins under `tau = 0.045`. Wiring `OutcomeBranchSpec.observation_op` into [`welfare_diplomacy/plugin.py`](../../../src/counterarc/plugins/welfare_diplomacy/plugin.py) (activating Phase 4 exact mutual-information VoI) and running reflective evolution (`counterarc evolve` with `--proposer-reasoning-effort low`) directly target Year-1 DMZ-backed disbanding and French neutral-race posture.

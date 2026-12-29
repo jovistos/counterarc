@@ -96,7 +96,7 @@
   <circle cx="462.0" cy="201.0" r="5.5" fill="#16a34a" stroke="#fff" stroke-width="1.5"/>
   <text x="454.0" y="191.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="700" fill="#16a34a" text-anchor="end">Two-Gate Breakthrough (0.648, Decode=95%)</text>
   <line x1="82" y1="374" x2="106" y2="374" stroke="#2563eb" stroke-width="2.8"/>
-  <text x="112.0" y="378.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="start">Running-Best 5-Obj Mean (0.516 → 0.648; v3 hits 0.793)</text>
+  <text x="112.0" y="378.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="start">Running-Best Weighted Score (0.516 → 0.648; v3 hits 0.793)</text>
   <circle cx="94" cy="390" r="3.5" fill="#0d9488"/>
   <text x="112.0" y="394.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="600" fill="#1e293b" text-anchor="start">Per-Candidate Decoder Accuracy (51.7% → 95.0%)</text>
   <rect x="500" y="46" width="380" height="348" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
