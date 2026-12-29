@@ -13,6 +13,7 @@
 | **[`ch14_welfare_diplomacy_atlas.md`](ch14_welfare_diplomacy_atlas.md)** | **Chapter 14 — Welfare Diplomacy Benchmark Atlas & Metric Guide**: First-principles derivations of Individual `WP/g`, Utilitarian Welfare, Smooth Root Nash Welfare, Relative Advantage, 3-Stance Dynamic Markovian Brier (`0.3333` blind prior), bilateral-vs-summit hypocrisy & zero-leak hygiene, and consolidated `v2.2` live results & ablations. |
 | **[`sota_summary.md`](sota_summary.md)** | **Published Welfare Diplomacy SOTA Literature Summary**: Synthesis of the **18 foundational and 2023–2026 academic papers** stored locally in `docs/papers/welfare_diplomacy/` (`gitignored`), theater/horizon unit normalizations (`WP/yr`, `% of Optimal Prosocial RNW`), published quantitative baselines, and architectural failure modes. |
 | **[`sota_comparison.md`](sota_comparison.md)** | **CounterArc `v2.2` vs. Published Welfare Diplomacy SOTA Comparison**: Direct head-to-head quantitative, token-efficiency, exploiter-resilience, anti-cipher/collusion, and architectural comparison between CounterArc `v2.2` and the 18-paper SOTA literature. |
+| **[`episode_story.md`](episode_story.md)** | **"Restraint Is Not Charity, It Is Arithmetic" — Narrative Episode Walkthrough**: Start-to-finish three-year story of a 4-power `quad_4p_full_press` holdout episode with intuitive mid-story explanations of the underlying cognitive faculties. |
 | **[`figures/`](figures/)** | `v2.2` SVG benchmark figures (`ch14_welfare_head_to_head_and_social_welfare.svg`, `ch14_calibration_and_ablation_breakdown.svg`). |
 
 ---
