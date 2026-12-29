@@ -31,7 +31,7 @@ As each game domain is completed, all benchmark documentation, SOTA literature s
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Leduc Hold'em** (`leduc/`) | `zero_sum` (2p poker, exact 288-infoset `CFR+` & `NashConv`, optional `table_talk`) | **[`leduc/README.md`](leduc/README.md)** | **[Chapter 13](leduc/ch13_leduc_benchmark_atlas_and_metrics.md)** | **[`leduc/sota_summary.md`](leduc/sota_summary.md)** | **[`leduc/sota_comparison.md`](leduc/sota_comparison.md)** | [`runs/v2_live/leduc/report.md`](../../runs/v2_live/leduc/report.md) · [`table_talk/report.md`](../../runs/v2_live/leduc/table_talk/report.md) |
 | **Avalon** (`avalon/`) | `team_zero_sum` (5p–7p social deduction, public `discussion`, Merlin camouflage) | **[`avalon/README.md`](avalon/README.md)** | **[Chapter 11](avalon/ch11_avalon_benchmark_atlas_and_metrics.md)** | **[`avalon/sota_summary.md`](avalon/sota_summary.md)** | **[`avalon/sota_comparison.md`](avalon/sota_comparison.md)** | [`runs/v2_live/avalon/report.md`](../../runs/v2_live/avalon/report.md) |
-| **Decrypto** (`decrypto/`) | `team_zero_sum` (2v1 semantic encryption, public `clue_broadcast`, 3-tier group spaces) | — *(see Ch. 12)* | **[Chapter 12](decrypto/ch12_decrypto_benchmark_atlas_and_metrics.md)** | **[`decrypto/sota_summary.md`](decrypto/sota_summary.md)** | *Planned (`decrypto/`)* | [`runs/v2_live/decrypto/`](../../runs/v2_live/decrypto/) |
+| **Decrypto** (`decrypto/`) | `team_zero_sum` (2v1 semantic encryption, public `clue_broadcast`, 3-tier group spaces) | **[`decrypto/README.md`](decrypto/README.md)** | **[Chapter 12](decrypto/ch12_decrypto_benchmark_atlas_and_metrics.md)** | **[`decrypto/sota_summary.md`](decrypto/sota_summary.md)** | **[`decrypto/sota_comparison.md`](decrypto/sota_comparison.md)** | [`runs/v2_live/decrypto/report.md`](../../runs/v2_live/decrypto/report.md) |
 | **Welfare Diplomacy** (`welfare_diplomacy/`) | `general_sum` ($N \ge 3$ strategic diplomacy, bilateral `press` + public `summit`) | **[`welfare_diplomacy/README.md`](welfare_diplomacy/README.md)** | **[Chapter 14](welfare_diplomacy/ch14_welfare_diplomacy_atlas.md)** | **[`welfare_diplomacy/sota_summary.md`](welfare_diplomacy/sota_summary.md)** | **[`welfare_diplomacy/sota_comparison.md`](welfare_diplomacy/sota_comparison.md)** | [`runs/v2_live/welfare_diplomacy/report.md`](../../runs/v2_live/welfare_diplomacy/report.md) |
 | **Cross-Domain Forensics** | 6-slot genome diffs, scaling laws, GEPA trajectories & cross-model transfer | — | [Chapter 10](ch10_empirical_findings_and_genome_forensics.md) | — | — | [`runs/v2_atlas/report.md`](../../runs/v2_atlas/report.md) *(offline stub)* |
 
@@ -44,5 +44,6 @@ As each game domain is completed, all benchmark documentation, SOTA literature s
 .venv/bin/counterarc build-report runs/v2_live/leduc/leduc_*_holdout_*.json
 .venv/bin/counterarc build-report runs/v2_live/leduc/table_talk/leduc_*_tabletalk12_a0.json
 .venv/bin/counterarc build-report runs/v2_live/avalon/avalon_*.json
+.venv/bin/counterarc build-report runs/v2_live/decrypto/decrypto_*.json
 .venv/bin/counterarc build-report runs/v2_live/welfare_diplomacy/wd_gen0_holdout_*.json
 ```
