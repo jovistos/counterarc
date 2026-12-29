@@ -51,7 +51,7 @@
   <circle cx="278.6" cy="316.6" r="5" fill="#94a3b8" stroke="#475569" stroke-width="1.4"/>
   <text x="287.6" y="320.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="start">propose:2,4 (dominated)</text>
   <circle cx="300.6" cy="174.5" r="5" fill="#94a3b8" stroke="#475569" stroke-width="1.4"/>
-  <text x="309.6" y="178.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="start">propose:0,2 (breach -0.25)</text>
+  <text x="291.6" y="178.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="end">propose:0,2 (breach -0.25)</text>
   <circle cx="403.4" cy="210.1" r="5" fill="#94a3b8" stroke="#475569" stroke-width="1.4"/>
   <text x="412.4" y="214.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="10" font-weight="400" fill="#475569" text-anchor="start">propose:1,4 (dominated)</text>
   <line x1="177.1" y1="289.3" x2="189.1" y2="301.3" stroke="#dc2626" stroke-width="2.8"/>
@@ -70,5 +70,5 @@
   <text x="598.0" y="264.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#1e293b" text-anchor="start">continuation than frontier.</text>
   <text x="598.0" y="284.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="700" fill="#dc2626" text-anchor="start">✕ Pruned Catastrophic (Red)</text>
   <text x="598.0" y="300.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#1e293b" text-anchor="start">SubsetZeroGuard trigger in</text>
-  <text x="598.0" y="320.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="400" fill="#1e293b" text-anchor="start">focal space (P_foc = 0).</text>
+  <text x="598.0" y="320.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="400" fill="#1e293b" text-anchor="start">focal space (P_foc(target≥1)=0).</text>
 </svg>
