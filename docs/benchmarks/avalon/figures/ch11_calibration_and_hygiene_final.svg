@@ -49,7 +49,7 @@
   <text x="249" y="362" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.3" font-weight="600" fill="#0d9488" text-anchor="middle">CounterArc Side-Brier (0.025–0.031) has 3.7× lower alignment error than DeepSeek-Flash A0 (0.116)!</text>
   <text x="249" y="384" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.9" fill="#475569" text-anchor="middle">Even CounterArc's harder 4-card Role Brier (0.072–0.076) beats A0's 2-side Brier.</text>
   <rect x="494" y="44" width="408" height="362" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="698" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Tactical Blunders &amp; Speech Hygiene (34 Paired DeepSeek Games)</text>
+  <text x="698" y="66" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700" fill="#1e293b" text-anchor="middle">(b) Tactical Blunders (28 Logged Games) &amp; Hygiene (34 Games)</text>
   <rect x="544.0" y="92.0" width="338.0" height="214.0" fill="#ffffff" stroke="#cbd5e1"/>
   <line x1="544.0" y1="306.0" x2="882.0" y2="306.0" stroke="#e2e8f0"/>
   <text x="537.0" y="309.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.3" fill="#475569" text-anchor="end">0</text>

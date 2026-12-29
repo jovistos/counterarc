@@ -3,7 +3,7 @@
   <rect x="0" y="0" width="920" height="435" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
   <text x="460" y="27" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.0" font-weight="700" fill="#1e293b" text-anchor="middle">Figure 14.2 — Welfare Diplomacy v2.2: 3-Stance Calibration &amp; Frontier-Mixing Lift vs. Live A0</text>
   <rect x="18" y="44" width="444" height="373" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
-  <text x="240" y="65" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" font-weight="700" fill="#1e293b" text-anchor="middle">(a) v2.2 3-Stance Brier Score vs. 0.333 Uniform Prior (Lower = Better)</text>
+  <text x="240" y="65" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.4" font-weight="700" fill="#1e293b" text-anchor="middle">(a) v2.2 3-Stance Brier Score vs. 0.222 Uniform Prior (Lower = Better)</text>
   <rect x="66" y="88" width="380" height="218" fill="#ffffff" stroke="#cbd5e1"/>
   <line x1="66" y1="306.0" x2="446" y2="306.0" stroke="#e2e8f0"/>
   <text x="59" y="309.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.0" fill="#475569" text-anchor="end">0.00</text>
@@ -15,8 +15,8 @@
   <text x="59" y="146.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.0" fill="#475569" text-anchor="end">0.30</text>
   <line x1="66" y1="88.0" x2="446" y2="88.0" stroke="#e2e8f0"/>
   <text x="59" y="91.5" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="9.0" fill="#475569" text-anchor="end">0.40</text>
-  <line x1="66" y1="124.3" x2="446" y2="124.3" stroke="#dc2626" stroke-dasharray="4,3" stroke-width="1.4"/>
-  <text x="441" y="119.8" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" font-weight="700" fill="#dc2626" text-anchor="end">Blind Uniform Prior (1/3 = 0.333)</text>
+  <line x1="66" y1="184.9" x2="446" y2="184.9" stroke="#dc2626" stroke-dasharray="4,3" stroke-width="1.4"/>
+  <text x="72" y="179.0" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" font-weight="700" fill="#dc2626" text-anchor="start">Blind Uniform Prior (2/9 = 0.222)</text>
   <rect x="78.1" y="229.1" width="30.0" height="76.9" rx="2.5" fill="#2563eb"/>
   <text x="93.1" y="224.6" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.8" font-weight="700" fill="#2563eb" text-anchor="middle">0.141</text>
   <text x="93.1" y="322" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700" fill="#1e293b" text-anchor="middle">Naive</text>
@@ -45,7 +45,7 @@
   <text x="418.9" y="181.0" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.8" font-weight="700" fill="#0d9488" text-anchor="middle">0.221</text>
   <text x="418.9" y="322" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.2" font-weight="700" fill="#1e293b" text-anchor="middle">Exploit.</text>
   <text x="418.9" y="334" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.2" fill="#64748b" text-anchor="middle">hold τ=0</text>
-  <text x="240" y="366" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="600" fill="#1e293b" text-anchor="middle">All 7 v2.2 runs cut Brier error 34%–58% below the 0.333 blind uniform prior.</text>
+  <text x="240" y="366" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.4" font-weight="600" fill="#1e293b" text-anchor="middle">Naive &amp; A0 runs cut Brier error 14%–37% below the 0.222 blind uniform prior.</text>
   <text x="240" y="382" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.0" fill="#475569" text-anchor="middle">Prior-predictive surprisal + MarkovTransitionOp (drift = 0.18–0.22) prevents stance lock-in.</text>
   <text x="240" y="397" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.8" fill="#64748b" text-anchor="middle">Ground-truth labels exclude unrevealed Year-1 stances prior to board adjudication.</text>
   <rect x="476" y="44" width="426" height="373" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
@@ -72,7 +72,7 @@
   <rect x="630.0" y="145.9" width="26.0" height="160.1" rx="2.5" fill="#93c5fd"/>
   <text x="643.0" y="141.9" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.8" font-weight="700" fill="#1d4ed8" text-anchor="middle">5.88</text>
   <rect x="662.0" y="139.1" width="26.0" height="166.9" rx="2.5" fill="#0284c7"/>
-  <text x="675.0" y="135.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.8" font-weight="700" fill="#0369a1" text-anchor="middle">6.12</text>
+  <text x="675.0" y="135.1" font-family="'JetBrains Mono', 'Fira Code', Consolas, monospace" font-size="7.8" font-weight="700" fill="#0369a1" text-anchor="middle">6.13</text>
   <text x="659.0" y="322" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="8.6" font-weight="700" fill="#1e293b" text-anchor="middle">ITALY</text>
   <text x="659.0" y="334" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.4" fill="#64748b" text-anchor="middle">8g · 100% WR</text>
   <rect x="720.0" y="149.3" width="26.0" height="156.7" rx="2.5" fill="#93c5fd"/>
