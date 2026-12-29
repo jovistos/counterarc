@@ -230,10 +230,15 @@ flowchart TB
     CLI --> Suite
     CLI --> Archive
     CLI --> Opt
+    CLI --> Core
     Suite --> L4
     Suite --> L3
     Suite --> L2
+    Suite --> Core
+    Plugins -.->|"package.py"| Suite
     Plugins --> Core
+    Opt --> Archive
+    Archive --> Critic
     L4 --> Core
     L3 --> Core
     L2 --> Core
@@ -244,23 +249,23 @@ flowchart TB
 > Pretty architecture diagrams rot within weeks if they live only on a whiteboard. CounterArc enforces **twelve** hard boundary checks statically via Python `ast` parsing and regex scanning in continuous integration ([`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py))—failing immediately if any commit introduces a forbidden dependency or domain leak:
 >
 > **A. Layer & Dependency Isolation**
-> 1. **Strict 5-Layer Import DAG**: Every `import` and `from ... import` statement across `src/counterarc/` is parsed with `ast` and verified against the table above—`runtime`, `league`, `critic`, `archive`, and `optimizers` can never import one another laterally or import `plugins.*`, and `optimizers/protocol.py` / `local_pareto.py` stay strictly isolated from `gepa_backend.py`.
+> 1. **Strict 5-Layer Import DAG**: Every `import` and `from ... import` statement across `src/counterarc/` is parsed with `ast` and verified against the table above—`runtime`, `league`, and Layer 4 (`critic`/`archive`/`optimizers`) can never import one another laterally or import `plugins.*` (within Layer 4, only the one-way chain `optimizers` $\to$ `archive` $\to$ `critic` is permitted, and `optimizers/protocol.py` / `local_pareto.py` stay strictly isolated from `gepa_backend.py`).
 > 2. **Single-File External Optimizer Isolation**: External `gepa` / `gepa.*` may be imported in *exactly one* adapter module (`optimizers/gepa_backend.py`); every other module speaks only CounterArc's zero-dependency `EvolutionBackend` protocol.
-> 10. **Runtime Never Imports Plugins**: Explicitly double-checked so Layer 2 (`runtime`) remains 100% environment-agnostic.
+> 3. **Runtime Never Imports Plugins**: Explicitly double-checked so Layer 2 (`runtime`) remains 100% environment-agnostic.
 >
 > **B. Domain-Vocabulary Quarantine** *(Fun detail: the test file itself builds `"mer" + "lin"` from string fragments so the banned words do not appear even in the test suite!)*
-> 3. **Zero Avalon Vocabulary Outside `plugins/avalon/`**: Regex scanners forbid Avalon role and rule terms (`Merlin`, `Morgana`, `Mordred`, `Oberon`, `Percival`, `Assassin`, `quest_leader`) everywhere outside `plugins/avalon/`.
-> 4. **Zero Welfare Diplomacy Vocabulary Outside `plugins/welfare_diplomacy/`**: Regex scanners forbid diplomacy literals (`welfare_points`, `root_nash_welfare`, `szykman`, `cabinet_directive`, `supply_centers`) everywhere outside `plugins/welfare_diplomacy/`.
-> 5. **Zero Binary Manichean String Constants Outside `plugins/avalon/`**: AST string-constant scanners forbid `"good"` and `"evil"` literals everywhere outside `plugins/avalon/`.
-> 11. **Domain-Clean Public Core Exports**: `counterarc.__all__` and `counterarc.core.__all__` are verified completely free of domain vocabulary.
+> 4. **Zero Avalon Vocabulary Outside `plugins/avalon/`**: Regex scanners forbid Avalon role and rule terms (`Merlin`, `Morgana`, `Mordred`, `Oberon`, `Percival`, `Assassin`, `quest_leader`) everywhere outside `plugins/avalon/`.
+> 5. **Zero Welfare Diplomacy Vocabulary Outside `plugins/welfare_diplomacy/`**: Regex scanners forbid diplomacy literals (`welfare_points`, `root_nash_welfare`, `szykman`, `cabinet_directive`, `supply_centers`) everywhere outside `plugins/welfare_diplomacy/`.
+> 6. **Zero Binary Manichean String Constants Outside `plugins/avalon/`**: AST string-constant scanners forbid `"good"` and `"evil"` literals everywhere outside `plugins/avalon/`.
+> 7. **Domain-Clean Public Core Exports**: `counterarc.__all__` and `counterarc.core.__all__` are verified completely free of domain vocabulary.
 >
 > **C. Reflection-Free Ports (No Hidden Backdoors)**
-> 6. **Zero `getattr(...)` Port Tunnels**: Every module outside the vendored plugin `sanitizer.py` repair files is statically banned from calling `getattr(...)`—eliminating undocumented optional-method backdoors.
-> 7. **Zero `inspect.signature` Port Tunnels**: Dynamic signature probing across ports is banned statically; implementing explicit `@runtime_checkable` protocols is the entire contract.
+> 8. **Zero `getattr(...)` Port Tunnels**: Every module outside the vendored plugin `sanitizer.py` repair files is statically banned from calling `getattr(...)`—eliminating undocumented optional-method backdoors.
+> 9. **Zero `inspect.signature` Port Tunnels**: Dynamic signature probing across ports is banned statically; implementing explicit `@runtime_checkable` protocols is the entire contract.
 >
 > **D. Underlying `canonarc` Engine & Sandbox Boundaries**
-> 8. **Zero Private `canonarc` Internal Access**: AST and regex scanners ban `._runtime` attribute access and `timeline.store` everywhere.
-> 9. **Public `canonarc` Subpackage Allow-List**: Only documented public `canonarc` subpackages (`bible`, `embedders`, `engine`, `epistemics`, `extractors`, `hooks`, `keys`, `models`, `observability`, `policy`, `presets`, `store`, `tom`, `verify`, `voice`, `workflows`) may be imported.
+> 10. **Zero Private `canonarc` Internal Access**: AST and regex scanners ban `._runtime` attribute access and `timeline.store` everywhere.
+> 11. **Public `canonarc` Subpackage Allow-List**: Only documented public `canonarc` subpackages (`bible`, `embedders`, `engine`, `epistemics`, `extractors`, `hooks`, `keys`, `models`, `observability`, `policy`, `presets`, `store`, `tom`, `verify`, `voice`, `workflows`) may be imported.
 > 12. **Sandbox Validator Smoke Check**: Verifies that pure mathematical cognitive functions pass static validation while unsafe constructs (`import os`, `open(...)`) are rejected before execution.
 
 ---
@@ -314,7 +319,7 @@ Rather than reading `EpisodeEnv`'s 14 methods as a flat list, notice how cleanly
 
 Not every game needs every advanced feature. For example, *Avalon* has both fine-grained roles (`Merlin`, `Servant`, `Assassin`, `Minion`) **and** coarse binary sides (`Resistance` vs. `Spies`), whereas *Leduc Hold'em* just has cards. If `getattr(env, "coarse_ground_truth_labels", None)` is banned, how does a plugin opt into extra capabilities cleanly?
 
-Through **additive `@runtime_checkable` sub-protocols** in `core/ports.py`! The core engine simply checks `if isinstance(env, CoarseLabelEnv):`—giving static type checkers (`mypy`/`pyright`) full type safety while keeping minimal plugins effortless to write. CounterArc defines **five primary capability sub-protocols** (plus three lightweight turn-wiring helpers: `SpeechPreviewEnv`, `ActorStimulusEnv`, and `EmbedderAwareEnv`):
+Through **additive `@runtime_checkable` sub-protocols** in `core/ports.py`! The core engine simply checks `if isinstance(env, CoarseLabelEnv):`—giving static type checkers (`mypy`/`pyright`) full type safety while keeping minimal plugins effortless to write. CounterArc defines **five primary capability sub-protocols** plus **three turn-wiring sub-protocols** (`EmbedderAwareEnv`, `SpeechPreviewEnv`, `ActorStimulusEnv`):
 
 | Optional Sub-Protocol (`core/ports.py`) | Method Contract | Plain-English Purpose & Concrete Domain Example |
 | :--- | :--- | :--- |
@@ -323,6 +328,9 @@ Through **additive `@runtime_checkable` sub-protocols** in `core/ports.py`! The 
 | **`CheckpointableEnv`** | `clone_state() -> Any`, `restore_state(snapshot)` | Snapshots and rewinds an environment deterministically—enabling omniscient counterfactual post-mortems (*"What if Seat 0 had rejected that team?"*, Chapter 7). |
 | **`InfoSetSimulatorEnv`** | `determinize(actor_id, world_assignment, *, seed) -> EpisodeEnv` | Spawns a playable hypothetical copy of the game consistent with what `actor_id` currently knows, enabling zero-leak multi-ply simulation lookahead. |
 | **`CompositionalActionEnv`** | `action_components(actor_id, stage, *, belief_view) -> Mapping[str, tuple[str, ...]]` | Breaks huge combinatorial action spaces (like multi-unit order slates in *Diplomacy*) into factorized per-component choices instead of enumerating millions of flat strings. |
+| **`EmbedderAwareEnv`** | `bind_embedder(embedder: Any) -> None` | Accepts a shared `CachedEmbedder` bound automatically by `BenchmarkSuite`—e.g., powering semantic clue similarity in *Decrypto* without hardcoding embedder construction inside the core match loop. |
+| **`SpeechPreviewEnv`** | `preview_speech_ops(actor_id, stage, draft_text) -> tuple[BeliefUpdateOp, ...]` | Translates a candidate speech draft into the *exact* `BeliefUpdateOp`s that `apply()` would broadcast; `drive_match` binds it into `TurnContext.speech_preview_fn` so `VerifiedSpeechPipeline` reranks Best-of-$N$ drafts at zero extra LLM cost (Chapters 2 & 4). |
+| **`ActorStimulusEnv`** | `actor_stimulus(actor_id, stage) -> str` | Supplies actor-entitled per-turn prompt stimulus wired into `TurnContext.actor_stimulus`—e.g., reminding *Decrypto*'s Encoder of the active round's secret code while returning `""` for the Interceptor. |
 
 ---
 
@@ -349,8 +357,8 @@ Look how cleanly one schema expresses four completely different game worlds:
 | :--- | :--- | :--- | :--- | :--- |
 | **Avalon** | `"team_zero_sum"` | `("resistance", "spies")` | `"win_share"`, `(0.0, 1.0)` | Loss `0.0` $\to \mathbf{0.00}$; Win `1.0` $\to \mathbf{1.00}$ |
 | **Decrypto** | `"team_zero_sum"` | `("encryptor", "interceptor")` | `"win_share"`, `(0.0, 1.0)` | Tie `0.5` $\to \mathbf{0.50}$; Win `1.0` $\to \mathbf{1.00}$ |
-| **Leduc Hold'em** | `"zero_sum"` | `("player_0", "player_1")` | `"big_blinds"`, `(-13.0, 13.0)` | Even `0.0` BB $\to \mathbf{0.50}$; Lose `-6.5` BB $\to \mathbf{0.25}$ |
-| **Welfare Diplomacy** | `"general_sum"` | `("AUSTRIA", "FRANCE", "GERMANY", "ITALY")` | *(domain welfare unit & bounds)* | Maps every power's welfare score onto $[0, 1]$ |
+| **Leduc Hold'em** | `"zero_sum"` | `("player_0", "player_1")` | `"bb"`, `(-13.0, 13.0)` | Even `0.0` BB $\to \mathbf{0.50}$; Lose `-6.5` BB $\to \mathbf{0.25}$ |
+| **Welfare Diplomacy** | `"general_sum"` | `("AUSTRIA", "FRANCE", "GERMANY", "ITALY")` *(in `quad_4p`; default `triad_3p` omits `AUSTRIA`)* | `"welfare_points"`, `(0.0, max_welfare)` | Maps every power's welfare score linearly onto $[0, 1]$ |
 
 Even better: in Chapter 6, `GameTopology` automatically tells the tournament harness **how to rotate seats fairly** (`FactionSwapDesign` for two-faction zero-sum games vs. `FocalFactionRotationDesign` for $N$-power general-sum games) and **which game-theoretic equilibrium solver to run** (`ZeroSumMinimaxSolver` vs. `MaxEntropyCCESolver`)—with zero `if game == "poker":` branches!
 
@@ -362,16 +370,16 @@ In many frameworks, talking is bolted onto an action engine as a string hack (e.
 
 #### 1. `ChannelSpec` — *"Where am I speaking, who can hear me, and whose mind am I addressing?"*
 Whenever a stage allows or requires speech, it carries a `ChannelSpec`:
-- **`channel_id`**: Named stream—e.g., `"discussion"` (Avalon), `"clue_broadcast"` (Decrypto), `"table_talk"` (poker), `"press:ENGLAND-FRANCE"` (private two-power diplomacy back-channel), or `"summit"` (public diplomacy conference).
+- **`channel_id`**: Named stream—e.g., `"discussion"` (Avalon), `"clue_broadcast"` (Decrypto), `"table_talk"` (poker), `"press:FRANCE-GERMANY"` (private two-power diplomacy back-channel), or `"summit"` (public diplomacy conference).
 - **`scope`** (`"public"`, `"group"`, or `"chain"`) and **`recipients`**: Exactly who will hear the message.
 - **`audience_space_id`** (default `"public"`): Tells the speaker *which belief distribution* represents the listeners' current knowledge (for instance, `"public"` during an open summit vs. a bilateral channel belief space during private press!).
-- **`mandatory`** (`bool`) and **`discourse_mode`** (`"persuasion"`, `"signaling"`, or `"negotiation"`).
+- **`mandatory`** (`bool`) and **`discourse_mode`** (`"persuasion"`, `"signaling"`, or `"negotiation"`): Tells `CrediblePersuasionFramer` and `VerifiedSpeechPipeline` whether to frame speech as open public-record persuasion (default, e.g., *Avalon*), compact asymmetric ally signaling without history recaps (e.g., *Decrypto*), or verifiable leverage-based negotiation (e.g., *Welfare Diplomacy*) (Chapter 4).
 
 #### 2. `StageSpec` — *"Whose turn is it, what kind of turn is this, and when do we score beliefs?"*
 Each pause in the match is described by one `StageSpec`:
 - **`kind`**:
   - `"sequential"` — one player acts while others watch (e.g., proposing a roster or betting in poker),
-  - `"simultaneous"` — multiple players lock in choices concurrently without seeing one another's picks first (e.g., Simultaneous mission ballots, simultaneous code guesses, or simultaneous diplomacy orders),
+  - `"simultaneous"` — multiple players lock in choices concurrently without seeing one another's picks first (e.g., simultaneous mission ballots, simultaneous code guesses, or simultaneous diplomacy orders),
   - `"chance"` — Nature acts via `env.advance_chance(stage)` (e.g., dealing a community card), or
   - `"terminal"` — the match is finished.
 - **`modality`**: `"action"` (move only), `"communication"` (speech only), `"joint"` (move + speech together in one turn), `"chance"`, or `"terminal"`.
@@ -422,16 +430,17 @@ Let's unpack each of those four parts intuitively:
    - `signaling_preview: ActionLikelihoodOp | None` carries the **exact same `ActionLikelihoodOp` schema** (including optional world-conditioned likelihoods!) that the environment will broadcast to observers after the move is committed. Because preview and commit share one identical data type, an agent's mental simulation of *"How suspicious will this vote look?"* can never drift out of sync with how observers actually score the vote!
    - `signaling_target: SubsetProbabilityTarget | None` (`entities`, `target_labels`, `min_count`, `max_count`, `scale`) specifies a declarative subset-count probability target when evaluating credal signal bounds.
 
-2. **Next-Step Contingencies (`outcome_branches`, `LeafSpec`, `terminal_utility`, `FragileRoleSurvivalSpec`) — *"Where does this move lead, and is there a catch at the finish line?"***
-   - Each `OutcomeBranchSpec` represents one probabilistic branch of what happens next (carrying branch `probability`, optional voter `approvals`, `terminal` flag, direct **`terminal_utility: float | None`** for game-ending moves, and optional **`fragile_survival: FragileRoleSurvivalSpec | None`**).
+2. **Next-Step Contingencies (`outcome_branches`, `LeafSpec`, `terminal_utility`, `FragileRoleSurvivalSpec`, `observation_op`) — *"Where does this move lead, what will I learn, and is there a catch at the finish line?"***
+   - Each `OutcomeBranchSpec` represents one probabilistic branch of what happens next (carrying branch `probability`, optional voter `approvals`, `terminal` flag, direct **`terminal_utility: float | None`** for game-ending moves, optional **`fragile_survival: FragileRoleSurvivalSpec | None`**, and optional **`observation_op: ActionLikelihoodOp | None`** encoding the opponent's expected observable response on that branch so Chapter 3's planner can compute exact mutual-information Value of Information!).
    - *Intuition on `FragileRoleSurvivalSpec`*: Why would winning a mission ever need to be discounted? Think of *Avalon*: if Good passes 3 quests, Good hasn't won yet—the Assassin still gets one shot at Merlin! If passing a quest required Merlin to make an outrageously revealing vote that pushes the Spies' probability of identifying Merlin to $90\%$, `FragileRoleSurvivalSpec` discounts that branch's continuation utility by the expected adversary identification risk (Chapter 3)—teaching Merlin when to *camouflage* and teaching non-Merlin teammates when to step forward as *decoys*!
    - Inside each branch sits a discriminated-union **`LeafSpec`** describing the value of that future state in one of three ways:
      - **`PointLeafSpec`**: A single point estimate (`value`, `confidence`, `support`, `risk`, `terminal`, `terminal_utility`, `domain_features`).
      - **`CredalLeafSpec`**: An explicit uncertainty interval carrying `expected`, worst-case `lower`, and best-case `upper` `PointLeafSpec` bounds—used when an outcome's value isn't a single sharp number, enabling Chapter 3's cautious credal-interval Pareto shield.
      - **`SubsetThresholdLeafSpec`**: A live probabilistic question evaluated directly against the agent's own `focal_space` beliefs! For example, in *Avalon*, proposing team `{Seat 1, Seat 3}` isn't intrinsically "good" or "bad"—it succeeds if fewer than `threshold_count = 1` member of `{Seat 1, Seat 3}` holds an Evil label (accounting for saboteur `activation_rate`). The plugin simply emits a `SubsetThresholdLeafSpec`, and the planner evaluates it dynamically against the seat's current beliefs!
 
-3. **Hard Safety Guards (`catastrophic` & `catastrophic_guard: SubsetZeroGuard | None`) — *"Is this move strictly dominated nonsense?"***
+3. **Hard Safety Guards & Frontier Enforcement (`catastrophic`, `catastrophic_guard: SubsetZeroGuard | None`, `frontier_enforcement`) — *"Is this move strictly dominated nonsense, and is the Pareto shield hard or advisory?"***
    - Some legal game moves are pure blunders—for instance, **folding for free** in poker when checking costs zero chips (`catastrophic=True`), or firing a terminal accusation shot at a seat that your `focal_space` has *already logically proved* has $0\%$ chance of holding the target role (`SubsetZeroGuard`, triggered whenever $P_{\text{foc}}(\text{count} = 0) \ge 1 - 10^{-9}$). Core strips non-survivable catastrophic moves automatically so no LLM whim or mutated heuristic can ever throw a match away on an unforced blunder.
+   - `frontier_enforcement: Literal["hard", "advisory"] = "hard"` controls whether surviving non-catastrophic options are strictly restricted to the Pareto-undominated set (`"hard"`, default) or surfaced as an advisory heuristic ranking while leaving all non-catastrophic moves selectable (`"advisory"`, used when deep LLM semantic reasoning can override surface embedding priors, as in *Decrypto* guessing; Chapter 3).
 
 4. **Silent Teamwork & Promise Lock-In (`coordination` & `commitment_effects`)**:
    - `coordination: QuotaCoordinationSpec | PartitionCoordinationSpec | None` marks simultaneous tasks where teammates must either hit an exact quota (e.g., *"Exactly `active_count = 1` saboteur on this mission should play `FAIL`; the rest play `PASS`"*) or split distinct assignments (`PartitionCoordinationSpec`) without talking (Chapter 3).
@@ -441,7 +450,7 @@ Let's unpack each of those four parts intuitively:
 
 ### 1.3.5 Scoped Observations (`ObservationEvent`), Epistemic Logic, and the Six `BeliefUpdateOp`s
 
-Once active seats submit their `TurnDecision`s to `env.apply(decisions)` (or Nature acts via `env.advance_chance`), the environment returns a batch of **`ObservationEvent`** records. Every `ObservationEvent` carries two orthogonal pieces of information: **(1) who is allowed to perceive it (`scope`)**, and **(2) what mathematical evidence it provides (`epistemic_ops`)**.
+Once active seats submit their `TurnDecision`s to `env.apply(decisions)` (or Nature acts via `env.advance_chance`), the environment returns a batch of **`ObservationEvent`** records. Every `ObservationEvent` carries two orthogonal pieces of information: **(1) who is allowed to perceive it (`scope`)**, and **(2) what mathematical evidence it provides (`epistemic_ops`)**, plus an optional **`supersedes_kind: str | None`** tag for ephemeral per-turn state (such as *Decrypto*'s active round `"secret_code"`) so `WorldMemoryAdapter` surfaces only the latest superseding observation as active turn state instead of letting stale previous codes clutter the prompt (Chapter 2).
 
 #### Dimension 1: Visibility Scopes (`public`, `group`, `chain`) — *Who Knows, and Who Knows That They Know?*
 
@@ -560,7 +569,7 @@ When a turn arrives, the environment often needs a read-only glimpse of an activ
 `drive_match` coordinates this cleanly in **two phases** so simultaneous turns can run in parallel across threads with **zero data races**:
 
 1. **Phase A — Sequential Preparation on the Match Thread**:
-   For each active actor on `stage`, `drive_match` queries `agents[actor].belief_view()`—a lightweight, read-only **`BeliefView`** protocol exposing only `focal_id`, `marginals(space)`, `group_marginals(target_labels, space)`, `prob_subset_count(...)`, and `entropies()`. Still on the single match thread, `drive_match` calls `env.legal_actions(actor, stage, belief_view=...)`, `env.communication_goals(...)`, and `env.sanitizer_for(...)`, packaging everything into an immutable **`TurnContext`**.
+   For each active actor on `stage`, `drive_match` queries `agents[actor].belief_view()`—a lightweight, read-only **`BeliefView`** protocol exposing only `focal_id`, `marginals(space)`, `group_marginals(target_labels, space)`, `prob_subset_count(...)`, and `entropies()`. Still on the single match thread, `drive_match` calls `env.legal_actions(actor, stage, belief_view=...)`, `env.communication_goals(...)`, `env.sanitizer_for(...)`, plus (when implemented) `SpeechPreviewEnv.preview_speech_ops` (bound as `speech_preview_fn`) and `ActorStimulusEnv.actor_stimulus`, packaging everything into an immutable **`TurnContext`**.
 2. **Phase B — Parallel Actor Deliberation (`max_parallel_actors > 1`)**:
    On `stage.kind == "simultaneous"` stages (imagine 5 players deliberating over a secret ballot or 4 powers planning diplomacy orders at once!), `drive_match` dispatches `agents[actor].decide(stage, legal, context=context)` concurrently across a `ThreadPoolExecutor`, propagating each thread's context variables cleanly via `contextvars.copy_context()`. Because **all** reads on `env` finished in Phase A and each seat mutates only its own isolated agent state during `decide()`, worker threads never race on `env`—and once all futures return, `drive_match` validates every `TurnDecision` in seat order and calls `env.apply(decisions)` deterministically on the match thread!
 
@@ -578,7 +587,7 @@ Imagine a poker hand in *Leduc Hold'em* reaching the final showdown stage:
 
 Look at what happens depending on *when* the referee grades `player_0`'s belief on that stage:
 - **Wrong (`"post_observe"` on a revealing stage)**: `player_0` first absorbs the face-up card ($p \to 1.00$), and *then* gets graded: error $= (1.00 - 1.00)^2 = \mathbf{0.000}$. Every agent gets an artificial "A+" just for reading face-up cards!
-- **Right (`"pre_observe"`, CounterArc's default on `StageSpec`)**: `drive_match` grades `player_0`'s live `BeliefView` **before** calling `agents[seat].observe(visible)`—scoring the genuine $60\%$ forecast made under uncertainty! (Only if a stage marked `"none"` ends a match before any `"post_observe"` checkpoint was ever recorded does `drive_match` fall back to a single final snapshot so short episodes never lack calibration data.)
+- **Right (`"pre_observe"`, CounterArc's default on `StageSpec`)**: `drive_match` grades `player_0`'s live `BeliefView` **before** calling `agents[seat].observe(visible)`—scoring the genuine $60\%$ forecast made under uncertainty! (If an environment uses `"none"` stages to defer calibration and the match terminates before any `"post_observe"` checkpoint occurs, `drive_match` falls back to a single final snapshot so short episodes never lack calibration data.)
 
 #### Second: What the Three Calibration Numbers Actually Mean
 
@@ -638,7 +647,8 @@ sequenceDiagram
 
     Drv->>A: initialize_epistemics(env.epistemic_seed(seat_0))
     Drv->>B: initialize_epistemics(env.epistemic_seed(seat_1))
-    Env->>Drv: initial_observations() (public + group + chain batch)
+    Drv->>Env: initial_observations()
+    Env-->>Drv: initial batch (public + group + chain)
     Drv->>A: observe(observations_for_seat(..., seat_0))
     Drv->>B: observe(observations_for_seat(..., seat_1))
 
