@@ -1,0 +1,45 @@
+project:
+  type: default
+  output-dir: _output
+
+format:
+  html:
+    output-file: counterarc_paper.html
+    theme: cosmo
+    css: styles.css
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    toc-title: "Contents"
+    number-sections: true
+    code-fold: true
+    code-tools: false
+    smooth-scroll: true
+    embed-resources: true
+    fig-responsive: true
+    html-math-method: mathjax
+    anchor-sections: true
+    citations-hover: true
+    footnotes-hover: true
+  typst:
+    output-file: counterarc_paper.pdf
+    papersize: a4
+    margin:
+      x: 1.9cm
+      y: 2.1cm
+    fontsize: 10pt
+    columns: 1
+    toc: true
+    toc-depth: 3
+    section-numbering: 1.1.1
+
+bibliography: references.bib
+
+filters:
+  - filters/table-widths.lua
+
+execute:
+  echo: false
+  warning: false
+  message: false
+  daemon: false
