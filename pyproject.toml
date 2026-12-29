@@ -8,8 +8,11 @@ version = "0.1.0"
 description = "Domain-general online epistemic agent runtime with env plugins, self-play league and isolated harness evolution."
 readme = "README.md"
 license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
-authors = [{ name = "CounterArc" }]
+authors = [
+    { name = "Jovan Drenovčanin", email = "j.drenovcanin@gmail.com" },
+]
 dependencies = [
     "canonarc>=0.3.0",
     "pydantic>=2.0",
