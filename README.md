@@ -22,11 +22,10 @@ complementary lenses:
 - **Systems / Software Engineering**: *A 5-layer hexagonal cognitive runtime
   and tournament harness for imperfect-information multi-agent environments.*
 
-> **Documentation**: See the [Conceptual Textbook (`docs/textbook/`)](docs/textbook/README.md)
-> for the full architectural and mathematical walkthrough (starting with
-> [Chapter 1](docs/textbook/ch01_foundations_and_architecture.md)), and the
-> [Benchmark & Metric Atlases (`docs/benchmarks/`)](docs/benchmarks/README.md)
-> for gated empirical evaluations and SOTA comparisons.
+> **Documentation**:
+> - [System & Architecture Documentation (`docs/README.md`)](docs/README.md) — modular engineering reference covering the 5-layer DAG, zero-leak CanonArc boundaries, 6-slot cognitive genome & sandbox, Layers 1–5 APIs, all four environment plugins, CLI, provider setup, and test suite.
+> - [Conceptual Textbook (`docs/textbook/`)](docs/textbook/README.md) — full architectural and mathematical walkthrough (starting with [Chapter 1](docs/textbook/ch01_foundations_and_architecture.md)).
+> - [Benchmark & Metric Atlases (`docs/benchmarks/`)](docs/benchmarks/README.md) — gated empirical evaluations and SOTA comparisons.
 
 ## Epistemic Cognitive Architecture + Game-Theoretic Evolution Lab
 
