@@ -16,7 +16,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from canonarc.engine.config import RetrievalQuery
+from canonarc import RetrievalQuery
 from canonarc.epistemics import POVSpec
 
 from counterarc.core.epistemic_ir import (
