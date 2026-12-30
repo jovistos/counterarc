@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 from canonarc.models import VerificationScorecard
-from canonarc.verify.models import CallableVerificationRule, VerificationIssue
+from canonarc.verify import CallableVerificationRule, VerificationIssue
 
 from counterarc.core.channels import ChannelSpec
 from counterarc.core.genome_schema import (

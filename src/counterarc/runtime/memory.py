@@ -17,8 +17,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
-from canonarc import POVSpec, World, WorldPlugins
-from canonarc.engine.config import RetrievalQuery
+from canonarc import POVSpec, RetrievalQuery, World, WorldPlugins
 from canonarc.models import (
     CommitmentPolarity,
     CommitmentRecord,
@@ -30,7 +29,7 @@ from canonarc.models import (
     StepDelta,
 )
 from canonarc.policy import VerificationPolicy, WorldPolicy
-from canonarc.store.protocols import TimelineBranchConflictError
+from canonarc.store import TimelineBranchConflictError
 from canonarc.tom import ContradictionDetector
 
 from counterarc.core.channels import SpeechActSpec

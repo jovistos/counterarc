@@ -16,8 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from canonarc import POVSpec
-from canonarc.engine.config import RetrievalQuery
+from canonarc import POVSpec, RetrievalQuery
 from canonarc.models import CommitmentRecord, VerificationScorecard
 from canonarc.verify import (
     CommitmentContinuityRule,

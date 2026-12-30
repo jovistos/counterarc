@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from canonarc.engine.config import RetrievalQuery
+from canonarc import RetrievalQuery
 from canonarc.epistemics import POVSpec
 from canonarc.models import (
     CommitmentRecord,

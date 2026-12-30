@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from canonarc.engine.config import RetrievalQuery
+from canonarc import RetrievalQuery
 from canonarc.epistemics import POVSpec
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'-]*")

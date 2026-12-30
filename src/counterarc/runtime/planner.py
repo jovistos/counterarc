@@ -24,7 +24,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
-from canonarc.engine.config import RetrievalQuery
+from canonarc import RetrievalQuery
 from canonarc.epistemics import POVSpec
 from canonarc.models import CommitmentRecord, EpisodeInput, EpistemicUpdate, StepDelta
 from canonarc.tom import find_intervening_episode_ids
