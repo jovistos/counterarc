@@ -34,10 +34,16 @@ from .schema import (
     GENOME_SLOT_NAMES,
 )
 from .selector import FrontierActionSelector, SelectionResult
-from .speech import SpeechDraft, SpeechOutcome, VerifiedSpeechPipeline
+from .speech import (
+    DraftPostureSpec,
+    SpeechDraft,
+    SpeechOutcome,
+    VerifiedSpeechPipeline,
+)
 from .tom import (
     VALID_GROUP_SPACE_MODES,
     ActorBeliefState,
+    ForkableListener,
     GroupSpaceKind,
     GroupSpaceMode,
     GroupSpaceRole,
@@ -48,6 +54,7 @@ from .tom import (
     TrackerBeliefView,
     TrackerSnapshot,
     UtterancePreview,
+    appraise_utterance_with_forked_listeners,
     belief_shift,
     identification_risk,
     normalize_group_space_mode,
@@ -64,7 +71,9 @@ __all__ = [
     "DEFAULT_COGNITIVE_SCHEMA",
     "DISCOURSE_MODE_INSTRUCTIONS",
     "DiscoursePosture",
+    "DraftPostureSpec",
     "EpisodeCognitiveTrace",
+    "ForkableListener",
     "FrontierActionSelector",
     "GEN0_GENOME",
     "GENOME_SLOT_NAMES",
@@ -96,6 +105,7 @@ __all__ = [
     "VALID_GROUP_SPACE_MODES",
     "VerifiedSpeechPipeline",
     "WorldMemoryAdapter",
+    "appraise_utterance_with_forked_listeners",
     "belief_shift",
     "format_episodes",
     "identification_risk",

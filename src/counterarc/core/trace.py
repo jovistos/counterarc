@@ -25,6 +25,7 @@ class PreflightAttemptTrace(BaseModel):
     scorecard: Any | None = None
     sanitized_to: str | None = None
     private_plan: str = ""
+    posture_tag: str = ""
 
 
 class SpeechTurnTrace(BaseModel):
@@ -43,6 +44,7 @@ class SpeechTurnTrace(BaseModel):
     is_fallback: bool = False
     emitted_commitments: int = 0
     private_plan: str = ""
+    winning_posture: str = ""
 
     @field_validator("discourse_posture", mode="before")
     @classmethod
