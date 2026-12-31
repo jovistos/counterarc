@@ -1618,3 +1618,126 @@ def test_single_allowed_action_skips_action_llm_and_reuses_planning(
         world = agent.exported_world()
         if world is not None:
             world.close()
+
+
+def test_frontier_ast_voi_detection_and_handles_voi_override() -> None:
+    uncertain = _make_space(
+        entities=("p0", "p1"),
+        labels=("evil", "good"),
+        rows=[[1, 0], [1, 1]],
+        weights=[0.5, 0.5],
+    )
+    probe_cand = ActionCandidate(
+        action_id="probe",
+        actor_id="p0",
+        domain_features={"signal_value": 0.0},
+        outcome_branches=(
+            OutcomeBranchSpec(
+                outcome="fold_end",
+                probability=0.5,
+                terminal=True,
+                terminal_utility=0.5,
+                leaf=PointLeafSpec(value=0.5, terminal=True),
+                observation_op=ActionLikelihoodOp(
+                    actor_id="p1",
+                    action="fold",
+                    legal_actions=("fold", "call"),
+                    public_label_likelihoods={"evil": 0.9, "good": 0.1},
+                ),
+            ),
+            OutcomeBranchSpec(
+                outcome="continue",
+                probability=0.5,
+                terminal=False,
+                leaf=PointLeafSpec(value=0.5),
+                observation_op=ActionLikelihoodOp(
+                    actor_id="p1",
+                    action="call",
+                    legal_actions=("fold", "call"),
+                    public_label_likelihoods={"evil": 0.1, "good": 0.9},
+                ),
+            ),
+        ),
+    )
+
+    def _run(frontier_code: str) -> tuple[PlannedAction, float]:
+        slots = dict(GEN0_GENOME.slots)
+        slots["frontier_policy.py"] = frontier_code
+        runner = SandboxedSlotRunner(
+            slots,
+            expected_functions=DEFAULT_COGNITIVE_SCHEMA.expected_functions(),
+        )
+        tracker = HeterogeneousBeliefTracker(
+            uncertain, uncertain, focal_id="p0", slot_runner=runner, actor_ids=("p0", "p1")
+        )
+        planner = SpeculativeSignalingPlanner(None, "p0", tracker, runner, voi_weight=0.04)
+        plan = planner.evaluate((probe_cand,), step=1).by_id("probe")
+        focal_ent = float(tracker.entropies()["focal"])
+        return plan, focal_ent
+
+    # 1. Comment & docstring mentioning expected_info_gain MUST NOT disable Core's VoI bonus.
+    comment_doc_policy = '''"""Ignore expected_info_gain in docstring."""
+def appraise_frontier(payload):
+    """Also mention expected_info_gain here."""
+    # expected_info_gain in comment
+    return {
+        "credal_conservatism": 0.5,
+        "dominance_epsilon": 0.0,
+        "pareto_axes": ["signal", "continuation", "safety"],
+        "terminal_safety_penalty": 1.0,
+        "protect_top_priority": False,
+        "priority_scores": {a["action_id"]: a["total_value"] for a in payload["actions"]},
+        "soft_veto_ids": [],
+    }
+'''
+    plan_cd, focal_ent = _run(comment_doc_policy)
+    expected_bonus = 0.04 * focal_ent * plan_cd.expected_info_gain
+    assert expected_bonus > 0.0
+    assert plan_cd.effective_priority == pytest.approx(plan_cd.total_value + expected_bonus)
+
+    # 2. Explicit handles_voi=True disables Core's VoI bonus even without mentioning expected_info_gain.
+    explicit_true_policy = """def appraise_frontier(payload):
+    return {
+        "credal_conservatism": 0.5,
+        "dominance_epsilon": 0.0,
+        "pareto_axes": ["signal", "continuation", "safety"],
+        "terminal_safety_penalty": 1.0,
+        "protect_top_priority": False,
+        "handles_voi": True,
+        "priority_scores": {a["action_id"]: a["total_value"] for a in payload["actions"]},
+        "soft_veto_ids": [],
+    }
+"""
+    plan_true, _ = _run(explicit_true_policy)
+    assert plan_true.effective_priority == pytest.approx(plan_true.total_value)
+
+    # 3. Explicit handles_voi=True also disables fallback VoI when priority_scores is omitted.
+    explicit_true_fallback = """def appraise_frontier(payload):
+    return {
+        "credal_conservatism": 0.5,
+        "handles_voi": True,
+    }
+"""
+    plan_true_fb, _ = _run(explicit_true_fallback)
+    assert plan_true_fb.effective_priority == pytest.approx(plan_true_fb.total_value)
+
+    # 4. Explicit handles_voi=False forces Core's VoI bonus ON even when code reads expected_info_gain.
+    explicit_false_policy = """def appraise_frontier(payload):
+    return {
+        "credal_conservatism": 0.5,
+        "dominance_epsilon": 0.0,
+        "pareto_axes": ["signal", "continuation", "safety"],
+        "terminal_safety_penalty": 1.0,
+        "protect_top_priority": False,
+        "handles_voi": False,
+        "priority_scores": {
+            a["action_id"]: a["total_value"] + 0.0 * a["expected_info_gain"]
+            for a in payload["actions"]
+        },
+        "soft_veto_ids": [],
+    }
+"""
+    plan_false, _ = _run(explicit_false_policy)
+    assert plan_false.effective_priority == pytest.approx(
+        plan_false.total_value + expected_bonus
+    )

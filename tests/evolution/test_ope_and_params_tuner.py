@@ -897,3 +897,105 @@ def appraise_frontier(payload):
     harvested_ids = [a["action_id"] for a in harvested.frontiers[0]["payload"]["actions"]]
     assert "cat_bad" not in harvested_ids
     assert harvested_ids == ["safe_good", "safe_worse"]
+
+
+def test_ope_frontier_ast_voi_detection_and_handles_voi_override() -> None:
+    """Offline OPE matches online AST VoI detection and explicit handles_voi overrides."""
+    # Two actions tied on total_value (0.50); only "probe" has positive expected_info_gain.
+    rec = ReplayFrontierRecord(
+        payload={
+            "actions": [
+                {
+                    "action_id": "probe",
+                    "unconditional_signal": 0.0,
+                    "signal_lower": 0.0,
+                    "signal_upper": 0.0,
+                    "continuation_value": 0.50,
+                    "continuation_lower": 0.50,
+                    "continuation_upper": 0.50,
+                    "expected_risk": 0.0,
+                    "expected_info_gain": 0.60,
+                    "total_value": 0.50,
+                    "terminal_transition": False,
+                },
+                {
+                    "action_id": "flat",
+                    "unconditional_signal": 0.0,
+                    "signal_lower": 0.0,
+                    "signal_upper": 0.0,
+                    "continuation_value": 0.50,
+                    "continuation_lower": 0.50,
+                    "continuation_upper": 0.50,
+                    "expected_risk": 0.0,
+                    "expected_info_gain": 0.0,
+                    "total_value": 0.50,
+                    "terminal_transition": False,
+                },
+            ],
+            "focal_entropy": 1.0,
+            "public_entropy": 1.0,
+        },
+        chosen_action_id="probe",
+        best_action_id="probe",
+        realized_utility=1.0,
+    )
+    ope = OfflineTraceEvaluator(
+        frontier_records=(rec,),
+        schema=DEFAULT_COGNITIVE_SCHEMA,
+        voi_weight=0.04,
+    )
+
+    # Comment/docstring mentioning expected_info_gain still gets Core's VoI tie-breaker -> ranking 1.0.
+    comment_genome = GEN0_GENOME.with_slots(
+        {
+            "frontier_policy.py": (
+                '"""Docstring mentioning expected_info_gain."""\n'
+                "def appraise_frontier(payload):\n"
+                "    # expected_info_gain comment\n"
+                "    return {\n"
+                "        'credal_conservatism': 0.5,\n"
+                "        'priority_scores': {a['action_id']: a['total_value'] for a in payload['actions']},\n"
+                "    }\n"
+            )
+        },
+        genome_id="ope-comment-voi",
+    )
+    # Explicit handles_voi=True suppresses Core's VoI tie-breaker -> exact tie -> ranking 0.5.
+    explicit_true_genome = GEN0_GENOME.with_slots(
+        {
+            "frontier_policy.py": (
+                "def appraise_frontier(payload):\n"
+                "    return {\n"
+                "        'credal_conservatism': 0.5,\n"
+                "        'handles_voi': True,\n"
+                "        'priority_scores': {a['action_id']: a['total_value'] for a in payload['actions']},\n"
+                "    }\n"
+            )
+        },
+        genome_id="ope-handles-voi-true",
+    )
+    # Explicit handles_voi=False keeps Core's VoI tie-breaker even though code reads expected_info_gain -> 1.0.
+    explicit_false_genome = GEN0_GENOME.with_slots(
+        {
+            "frontier_policy.py": (
+                "def appraise_frontier(payload):\n"
+                "    return {\n"
+                "        'credal_conservatism': 0.5,\n"
+                "        'handles_voi': False,\n"
+                "        'priority_scores': {\n"
+                "            a['action_id']: a['total_value'] + 0.0 * a['expected_info_gain']\n"
+                "            for a in payload['actions']\n"
+                "        },\n"
+                "    }\n"
+            )
+        },
+        genome_id="ope-handles-voi-false",
+    )
+
+    s_comment = ope.evaluate(comment_genome)
+    s_true = ope.evaluate(explicit_true_genome)
+    s_false = ope.evaluate(explicit_false_genome)
+    assert s_comment.valid and s_comment.q_ranking_score == pytest.approx(1.0)
+    assert s_true.valid and s_true.q_ranking_score == pytest.approx(0.5)
+    assert s_false.valid and s_false.q_ranking_score == pytest.approx(1.0)
+
