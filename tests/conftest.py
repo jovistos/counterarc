@@ -22,11 +22,17 @@ from counterarc.core.epistemic_ir import (
     EpistemicSeed,
     ObservationEvent,
 )
-from counterarc.core.genome_schema import GEN0_GENOME
+from counterarc.core.genome import HarnessGenome
 from counterarc.core.llm import LLMClient
-from counterarc.core.ports import BaseParticipantMixin, TurnContext
+from counterarc.core.ports import (
+    BaseParticipantMixin,
+    EpisodeEnv,
+    EpistemicParticipant,
+    TurnContext,
+)
 from counterarc.core.topology import GameTopology
-from counterarc.suite.harness import BenchmarkSuite
+from counterarc.runtime.schema import GEN0_GENOME
+from counterarc.suite.evaluator import MatchEvaluator
 from counterarc.suite.package import (
     EnvironmentPackage,
     OpponentBuildContext,
@@ -300,14 +306,14 @@ def build_toy_package() -> EnvironmentPackage:
         return presets if count is None else presets[: int(count)]
 
     def build_naive(
-        env: ToyEnv, seat: str, context: OpponentBuildContext
-    ) -> BaseParticipantMixin:
+        env: EpisodeEnv, seat: str, context: OpponentBuildContext
+    ) -> EpistemicParticipant:
         _ = env
         return ToyNaiveParticipant(seat, seed=context.seed)
 
     def build_counterarc(
-        env: ToyEnv, seat: str, context: OpponentBuildContext
-    ) -> Any:
+        env: EpisodeEnv, seat: str, context: OpponentBuildContext
+    ) -> EpistemicParticipant:
         if context.participant_factory is None:
             raise RuntimeError("no participant factory")
         return context.participant_factory(env, seat, context)
@@ -367,8 +373,8 @@ def toy_package() -> EnvironmentPackage:
 
 
 @pytest.fixture()
-def toy_suite(toy_package: EnvironmentPackage) -> BenchmarkSuite:
-    return BenchmarkSuite(toy_package, seed=0)
+def toy_suite(toy_package: EnvironmentPackage) -> MatchEvaluator:
+    return MatchEvaluator(toy_package, seed=0)
 
 
 @pytest.fixture()
@@ -377,7 +383,7 @@ def toy_env() -> ToyEnv:
 
 
 @pytest.fixture()
-def tiny_genome():
+def tiny_genome() -> HarnessGenome:
     return GEN0_GENOME
 
 
