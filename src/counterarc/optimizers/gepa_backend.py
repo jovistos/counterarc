@@ -50,6 +50,11 @@ class _GepaOptimizeResultLike(Protocol):
     total_metric_calls: int | None
 
 
+@runtime_checkable
+class _ModelDumpLike(Protocol):
+    def model_dump(self, *, mode: str = "json") -> Any: ...
+
+
 class _FileLogger:
     """Minimal GEPA logger that writes to a file without teeing stdout."""
 
@@ -138,7 +143,7 @@ _INTERLEAVED_ROLE_ORDER: tuple[SlotRole, ...] = (
 
 
 def _normalize_for_identity(value: Any) -> Any:
-    if hasattr(value, "model_dump") and callable(value.model_dump):
+    if isinstance(value, _ModelDumpLike) and callable(value.model_dump):
         return _normalize_for_identity(value.model_dump(mode="json"))
     if isinstance(value, Mapping):
         return {str(k): _normalize_for_identity(v) for k, v in value.items()}
