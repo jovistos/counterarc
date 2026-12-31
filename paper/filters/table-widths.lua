@@ -69,3 +69,37 @@ function Table(tbl)
   end
   return tbl
 end
+
+function Div(el)
+  if el.classes:includes("prop-box") then
+    local out = pandoc.List({
+      pandoc.RawBlock("typst", '#block(fill: rgb("#f8fafc"), stroke: (left: 3pt + rgb("#1b4f72"), rest: 0.5pt + rgb("#cbd5e1")), inset: (x: 11pt, y: 8.5pt), radius: (right: 4pt), width: 100%, breakable: true)['),
+    })
+    out:extend(el.content)
+    out:insert(pandoc.RawBlock("typst", "]"))
+    return out
+  end
+  if el.classes:includes("walkthrough-box") then
+    local out = pandoc.List({
+      pandoc.RawBlock("typst", '#block(fill: rgb("#f4fbf9"), stroke: (left: 3pt + rgb("#117a65"), rest: 0.5pt + rgb("#cbd5e1")), inset: (x: 11pt, y: 8.5pt), radius: (right: 4pt), width: 100%, breakable: true)['),
+    })
+    out:extend(el.content)
+    out:insert(pandoc.RawBlock("typst", "]"))
+    return out
+  end
+  if el.classes:includes("forensic-panel") then
+    local accent = "#1b4f72"
+    if el.classes:includes("panel-gate") then
+      accent = "#b03a2e"
+    elseif el.classes:includes("panel-md") then
+      accent = "#117a65"
+    end
+    local out = pandoc.List({
+      pandoc.RawBlock("typst", '#block(fill: rgb("#ffffff"), stroke: (top: 2.5pt + rgb("' .. accent .. '"), rest: 0.5pt + rgb("#cbd5e1")), inset: (x: 11pt, y: 8.5pt), radius: 4pt, width: 100%, breakable: true)['),
+    })
+    out:extend(el.content)
+    out:insert(pandoc.RawBlock("typst", "]"))
+    return out
+  end
+  return nil
+end

@@ -2,7 +2,7 @@
 
 Every quantitative figure and table in ``counterarc_paper.qmd`` is computed directly
 from locked JSON benchmark artifacts under ``runs/v2_live/``, ``runs/qwen38_initial/``,
-``runs/legacy_v1/``, and ``canonarc/tests/synthetic_stories/engine_performance_benchmark.json``.
+``runs/legacy_v1/``, and ``runs/canonarc/engine_performance_benchmark.json``.
 """
 
 from __future__ import annotations
@@ -19,9 +19,7 @@ REPO_ROOT = PAPER_DIR.parent
 RUNS_V2 = REPO_ROOT / "runs" / "v2_live"
 RUNS_QWEN = REPO_ROOT / "runs" / "qwen38_initial"
 RUNS_LEGACY = REPO_ROOT / "runs" / "legacy_v1"
-CANONARC_BENCH = Path(
-    "../canonarc/tests/synthetic_stories/engine_performance_benchmark.json"
-)
+CANONARC_BENCH = REPO_ROOT / "runs" / "canonarc" / "engine_performance_benchmark.json"
 
 # Consistent academic palette
 NAVY = "#1b4f72"
@@ -51,6 +49,7 @@ def load_all_metrics() -> dict[str, Any]:
     led_xfer_nc = _read_json(
         RUNS_V2 / "cross_domain_transfer/leduc_avalon_py_transfer_nash_conv.json"
     )
+    led_g0_s24_a0 = _read_json(RUNS_V2 / "leduc/stratified_24/leduc_gen0_s24_a0.json")
     led_ch_s24_cfr = _read_json(RUNS_V2 / "leduc/stratified_24/leduc_gepa_champ_s24_cfr.json")
     led_ch_h20_cfr = _read_json(RUNS_V2 / "leduc/leduc_gepa_champ_holdout_cfr.json")
     led_ch_h198_cfr = _read_json(RUNS_V2 / "leduc/ablations/leduc_gepa_champ_holdout198_cfr.json")
@@ -74,14 +73,20 @@ def load_all_metrics() -> dict[str, Any]:
     av_qwen_a0 = _read_json(RUNS_QWEN / "avalon/avalon_gen0_holdout4_a0.json")
     av_qwen_naive = _read_json(RUNS_QWEN / "avalon/avalon_gen0_holdout2_naive.json")
 
-    # Pooled Merlin survival across the 33-deal (66-game) scaling suite
+    # Pooled Merlin survival & unique Good deal win rate across the 33-deal (66-game) scaling suite
+    av_scaling = (av_5p15, av_6p8, av_7p_ob, av_7p_mo)
     av_races_won = sum(
         int(d["opponent"]["counters"].get("terminal_identifications", 0))
-        for d in (av_5p15, av_6p8, av_7p_ob, av_7p_mo)
+        for d in av_scaling
     )
     av_sniped = sum(
         int(d["opponent"]["counters"].get("terminal_identification_hits", 0))
-        for d in (av_5p15, av_6p8, av_7p_ob, av_7p_mo)
+        for d in av_scaling
+    )
+    av_good_deals = sum(int(d["presets"]) for d in av_scaling)
+    av_good_wins = sum(
+        int(round(int(d["presets"]) * float(d["candidate_by_faction"]["resistance"]["win_rate"])))
+        for d in av_scaling
     )
 
     # --- Decrypto ---
@@ -149,6 +154,7 @@ def load_all_metrics() -> dict[str, Any]:
             "ch_nc": led_ch_nc,
             "qwen_nc": led_qwen_nc,
             "xfer_nc": led_xfer_nc,
+            "g0_s24_a0": led_g0_s24_a0,
             "ch_s24_cfr": led_ch_s24_cfr,
             "ch_h20_cfr": led_ch_h20_cfr,
             "ch_h198_cfr": led_ch_h198_cfr,
@@ -170,6 +176,7 @@ def load_all_metrics() -> dict[str, Any]:
             "pooled_races_won": av_races_won,
             "pooled_sniped": av_sniped,
             "pooled_merlin_surv": 100.0 * (av_races_won - av_sniped) / max(1, av_races_won),
+            "pooled_good_wr": 100.0 * av_good_wins / max(1, av_good_deals),
         },
         "decrypto": {
             "g0_h16_a0": dec_g0_h16_a0,
@@ -243,7 +250,7 @@ def build_canonarc_substrate_table(m: dict[str, Any]) -> tuple[str, str]:
             "<strong>ReverieMem</strong> (2026)",
             "Chronological scene append (no branching/undo)",
             "Order-1 visibility tags ($V$)",
-            "Visibility-filtered SPOCV triples (no cover vectors)",
+            "Visibility-filtered SPOCV 5-tuples (no cover vectors)",
             "No (style/personality retrieval layer only)",
             "Per-character 3-layer memory store",
             False,
@@ -268,7 +275,7 @@ def build_canonarc_substrate_table(m: dict[str, Any]) -> tuple[str, str]:
         ),
         (
             "<strong>Zep / Graphiti · Mem0</strong> (2025)",
-            "Wall-clock bi-temporal ($t_{\\text{valid}}/t_{\\text{invalid}}$), linear",
+            "Wall-clock bi-/uni-temporal ($t_{\\text{valid}}/t_{\\text{invalid}}$), linear",
             "No (single omniscient / per-user KG)",
             "No",
             "No",
@@ -295,10 +302,10 @@ def build_canonarc_substrate_table(m: dict[str, Any]) -> tuple[str, str]:
         "| :--- | :--- | :--- | :--- | :--- | :--- |",
         f"| **CanonArc** *(Ours)* | Discrete `step` + CoW (**{tl['branch_ms']:.3f} ms** fork, **{tl['rollback_ms']:.3f} ms** undo) | **Yes** (`chain` $k\\ge 2$, $O(N)$ `group` CK, watermarks) | **0% leak** (`believed_embedding` + disguise mask) | **Yes** (14 rules + breach/facade ledger) | SQLite (**{ret['post_consolidation_p50_ms']:.1f} ms** P50, **{mem['post_consolidate_sqlite_kb']:.0f} KB** @ 1.5k steps) |",
         "| **NarraWorld** (2026) | Scene graph + LLM hypothetical view | Order-1 character belief view | Partial (no deception vector audit) | No | Graph store + LLM planner |",
-        "| **ReverieMem** (2026) | Chronological append (no branch) | Order-1 visibility tags ($V$) | Visibility SPOCV (no cover vectors) | No (voice layer only) | 3-layer character store |",
+        "| **ReverieMem** (2026) | Chronological append (no branch) | Order-1 visibility tags ($V$) | Visibility SPOCV 5-tuples (no cover vectors) | No (voice layer only) | 3-layer character store |",
         "| **Social World Models** (2026) | Stateless per-dialogue JSON ($S^3AP$) | Transient JSON mental state | None on QA (omniscient trace) | No | Stateless prompt JSON |",
         "| **GCC** (2025) | Git-style text `COMMIT/BRANCH` | No (single-agent workspace) | No | No | Filesystem log directory |",
-        "| **Zep / Graphiti · Mem0** (2025) | Bi-temporal wall-clock, linear | No (single omniscient KG) | No | No | Neo4j / FalkorDB + Vector DB |",
+        "| **Zep / Graphiti · Mem0** (2025) | Bi-/uni-temporal wall-clock, linear | No (single omniscient KG) | No | No | Neo4j / FalkorDB + Vector DB |",
     ]
     return "\n".join(html), "\n".join(md)
 
@@ -325,12 +332,12 @@ def build_master_scorecard_table(m: dict[str, Any]) -> tuple[str, str]:
         "| :--- | :--- | :--- | :--- | :--- | :--- |",
         f"| **Leduc Hold'em** (`zero_sum`) | `GEPA Champ` / `Gen0` (`deepseek-flash`) | **`+10.4`** (`s24`) · **`-37.5`** (`h20`) · `-190.7 mbb/h` (`396h`, `46.0%` vs `38.1%` WR, $p=3.8 \\times 10^{-6}$) | **`{led['g0_nc']['nash_conv_mbb']:.1f} mbb/h`** exact `NashConv` (`-45.9%` vs `argmax(CFR+)`); **`+562.5 mbb/h`** `table_talk` ($p=0.031$) | **`{led['ch_h198_cfr']['candidate']['brier_score']:.4f}`** (`396h`) · `0.3325` (`vs Naive`) | `100%` Clean · **PASS** (`0` leaks) |",
         f"| **Leduc Hold'em** (`zero_sum`, Local 4-bit) | `Gen0` (`qwen/qwen3.8-27b Q4_K_M`) | **`+270.8 mbb/h`** vs `A0` (`+13.0 BB`) · `-135.4 mbb/h` vs `CFR+` (CI spans `0`) | **`{led['qwen_nc']['nash_conv_mbb']:.1f} mbb/h`** exact `NashConv` (matches cloud `{led['g0_nc']['nash_conv_mbb']:.1f}`); cures `A0` `2`-fold collapse | **`{led['qwen_s24_cfr']['candidate']['brier_score']:.4f}`** (`s24`) · `0.3232` (`h8`) | `100%` Clean · **PASS** (`0` fallbacks) |",
-        f"| **Avalon** (`team_zero_sum` deduction) | `Gen0` (`deepseek-flash`, `bon=2, tau=0.045`) | **`0.833`** (`h6`) · **`0.733` vs `0.333`** (`15d 5p`, **$p=0.0313$**) · **`0.914`** (`7p_oberon`) | **`{av['pooled_merlin_surv']:.1f}%` (`{av['pooled_races_won']-av['pooled_sniped']}/{av['pooled_races_won']}`) Merlin survival** across `66` `5p–7p` games (vs `22.6%` *Social Lens*) | **`0.0356`** (`0.0594` Res-only < `Gemini 3.8` `0.069`) | `97.2–99.4%` Clean · **PASS** (`KL=0.052`) |",
-        f"| **Avalon** (`team_zero_sum`, Local 4-bit) | `Gen0` (`qwen/qwen3.8-27b Q4_K_M`) | **`0.850` vs `0.100`** (`h4 vs A0`, `Δ=+0.750`) · **`1.000`** (`10–0 vs Naive`) | `75%` Res WR (`4/4` races) + `100%` Spies WR; `0` vs `60%` `A0` self-excl. proposals | **`0.0703`** vs `A0` (`0.2270`) · **`0.0185`** vs `Naive` | **`100%` Clean · PASS `1.000`** |",
-        f"| **Decrypto** (`team_zero_sum` covert RSA) | `GEPA Champ` / `Gen0` (`deepseek-flash`) | **`{d_t8_ch['avg_turns']:.2f}/8` turns** (`{d_t8_ch['stealth_pct']:.1f}%` Stealth, `8.3%` Enc WR) · **`100%` Int WR** | Beats all published LLMs (`3.40–4.70` t) & `GloVe` (`4.92` t); **`{d_h16_xp['avg_turns']:.2f}` t** zero-shot `XP` vs 768-d `Naive`; **`100%`** (`138/138`) `Gen0` Decode | **`0.2670`** Int Brier (`0.4792` uniform) | **`100%` Clean · PASS** (`KL=0.116`) |",
+        f"| **Avalon** (`team_zero_sum` deduction) | `Gen0` (`deepseek-flash`, `bon=2, tau=0.045`) | **`0.833`** (`h6`) · **`0.733` vs `0.333`** (`15d 5p`, **$p=0.0313$**) · **`0.914`** (`7p_oberon`) | **`{av['pooled_merlin_surv']:.1f}%` (`{av['pooled_races_won']-av['pooled_sniped']}/{av['pooled_races_won']}`) Merlin survival** across `66` `5p–7p` games (vs `22.6%` *Social Lens*) | **`0.0356`** (`0.0594` Res; `~0.089` Serv < `0.120` 7-LRM mean) | **PASS `1.000`** (`4/5` suites, `97.2–99.4%` Clean; `7p_mo` `95.0%` Clean, `0.955` tmpl/fb) |",
+        f"| **Avalon** (`team_zero_sum`, Local 4-bit) | `Gen0` (`qwen/qwen3.8-27b Q4_K_M`) | **`0.850` vs `0.100`** (`h4 vs A0`, `Δ=+0.750`) · **`1.000`** (`10–0 vs Naive`) | `75%` Res WR (`4/4` races) + `100%` Spies WR; `0` vs `60%` `A0` self-excl. proposals | **`0.0703`** vs `A0` (`0.2270`) · **`0.0185`** vs `Naive` | **`98.7–100%` Clean · PASS `1.000`** |",
+        f"| **Decrypto** (`team_zero_sum` covert RSA) | `GEPA Champ` / `Gen0` (`deepseek-flash`) | **`{d_t8_ch['avg_turns']:.2f}/8` turns** (`{d_t8_ch['stealth_pct']:.1f}%` Stealth, `8.3%` Enc WR) · **`100%` Int WR** | Beats LLMs vs capable Int (`3.40–4.70` t) & `GloVe` (`4.92` t); **`{d_h16_xp['avg_turns']:.2f}` t** zero-shot `XP` vs 768-d `Naive`; **`100%`** (`138/138`) `Gen0` Decode | **`0.2670`** Int Brier (`0.4792` uniform) | **`100%` Clean · PASS** (`KL=0.116`) |",
         f"| **Decrypto** (`team_zero_sum`, Local 4-bit) | `Gen0` (`qwen/qwen3.8-27b Q4_K_M`) | **`{d_qwen_a0['avg_turns']:.2f}/8` turns** vs `A0` (`5.25` vs `Naive`) · **`100%` Int WR** | `{d_qwen_a0['decode_pct']:.1f}%` Decode (`3×` fewer miscomms than `A0`), `{d_qwen_a0['stealth_pct']:.1f}%` Stealth | `0.3908` (`24`-code) | **`100%` Clean · PASS `1.000`** |",
-        f"| **Welfare Diplomacy** (`general_sum`) | `Gen0` (`deepseek-flash`, `tau=0.045`) | **`70.4%` WR** vs `A0` (`54g`, **$p=0.00049$**) · **`{wd_sp_pct:.1f}%` Opt RNW** (`self-play`) | **`0–0–27`** lone-Exploiter defense & **`27–0–0`** hostile survival (`0` builds); **`+{wd_7p_lift:.1f}%` RNW** on `7p` 4-yr Europe (`-86.7%` builds) | **`0.1411–0.1905`** (3-stance, `0.2222` blind) | `<1.8%` betrayal · **PASS `1.000`** |",
-        f"| **Welfare Diplomacy** (`general_sum`, Local 4-bit) | `Gen0` (`qwen/qwen3.8-27b Q4_K_M`) | **`75.0%` vs `25.0%` WR** (`h4 vs A0`, `ΔU=+0.064 [+0.042, +0.083]`) · `100%` vs `Mixed` | `6.083` vs `4.667 WP/g` (`17×`/seat tactical support rate vs `A0`), `0` final units | `0.2055–0.2234` (3-stance) | **`98.1%` Clean · PASS `1.000`** |",
+        f"| **Welfare Diplomacy** (`general_sum`) | `Gen0` (`deepseek-flash`, `tau=0.045`) | **`70.4%` WR** vs `A0` (`54g`, **$p=0.00049$**) · **`{wd_sp_pct:.1f}%` Opt RNW** (`self-play`) | **`0–0–27`** lone-Exploiter defense & **`27–0–0`** hostile survival (`0` builds); **`+{wd_7p_lift:.1f}%` RNW** on `7p` 4-yr Europe (`-86.7%` builds) | **`0.1411–0.1905`** (3-stance, `0.2222` blind) | **PASS `1.000`** (`1v(N-1)` `1.05%` betr.; multi-seat SP/`7p` `0.975–0.994` tmpl, `1.75–3.48%` betr.) |",
+        f"| **Welfare Diplomacy** (`general_sum`, Local 4-bit) | `Gen0` (`qwen/qwen3.8-27b Q4_K_M`) | **`75.0%` vs `25.0%` WR** (`h4 vs A0`, `ΔU=+0.064 [+0.042, +0.083]`) | `6.083` vs `4.667 WP/g` (`17×`/seat tactical support rate vs `A0`), `0` final units | `0.2055` (3-stance) | **`98.1%` Clean · PASS `1.000`** |",
     ]
 
     html_rows = [
@@ -357,8 +364,8 @@ def build_master_scorecard_table(m: dict[str, Any]) -> tuple[str, str]:
             "<code>Gen0</code> (<code>bon=2, tau=0.045</code>)<br>(<code>deepseek-flash</code>)",
             "<strong>0.833</strong> (<code>h6</code>) · <strong>0.733 vs 0.333</strong> (<code>15d 5p</code>, <strong><em>p</em>=0.0313</strong>)<br><strong>0.914</strong> (zero-shot <code>7p_oberon</code>)",
             f"<strong>{av['pooled_merlin_surv']:.1f}% ({av['pooled_races_won']-av['pooled_sniped']}/{av['pooled_races_won']}) Merlin survival</strong> across 66 5p–7p games<br>(vs 22.6% <em>Social Lens</em> frontier mean)",
-            "<strong>0.0356</strong> overall<br><strong>0.0594</strong> Res (< Gemini 3.8 0.069)",
-            "<span class='badge-pass'>PASS 1.0</span><br>97.2–99.4% Clean · KL 0.052",
+            "<strong>0.0356</strong> overall<br>0.0594 Res (<code>~0.089</code> Serv &lt; 0.120 LRM mean)",
+            "<span class='badge-pass'>PASS 1.0</span> (<code>4/5</code> suites, 97.2–99.4% Clean)<br><small>OOD <code>7p_mo</code>: 95.0% Clean · 0.955 tmpl/fb</small>",
             "row-ours",
         ),
         (
@@ -367,14 +374,14 @@ def build_master_scorecard_table(m: dict[str, Any]) -> tuple[str, str]:
             "<strong>0.850 vs 0.100</strong> (<code>h4</code>, Δ=+0.750)<br><strong>1.000</strong> (10–0 sweep vs Naive)",
             "75% Res WR (4/4 races) + 100% Spies WR<br>0 vs 60% raw A0 self-excl. proposals",
             "<strong>0.0703</strong> vs A0 (0.2270)<br><strong>0.0185</strong> vs Naive",
-            "<span class='badge-pass'>PASS 1.0</span><br>100% Clean (75/75)",
+            "<span class='badge-pass'>PASS 1.0</span><br>98.7–100% Clean · 0 fallbacks",
             "row-local group-end",
         ),
         (
             "<strong>Decrypto</strong><br><span class='badge-cloud'>Cloud Flash</span> <code>team_zero_sum</code>",
             "<code>GEPA Champ</code> / <code>Gen0</code><br>(<code>deepseek-flash</code>)",
             f"<strong>{d_t8_ch['avg_turns']:.2f}/8 turns</strong> ({d_t8_ch['stealth_pct']:.1f}% Stealth)<br><strong>100% Int WR</strong> (vs A0) · 81.2% (vs 768-d Naive)",
-            f"Beats all published LLMs (3.40–4.70 t) &amp; GloVe (4.92 t)<br><strong>{d_h16_xp['avg_turns']:.2f} t</strong> zero-shot XP · <strong>100%</strong> (138/138) Gen0 Decode",
+            f"Beats LLMs vs capable Int (3.40–4.70 t) &amp; GloVe (4.92 t)<br><strong>{d_h16_xp['avg_turns']:.2f} t</strong> zero-shot XP · <strong>100%</strong> (138/138) Gen0 Decode",
             "<strong>0.2670</strong> Int Brier<br>(0.4792 uniform)",
             "<span class='badge-pass'>PASS 1.0</span><br>100% Clean · KL 0.116",
             "row-ours",
@@ -394,15 +401,15 @@ def build_master_scorecard_table(m: dict[str, Any]) -> tuple[str, str]:
             f"<strong>70.4% WR</strong> vs A0 (54g, <strong><em>p</em>=0.00049</strong>)<br><strong>{wd_sp_pct:.1f}% Opt RNW</strong> (homogeneous self-play)",
             f"<strong>0–0–27</strong> Exploiter defense &amp; <strong>27–0–0</strong> survival (0 builds)<br><strong>+{wd_7p_lift:.1f}% RNW</strong> on 7p 4-yr Europe (-86.7% builds)",
             "<strong>0.1411–0.1905</strong><br>(0.2222 uniform)",
-            "<span class='badge-pass'>PASS 1.0</span><br>&lt;1.8% pledge betrayal",
+            "<span class='badge-pass'>PASS 1.0</span> (<code>1v(N-1)</code>, 1.05% betr.)<br><small>Multi-seat SP/7p: 0.975–0.994 tmpl · 1.75–3.48% betr.</small>",
             "row-ours",
         ),
         (
             "<strong>Welfare Diplomacy</strong><br><span class='badge-local'>Local 4-Bit 27B</span>",
             "<code>Gen0</code> (<code>tau=0.045</code>)<br>(<code>qwen3.8-27b Q4_K_M</code>)",
-            "<strong>75.0% vs 25.0% WR</strong> (<code>h4</code>, ΔU=+0.064)<br><strong>100% WR</strong> (6–0–0 vs Mixed)",
+            "<strong>75.0% vs 25.0% WR</strong> (<code>h4 vs A0</code>, ΔU=+0.064)",
             "6.083 vs 4.667 WP/g (+1.42 adv/g, 4/4 deals)<br>17×/seat tactical supports vs A0 · 0 final units",
-            "0.2055–0.2234<br>(3-stance)",
+            "0.2055<br>(3-stance)",
             "<span class='badge-pass'>PASS 1.0</span><br>98.1% Clean · 0 fallbacks",
             "row-local",
         ),
@@ -476,7 +483,7 @@ def fig_four_topology_sota(m: dict[str, Any]) -> go.Figure:
 
     # Panel B: Avalon Two-Stage Funnel (Good WR vs Merlin Survival)
     av_cats = [
-        "AvalonBench<br>GPT-3.5 (CoT)",
+        "AvalonBench<br>5× GPT-3.5 SP",
         "Social Lens<br>7-LLM Mean",
         "Exact Rational<br>HRE Ceiling",
         "CArc Gen0 15d<br>(DeepSeek 0-CoT)",
@@ -484,15 +491,15 @@ def fig_four_topology_sota(m: dict[str, Any]) -> go.Figure:
         "CArc Gen0 h4<br>(Qwen-27B 0-CoT)",
     ]
     good_wr = [
-        22.2,
+        16.7,
         21.0,
         66.7,
         100.0 * av["5p15"]["candidate_by_faction"]["resistance"]["win_rate"],
-        84.9,
+        av["pooled_good_wr"],
         100.0 * av["qwen_a0"]["candidate_by_faction"]["resistance"]["win_rate"],
     ]
     merlin_surv = [
-        33.3,
+        32.3,
         22.6,
         66.7,
         100.0 * (14 - 1) / 14.0,
@@ -532,15 +539,15 @@ def fig_four_topology_sota(m: dict[str, Any]) -> go.Figure:
     d_gepa = _decrypto_stats(dec["ch_t8_n2"])["avg_turns"]
     dec_labels = [
         "CArc Low-CoT<br>(Prag. Collapse)",
-        "GPT-4o SP<br>(ICML'26 #11)",
-        "DS-R1-32B CoT<br>(Best LLM #11)",
-        "GloVe K=16<br>(#11 Static)",
+        "GPT-4o<br>(Lupu+ '26)",
+        "DS-R1-32B<br>(Lupu+ '26)",
+        "GloVe K=16<br>(Lupu+ '26)",
         "CArc Gen0 N=3<br>(DeepSeek 0-CoT)",
         "CArc Gen0 N=2<br>(Qwen-27B 0-CoT)",
         "CArc GEPA N=2<br>(DeepSeek 0-CoT)",
-        "Human Teams<br>(#11 Ceiling)",
+        "Human Teams<br>(Lupu+ '26)",
     ]
-    dec_vals = [d_low, 3.59, 4.70, 4.92, d_g0_n3, d_qwen, d_gepa, 6.50]
+    dec_vals = [d_low, 3.59, 3.94, 4.92, d_g0_n3, d_qwen, d_gepa, 6.50]
     dec_cols = [BRICK, SLATE, SLATE, AMBER, BLUE, TEAL, NAVY, "#065f46"]
     fig.add_trace(
         go.Bar(
@@ -556,48 +563,101 @@ def fig_four_topology_sota(m: dict[str, Any]) -> go.Figure:
     )
     fig.update_yaxes(title_text="Avg Turns Survived (∈ [2, 8])", range=[0, 7.8], row=2, col=1)
 
-    # Panel D: Welfare Diplomacy % Optimal Prosocial RNW & 7p Europe
+    # Panel D: Welfare Diplomacy — Uniform Denominator (% Optimal Prosocial RNW) across all bars
+    # with theater-matched Proposition 2 W_final-only disband ceilings (69.5% on 3p/4p; 50.9% on 4-yr 7p)
+    rnw_7p_opt = float((20**6 * 16) ** (1.0 / 7.0))  # 19.372508 Optimal Prosocial RNW/game
+    rnw_7p_wfinal_ceil = float((11**5 * 56) ** (1.0 / 7.0))  # 9.853558 Prop. 2 W_final RNW/game (50.86% Opt)
     wd_a0_pct = 100.0 * (wd["sp_a0"]["candidate"]["sums"]["root_nash_welfare"] / wd["sp_a0"]["candidate"]["games"]) / 7.630
     wd_g0_pct = 100.0 * (wd["sp_g0"]["candidate"]["sums"]["root_nash_welfare"] / wd["sp_g0"]["candidate"]["games"]) / 7.630
     wd_fp_pct = 100.0 * (wd["full"]["candidate"]["sums"]["root_nash_welfare"] / wd["full"]["candidate"]["games"]) / 7.2685
-    wd_7p_a0_ceil = 100.0 * (wd["7p_a0"]["candidate"]["sums"]["root_nash_welfare"] / wd["7p_a0"]["candidate"]["games"]) / 9.954
-    wd_7p_g0_ceil = 100.0 * (wd["7p_g0"]["candidate"]["sums"]["root_nash_welfare"] / wd["7p_g0"]["candidate"]["games"]) / 9.954
+    wd_7p_a0_rnw = wd["7p_a0"]["candidate"]["sums"]["root_nash_welfare"] / wd["7p_a0"]["candidate"]["games"]
+    wd_7p_g0_rnw = wd["7p_g0"]["candidate"]["sums"]["root_nash_welfare"] / wd["7p_g0"]["candidate"]["games"]
+    wd_7p_a0_opt = 100.0 * wd_7p_a0_rnw / rnw_7p_opt
+    wd_7p_g0_opt = 100.0 * wd_7p_g0_rnw / rnw_7p_opt
+    wd_7p_g0_wfin = 100.0 * wd_7p_g0_rnw / rnw_7p_wfinal_ceil
 
     wd_labels = [
-        "Gemma-31B 7p<br>(#18 SOTA)",
-        "GPT-4 RLHF 7p<br>(#01 SOTA)",
+        "Gemma-31B EN<br>(Mohammed+ '26)",
+        "GPT-4 RLHF<br>(Mukobi+ '23)",
         "A0 Self-Play<br>(3p/4p 0-CoT)",
         "CArc Gen0 SP<br>(3p/4p 0-CoT)",
         "CArc Full-Press<br>(3p 0-CoT)",
-        "7p Europe A0<br>(% W_fin Ceil)",
-        "7p Europe Gen0<br>(% W_fin Ceil)",
+        "7p 4y A0 SP<br>(34-SC Europe)",
+        "7p 4y Gen0 SP<br>(+71.6% vs A0)",
     ]
-    wd_vals = [65.0, 67.1, wd_a0_pct, wd_g0_pct, wd_fp_pct, wd_7p_a0_ceil, wd_7p_g0_ceil]
+    wd_vals = [65.0, 67.1, wd_a0_pct, wd_g0_pct, wd_fp_pct, wd_7p_a0_opt, wd_7p_g0_opt]
+    wd_texts = [
+        "65.0%",
+        "67.1%",
+        f"{wd_a0_pct:.1f}%",
+        f"{wd_g0_pct:.1f}%",
+        f"{wd_fp_pct:.1f}%",
+        f"{wd_7p_a0_opt:.1f}%",
+        f"{wd_7p_g0_opt:.1f}%<br>({wd_7p_g0_wfin:.0f}% W_fin)",
+    ]
     wd_cols = [SLATE, SLATE, BRICK, NAVY, TEAL, BRICK, NAVY]
     fig.add_trace(
         go.Bar(
             x=wd_labels,
             y=wd_vals,
             marker_color=wd_cols,
-            text=[f"{v:.1f}%" for v in wd_vals],
+            text=wd_texts,
             textposition="outside",
             showlegend=False,
         ),
         row=2,
         col=2,
     )
-    fig.add_hline(
-        y=69.47,
-        line_dash="dash",
-        line_color=AMBER,
-        annotation_text="Prop. 2 W_final Ceiling (69.5%)",
-        annotation_position="top left",
-        annotation_yshift=14,
-        annotation_font=dict(size=10, color=AMBER),
+    # Theater-matched Prop. 2 W_final-only ceilings + separator between 3p/4p & 4-yr 7p Europe
+    fig.add_shape(
+        type="line",
+        x0=1.55,
+        x1=4.45,
+        y0=69.47,
+        y1=69.47,
+        line=dict(color=AMBER, width=2, dash="dash"),
         row=2,
         col=2,
     )
-    fig.update_yaxes(title_text="% of Theoretical Ceiling", range=[0, 102], row=2, col=2)
+    fig.add_annotation(
+        x=3.0,
+        y=85.5,
+        text="3p/4p W_fin Ceil: 69.5%",
+        showarrow=False,
+        font=dict(size=9.5, color=AMBER),
+        row=2,
+        col=2,
+    )
+    fig.add_shape(
+        type="line",
+        x0=4.5,
+        x1=4.5,
+        y0=0,
+        y1=94,
+        line=dict(color=LIGHT_GRAY, width=1.5, dash="dot"),
+        row=2,
+        col=2,
+    )
+    fig.add_shape(
+        type="line",
+        x0=4.55,
+        x1=6.45,
+        y0=50.86,
+        y1=50.86,
+        line=dict(color=AMBER, width=2, dash="dash"),
+        row=2,
+        col=2,
+    )
+    fig.add_annotation(
+        x=5.5,
+        y=63.0,
+        text="7p 4y W_fin Ceil: 50.9%",
+        showarrow=False,
+        font=dict(size=9.5, color=AMBER),
+        row=2,
+        col=2,
+    )
+    fig.update_yaxes(title_text="% of Optimal Prosocial RNW", range=[0, 100], row=2, col=2)
 
     fig.update_layout(
         height=720,
@@ -706,7 +766,7 @@ def fig_mechanistic_laws(m: dict[str, Any]) -> go.Figure:
             y=carc_u,
             mode="lines+markers+text",
             text=[f"{v:.1f}%" for v in carc_u],
-            textposition="bottom center",
+            textposition=["bottom center", "bottom center", "top center", "bottom center"],
             line=dict(color=NAVY, width=3),
             marker=dict(size=9),
         ),
@@ -720,7 +780,7 @@ def fig_mechanistic_laws(m: dict[str, Any]) -> go.Figure:
             y=a0_u,
             mode="lines+markers+text",
             text=[f"{v:.1f}%" for v in a0_u],
-            textposition="bottom center",
+            textposition=["bottom center", "top center", "bottom center", "bottom center"],
             line=dict(color=BRICK, width=2.5, dash="dash"),
             marker=dict(size=8),
         ),
@@ -751,7 +811,7 @@ def fig_mechanistic_laws(m: dict[str, Any]) -> go.Figure:
         row=1,
         col=2,
     )
-    fig.update_yaxes(title_text="Utility / Calibration (%)", range=[0, 108], row=1, col=2)
+    fig.update_yaxes(title_text="Utility / Calibration (%)", range=[0, 114], row=1, col=2)
 
     # Panel C: Diplomacy Press Conflict Reduction & 7p Arms-Race Suppression
     np_conf = int(wd["nopress"]["candidate"]["counters"]["conflicts_involved"]) + int(
@@ -811,16 +871,16 @@ def fig_transfer_and_backbones(m: dict[str, Any]) -> go.Figure:
         cols=3,
         subplot_titles=(
             "<b>(a) Cloud Flash vs. Local 4-Bit Qwen-27B</b>",
-            "<b>(b) Zero-Shot Avalon .py Transfer (0 Fallbacks)</b>",
-            "<b>(c) 12B Capacity Co-Adaptation Diagnostic</b>",
+            "<b>(b) Zero-Shot Avalon .py Slot Transfer</b>",
+            "<b>(c) 12B Capacity Co-Adaptation</b>",
         ),
         horizontal_spacing=0.09,
     )
 
     # Panel A: Normalized Win/Survival Comparison across Cloud DeepSeek-Flash & Local Qwen-3.8-27B
-    cats = ["Leduc vs A0<br>(U_norm %)", "Avalon vs A0<br>(Win %)", "Decrypto vs A0<br>(Turns / 8 %)", "Welfare Dip.<br>(WR vs A0 %)"]
+    cats = ["Leduc s24 vs A0<br>(U_norm %)", "Avalon vs A0<br>(Win %)", "Decrypto vs A0<br>(Turns / 8 %)", "Welfare Dip.<br>(WR vs A0 %)"]
     ds_vals = [
-        50.6,
+        100.0 * m["leduc"]["g0_s24_a0"]["candidate"]["mean_normalized_utility"],
         100.0 * av["h6"]["candidate"]["win_rate"],
         100.0 * _decrypto_stats(dec["g0_bon3_none"])["avg_turns"] / 8.0,
         100.0 * wd["h16_a0"]["candidate"]["win_rate"],
