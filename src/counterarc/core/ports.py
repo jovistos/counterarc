@@ -1,15 +1,16 @@
-"""Reflection-free structural ports for environments and participants.
+"""Reflection-free structural ports for environments, participants, and proposers.
 
-Every hook the match driver needs is declared explicitly on a protocol.  There
-are no ``getattr`` fallbacks, signature probes, or optional-method tunnels:
-implementing the protocol is the entire contract.
+Every hook the match driver, runtime, and evolution loop need is declared
+explicitly on a protocol.  There are no ``getattr`` fallbacks, signature probes,
+or optional-method tunnels: implementing the protocol is the entire contract.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from .channels import SeatOutcome, StageSpec, TurnDecision
 from .epistemic_ir import (
@@ -18,9 +19,13 @@ from .epistemic_ir import (
     BeliefView,
     EpistemicSeed,
     GoalOption,
+    HindsightTarget,
     ObservationEvent,
 )
+from .genome import HarnessGenome, ReflectiveCase
+from .telemetry import AgentTelemetry
 from .topology import GameTopology, SeatId
+from .trace import EpisodeCognitiveTrace
 
 
 @runtime_checkable
@@ -32,9 +37,19 @@ class DraftSanitizer(Protocol):
     def sanitize_unconditional(self, draft_text: str) -> str: ...
 
 
-@dataclass(frozen=True)
-class TurnContext:
+@runtime_checkable
+class Embedder(Protocol):
+    """Typed text-embedding interface shared across plugins and canonarc."""
+
+    def embed_batch(self, texts: Sequence[str]) -> Sequence[Any]: ...
+
+    def embed_text(self, text: str) -> Any: ...
+
+
+class TurnContext(BaseModel):
     """Per-turn facts supplied to a participant alongside the legal actions."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     step: int
     participants: tuple[SeatId, ...]
@@ -44,6 +59,42 @@ class TurnContext:
     communication_goals: tuple[GoalOption, ...] = ()
     speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None
     actor_stimulus: str = ""
+
+
+class ProposalBatch(BaseModel):
+    """Structured output of one proposer call (slot updates plus validation errors)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    updates: dict[str, str] = Field(default_factory=dict)
+    validation_errors: dict[str, tuple[str, ...]] = Field(default_factory=dict)
+
+
+@runtime_checkable
+class GenomeProposer(Protocol):
+    """Unified stateless proposer protocol shared by evolution and regret evaluation."""
+
+    def propose(
+        self,
+        genome: HarnessGenome,
+        cases: Sequence[ReflectiveCase] = (),
+        target_slots: Sequence[str] | None = None,
+        generation: int = 0,
+        *,
+        metadata: Mapping[str, Any] | None = None,
+        archive: Any | None = None,
+    ) -> ProposalBatch: ...
+
+    def mark_rejected(
+        self,
+        genome: HarnessGenome,
+        updates: Mapping[str, str],
+        target_slots: Sequence[str] = (),
+        *,
+        reason: str = "",
+        metadata: Mapping[str, Any] | None = None,
+        archive: Any | None = None,
+    ) -> str: ...
 
 
 @runtime_checkable
@@ -117,7 +168,9 @@ class EpistemicParticipant(Protocol):
 
     def exported_world(self) -> Any | None: ...
 
-    def cognitive_trace(self) -> Any | None: ...
+    def cognitive_trace(self) -> EpisodeCognitiveTrace | None: ...
+
+    def telemetry(self) -> AgentTelemetry | None: ...
 
 
 class BaseParticipantMixin:
@@ -137,7 +190,10 @@ class BaseParticipantMixin:
     def exported_world(self) -> Any | None:
         return None
 
-    def cognitive_trace(self) -> Any | None:
+    def cognitive_trace(self) -> EpisodeCognitiveTrace | None:
+        return None
+
+    def telemetry(self) -> AgentTelemetry | None:
         return None
 
 
@@ -185,6 +241,13 @@ class CoarseLabelEnv(Protocol):
 
 
 @runtime_checkable
+class HindsightEvaluatorEnv(Protocol):
+    """Optional sub-protocol supplying omniscient hindsight targets post-episode."""
+
+    def hindsight_targets(self) -> HindsightTarget: ...
+
+
+@runtime_checkable
 class CompositionalActionEnv(Protocol):
     """Optional sub-protocol for environments with multi-part action synthesis."""
 
@@ -201,7 +264,7 @@ class CompositionalActionEnv(Protocol):
 class EmbedderAwareEnv(Protocol):
     """Optional sub-protocol for environments that accept an embedding model."""
 
-    def bind_embedder(self, embedder: Any) -> None: ...
+    def bind_embedder(self, embedder: Embedder | None) -> None: ...
 
 
 @runtime_checkable
@@ -230,11 +293,15 @@ __all__ = [
     "CoarseLabelEnv",
     "CompositionalActionEnv",
     "DraftSanitizer",
+    "Embedder",
     "EmbedderAwareEnv",
     "EpisodeEnv",
     "EpistemicParticipant",
+    "GenomeProposer",
+    "HindsightEvaluatorEnv",
     "InfoSetSimulatorEnv",
     "ProjectedFrontierEnv",
+    "ProposalBatch",
     "SpeechPreviewEnv",
     "TurnContext",
 ]
