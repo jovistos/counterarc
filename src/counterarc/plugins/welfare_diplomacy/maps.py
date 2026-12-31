@@ -1,7 +1,12 @@
-# Copyright 2017 Aric Parkinson (taparkins/pydip, MIT License)
-# Adapted from taparkins/pydip/map/predefined/vanilla_dip.py
-# (commit 6144170e619af44d20f4eec69a2a5730553d56e3) and
-# mukobi/welfare-diplomacy (commit 60520aaa4661e4c95abfd30ce6483990bb127567).
+# Copyright (c) 2017 Aric Parkinson (taparkins/pydip, MIT License)
+# Modifications Copyright 2026 Jovan Drenovčanin (Apache-2.0)
+#
+# Territory descriptors and adjacencies adapted from:
+#   https://github.com/taparkins/pydip (pydip/map/predefined/vanilla_dip.py,
+#   commit 6144170e619af44d20f4eec69a2a5730553d56e3, MIT License; see NOTICE).
+# Standard 3-letter Diplomacy province abbreviations follow classic DATC
+# board-game notation; Welfare Diplomacy benchmark reference: Mukobi et al.
+# (2023), NeurIPS 2023 (arXiv:2310.08901).
 
 """Standard Europe province codes and 3/4/7-power Diplomacy map specifications."""
 

@@ -5,14 +5,14 @@ Reuses and adapts open-source code from:
    commit ``6144170e619af44d20f4eec69a2a5730553d56e3``, MIT License,
    Copyright 2017 Aric Parkinson) — pure-Python DATC Diplomacy adjudicator
    and Standard Europe territory/adjacency definitions.
-2. ``mukobi/welfare-diplomacy`` (https://github.com/mukobi/welfare-diplomacy,
-   commit ``60520aaa4661e4c95abfd30ce6483990bb127567``) and
-   ``hannaherlebach/welfare_diplomacy_baselines``
+2. ``hannaherlebach/welfare_diplomacy_baselines``
    (https://github.com/hannaherlebach/welfare_diplomacy_baselines,
    commit ``6657a1ad485166dada1dba3cb09492869e69fb07``, Apache-2.0 License) —
-   Welfare Diplomacy voluntary disbanding, cumulative Welfare Points, Root Nash
-   Social Welfare, and baseline policies (``SmartDisband``, ``InstantDisband``,
-   ``Exploiter``):
+   heuristic baseline policy designs (``SmartDisband``, ``InstantDisband``,
+   ``Exploiter``).
+
+Implements the published Welfare Diplomacy rules (voluntary Winter unit
+disbanding, cumulative Welfare Points, and Root Nash Social Welfare) from:
 
     Mukobi, G., Erlebach, H., Lauffer, N., Hammond, L., Chan, A., & Clifton, J. (2023).
     "Welfare Diplomacy: Benchmarking Language Model Cooperation."

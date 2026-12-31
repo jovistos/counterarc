@@ -1,3 +1,15 @@
+# Copyright 2023-2025 Avalon-LLM / Strategist Authors
+# (Jonathan Light, Min Cai, Sheng Shen, Ziniu Hu, and collaborators)
+# Modifications Copyright 2026 Jovan Drenovčanin
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Upstream Repository: https://github.com/jonathanmli/Avalon-LLM (Apache-2.0)
+
 """Combinatorial rule-based Avalon opponent (``NaiveRuleOpponent``) and adapter.
 
 ``NaiveRuleOpponent`` vendors and extends the rule-based baseline agents

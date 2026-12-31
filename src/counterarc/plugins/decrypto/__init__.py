@@ -1,9 +1,12 @@
 """First-party Decrypto environment plugin for CounterArc.
 
-Reuses the official Decrypto Python simulation engine and wordlist from
-``facebookresearch/decrypto`` (https://github.com/facebookresearch/decrypto),
-originally authored by Andrei Lupu, Timon Willi, and Jakob Nicolaus Foerster
-(FAIR / Meta AI & University of Oxford):
+Reuses the official Decrypto Python simulation engine, Hungarian embedding
+baseline, and 680-word bank (``engine.py``, ``naive.py``, ``decrypto_words.txt``)
+from ``facebookresearch/decrypto`` (https://github.com/facebookresearch/decrypto)
+under the Creative Commons Attribution-NonCommercial 4.0 International License
+(CC-BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/ — non-commercial
+use only; see root ``NOTICE``), originally authored by Andrei Lupu, Timon Willi,
+and Jakob Nicolaus Foerster (FAIR / Meta AI & University of Oxford):
 
     Lupu, A., Willi, T., & Foerster, J. N. (2025).
     "The Decrypto Benchmark for Multi-Agent Reasoning and Theory of Mind."

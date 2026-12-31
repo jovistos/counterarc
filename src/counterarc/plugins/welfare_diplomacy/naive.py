@@ -1,16 +1,13 @@
-# Copyright 2021 DeepMind Technologies Limited & 2023 Welfare Diplomacy Authors
-# Licensed under the Apache License, Version 2.0 (see welfare_diplomacy_baselines/LICENSE).
+# Copyright 2021 DeepMind Technologies Limited & 2023 Welfare Diplomacy Baselines Contributors
+# Modifications Copyright 2026 Jovan Drenovčanin
+# Licensed under the Apache License, Version 2.0 (see root LICENSE & NOTICE).
 #
-# Baseline policies adapted from:
-#   1. Repository: https://github.com/hannaherlebach/welfare_diplomacy_baselines
-#      Commit:     6657a1ad485166dada1dba3cb09492869e69fb07 (Apache-2.0 License)
-#      Upstream files:
-#        - baselines/disband_policies.py (SmartDisbandPolicy, InstantDisbandPolicy)
-#        - baselines/no_press_policies.py (ExploiterPolicy)
-#   2. Repository: https://github.com/mukobi/welfare-diplomacy
-#      Commit:     60520aaa4661e4c95abfd30ce6483990bb127567
-#      Paper: Mukobi et al. (2023), "Welfare Diplomacy: Benchmarking Language Model
-#             Cooperation." NeurIPS 2023 (arXiv:2310.08901).
+# Baseline heuristic policy designs adapted from:
+#   - Repository: https://github.com/hannaherlebach/welfare_diplomacy_baselines
+#     Commit:     6657a1ad485166dada1dba3cb09492869e69fb07 (Apache-2.0 License)
+#     Upstream policies: SmartDisbandPolicy, InstantDisbandPolicy, ExploiterPolicy
+#   - Benchmark Paper: Mukobi et al. (2023), "Welfare Diplomacy: Benchmarking
+#     Language Model Cooperation." NeurIPS 2023 (arXiv:2310.08901).
 
 """Domain-specific Welfare Mini-Diplomacy heuristic opponents.
 

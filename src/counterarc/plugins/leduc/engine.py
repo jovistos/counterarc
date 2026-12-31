@@ -1,4 +1,5 @@
 # Copyright (c) 2019 DATA Lab at Texas A&M University
+# Modifications Copyright 2026 Jovan Drenovčanin (Apache-2.0)
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal

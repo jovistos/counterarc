@@ -1,12 +1,12 @@
-# Welfare Mini-Diplomacy environment package for CounterArc v2.
-# References:
-#   - mukobi/welfare-diplomacy (https://github.com/mukobi/welfare-diplomacy,
-#     commit 60520aaa4661e4c95abfd30ce6483990bb127567; Mukobi et al., NeurIPS 2023)
+# Welfare Mini-Diplomacy environment package for CounterArc v2 (Apache-2.0).
+# Code provenance & benchmark references:
+#   - taparkins/pydip (MIT License, https://github.com/taparkins/pydip,
+#     commit 6144170e619af44d20f4eec69a2a5730553d56e3)
 #   - hannaherlebach/welfare_diplomacy_baselines (Apache-2.0 License,
 #     https://github.com/hannaherlebach/welfare_diplomacy_baselines,
 #     commit 6657a1ad485166dada1dba3cb09492869e69fb07)
-#   - taparkins/pydip (MIT License, https://github.com/taparkins/pydip,
-#     commit 6144170e619af44d20f4eec69a2a5730553d56e3)
+#   - Mukobi et al. (2023), "Welfare Diplomacy: Benchmarking Language Model
+#     Cooperation", NeurIPS 2023 (arXiv:2310.08901).
 
 """Declarative CounterArc v2 package for 3-4 Power Welfare Mini-Diplomacy.
 
