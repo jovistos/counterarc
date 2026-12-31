@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from counterarc.core.epistemic_ir import GroupSpaceMode
-from counterarc.core.genome_schema import HarnessGenome, ReflectiveCase
+from counterarc.core.genome import HarnessGenome, ReflectiveCase
 from counterarc.core.ports import EpisodeEnv, EpistemicParticipant
 from counterarc.core.topology import SeatId
 from counterarc.league.runner import DealEvaluationResult

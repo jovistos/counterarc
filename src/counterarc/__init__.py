@@ -25,6 +25,7 @@ from .core import (
     ReflectiveCase,
     SandboxValidator,
     SeatOutcome,
+    SlotRole,
     SlotSpec,
     SpeechActSpec,
     StageSpec,
@@ -58,8 +59,8 @@ from .runtime import (
     WorldMemoryAdapter,
 )
 from .suite import (
-    BenchmarkSuite,
     EnvironmentPackage,
+    MatchEvaluator,
     ParallelMatchExecutor,
     PluginRegistry,
 )
@@ -69,7 +70,6 @@ __all__ = [
     "ActionLikelihoodOp",
     "BatchEvalResult",
     "BeliefView",
-    "BenchmarkSuite",
     "CalibrationEvaluator",
     "CalibrationPoint",
     "ChannelSpec",
@@ -92,6 +92,7 @@ __all__ = [
     "InferenceSession",
     "LLMClient",
     "LocalParetoBackend",
+    "MatchEvaluator",
     "MaxEntropyCCESolver",
     "MetaGameLeague",
     "MetaHarnessProposer",
@@ -105,6 +106,7 @@ __all__ = [
     "SandboxValidator",
     "ScenarioResult",
     "SeatOutcome",
+    "SlotRole",
     "SlotSpec",
     "SpeculativeSignalingPlanner",
     "SpeechActSpec",
