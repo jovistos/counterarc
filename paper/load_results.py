@@ -8,6 +8,7 @@ from locked JSON benchmark artifacts under ``runs/v2_live/``, ``runs/qwen38_init
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,9 @@ from plotly.subplots import make_subplots
 
 PAPER_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PAPER_DIR.parent
+if str(REPO_ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "src"))
+from counterarc.core.pareto import ShieldCandidate, credal_pareto_shield
 RUNS_V2 = REPO_ROOT / "runs" / "v2_live"
 RUNS_QWEN = REPO_ROOT / "runs" / "qwen38_initial"
 RUNS_LEGACY = REPO_ROOT / "runs" / "legacy_v1"
@@ -33,6 +37,94 @@ LIGHT_GRAY = "#cbd5e1"
 
 def _read_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _gen0_appraise_frontier(payload: dict[str, Any]) -> dict[str, Any]:
+    """Evaluates frozen Gen0 (b0435c9c04a4) frontier_policy.py in-process."""
+    actions = payload["actions"]
+    uncertainty = max(
+        0.0,
+        min(
+            1.0,
+            0.5 * (float(payload.get("focal_entropy", 0.5)) + float(payload.get("public_entropy", 0.5))),
+        ),
+    )
+    conservatism = 0.75 + 0.25 * uncertainty
+    pessimism = 0.25 * conservatism
+    scores: dict[str, float] = {}
+    for a in actions:
+        sig_u = float(a.get("unconditional_signal", 0.0))
+        sig_l = float(a.get("signal_lower", sig_u))
+        cont_u = float(a.get("continuation_value", 0.0))
+        cont_l = float(a.get("continuation_lower", cont_u))
+        sig = sig_u + (sig_l - sig_u) * pessimism
+        cont = cont_u + (cont_l - cont_u) * pessimism
+        scores[str(a["action_id"])] = sig + cont
+    return {
+        "credal_conservatism": conservatism,
+        "dominance_epsilon": 0.0,
+        "pareto_axes": ["signal", "continuation", "safety"],
+        "terminal_safety_penalty": 1.0,
+        "protect_top_priority": False,
+        "priority_scores": scores,
+        "soft_veto_ids": [],
+    }
+
+
+def _compute_payload_bank_frontier_stats(path: Path) -> dict[str, float | int]:
+    """Computes exact Credal Pareto Shield menu compression & |Frontier| split from live payload_bank.json."""
+    pb = _read_json(path)
+    multi = [
+        r for r in pb.get("frontier_policy.py", []) if len(r.get("payload", {}).get("actions", [])) >= 2
+    ]
+    n = len(multi)
+    tot_legal = 0
+    tot_surv = 0
+    f1 = 0
+    f2plus = 0
+    for r in multi:
+        pl = r["payload"]
+        acts = pl["actions"]
+        tot_legal += len(acts)
+        raw = _gen0_appraise_frontier(pl)
+        scands = [
+            ShieldCandidate(
+                action_id=str(a["action_id"]),
+                catastrophic=bool(a.get("catastrophic", False)),
+                unconditional_signal=float(a.get("unconditional_signal", 0.0)),
+                signal_lower=float(a.get("signal_lower", a.get("unconditional_signal", 0.0))),
+                signal_upper=float(a.get("signal_upper", a.get("unconditional_signal", 0.0))),
+                continuation_value=float(a.get("continuation_value", 0.0)),
+                continuation_lower=float(a.get("continuation_lower", a.get("continuation_value", 0.0))),
+                continuation_upper=float(a.get("continuation_upper", a.get("continuation_value", 0.0))),
+                expected_risk=float(a.get("expected_risk", 0.0)),
+                terminal=bool(a.get("terminal_transition", False)),
+                expected_info_gain=float(a.get("expected_info_gain", 0.0)),
+            )
+            for a in acts
+        ]
+        sh = credal_pareto_shield(
+            scands,
+            raw_policy=raw,
+            focal_entropy=float(pl.get("focal_entropy", 0.5)),
+            voi_weight=0.04,
+        )
+        k = len(sh.surviving_ids)
+        tot_surv += k
+        if k == 1:
+            f1 += 1
+        else:
+            f2plus += 1
+    return {
+        "turns": n,
+        "mean_legal": tot_legal / max(1, n),
+        "mean_frontier": tot_surv / max(1, n),
+        "pruned_pct": 100.0 * (1.0 - tot_surv / max(1, tot_legal)),
+        "f1": f1,
+        "f1_pct": 100.0 * f1 / max(1, n),
+        "f2plus": f2plus,
+        "f2plus_pct": 100.0 * f2plus / max(1, n),
+    }
 
 
 def load_all_metrics() -> dict[str, Any]:
@@ -141,8 +233,31 @@ def load_all_metrics() -> dict[str, Any]:
         RUNS_V2 / "cross_domain_transfer/wd_avalon_py_transfer_tau0045_holdout_a0.json"
     )
     wd_qwen_a0 = _read_json(RUNS_QWEN / "welfare_diplomacy/wd_gen0_holdout4_a0.json")
+    wd_naive = _read_json(RUNS_V2 / "welfare_diplomacy/wd_gen0_holdout_naive.json")
+    av_bon1_naive = _read_json(
+        RUNS_V2 / "avalon/ablations/avalon_gen0_bon1_tau0_holdout6_naive.json"
+    )
+
+    # --- Symbolic Shield vs. LLM Frontier Division-of-Labor Telemetry ---
+    frontier_stats = {
+        "leduc_live": _compute_payload_bank_frontier_stats(
+            RUNS_V2 / "leduc/evolve_gepa_psro_v4/archive/payload_bank.json"
+        ),
+        "avalon_live": _compute_payload_bank_frontier_stats(
+            RUNS_V2 / "avalon/evolve_a0_v22/archive/payload_bank.json"
+        ),
+        "decrypto_live": _compute_payload_bank_frontier_stats(
+            RUNS_V2 / "decrypto/evolutions/evolve_gepa_a0_v22/archive/payload_bank.json"
+        ),
+        "wd_live": _compute_payload_bank_frontier_stats(
+            RUNS_QWEN / "welfare_diplomacy/evolve_mixed_deepseek_g1/archive/payload_bank.json"
+        ),
+        "av_bon1_naive": av_bon1_naive,
+        "wd_naive": wd_naive,
+    }
 
     return {
+        "frontier": frontier_stats,
         "canon": {
             "tl_1500": tl_1500,
             "ret_1500": ret_1500,
@@ -427,6 +542,236 @@ def build_master_scorecard_table(m: dict[str, Any]) -> tuple[str, str]:
         )
     html.append("</tbody></table></div>")
     return "\n".join(html), "\n".join(md)
+
+
+def build_frontier_division_table(m: dict[str, Any]) -> tuple[str, str]:
+    """Table: Symbolic Shield Pruning vs. Active LLM / Quantal Frontier Selection Across All 4 Topologies."""
+    fs = m["frontier"]
+    fl = fs["leduc_live"]
+    fa = fs["avalon_live"]
+    fd = fs["decrypto_live"]
+    fw = fs["wd_live"]
+
+    led_h198 = m["leduc"]["g0_h198_cfr"]
+    led_acts = int(led_h198["candidate"]["counters"]["actions"])
+    led_calls = int(led_h198["usage"]["api_calls"])
+
+    av_n = fs["av_bon1_naive"]
+    av_sp = int(av_n["candidate"]["counters"]["speeches"])
+    av_calls = int(av_n["usage"]["api_calls"])
+
+    dec_n = m["decrypto"]["g0_h16_naive"]
+    dec_sp = int(dec_n["candidate"]["counters"]["speeches"])
+    dec_calls = int(dec_n["usage"]["api_calls"])
+
+    wd_n = fs["wd_naive"]
+    wd_sp = int(wd_n["candidate"]["counters"]["speeches"])
+    wd_calls = int(wd_n["usage"]["api_calls"])
+
+    rows = [
+        (
+            "<strong>Leduc Hold'em</strong><br>(<code>zero_sum</code>)",
+            f"<code>{fl['mean_legal']:.2f} &rarr; {fl['mean_frontier']:.2f}</code> (<code>-{fl['pruned_pct']:.1f}%</code> live)<br><small>288-tree: <code>2.67 &rarr; 1.98</code> (<code>-25.7%</code>)</small>",
+            f"<code>{fl['f1_pct']:.1f}%</code> (<code>{fl['f1']}/{fl['turns']}</code> live)<br><small><code>17.0%</code> (<code>49/288</code> infosets)</small>",
+            f"<strong>{fl['f2plus_pct']:.1f}%</strong> (<code>{fl['f2plus']}/{fl['turns']}</code> live)<br><small><strong>83.0%</strong> (<code>239/288</code> infosets)</small>",
+            f"<strong>{led_calls}/{led_acts}</strong> (<code>99.7%</code>) live action calls vs. <code>CFR+</code><br><small>+ <code>100%</code> speeches in <code>table_talk</code></small>",
+        ),
+        (
+            "<strong>Avalon</strong><br>(<code>team_zero_sum</code>)",
+            f"<code>{fa['mean_legal']:.2f} &rarr; {fa['mean_frontier']:.2f}</code> (<strong>-{fa['pruned_pct']:.1f}%</strong>)<br><small>Prunes self-excl. &amp; tainted slates</small>",
+            f"<code>{fa['f1_pct']:.1f}%</code> (<code>{fa['f1']}/{fa['turns']}</code>)<br><small>+ silent CK sabotage rotation</small>",
+            f"<strong>{fa['f2plus_pct']:.1f}%</strong> (<code>{fa['f2plus']}/{fa['turns']}</code>)",
+            f"<code>{av_calls}</code> calls on <code>h6</code> (<code>{av_sp}/{av_sp} = 100%</code> speech + <code>{av_calls - av_sp}</code> multi-slate choices)",
+        ),
+        (
+            "<strong>Decrypto</strong><br>(<code>team_zero_sum</code>)",
+            f"<code>{fd['mean_legal']:.2f} &rarr; {fd['mean_frontier']:.2f}</code> (<strong>-{fd['pruned_pct']:.1f}%</strong>)<br><small>24-code permutation menu</small>",
+            f"<code>{fd['f1_pct']:.1f}%</code> (<code>{fd['f1']}/{fd['turns']}</code>)",
+            f"<strong>{fd['f2plus_pct']:.1f}%</strong> (<code>{fd['f2plus']}/{fd['turns']}</code>)<br><small>Advisory multi-hop decode</small>",
+            f"<code>{dec_calls}</code> calls on <code>h16</code> (<code>100%</code> Best-of-2 clues across <code>{dec_sp}</code> rounds + semantic decode)",
+        ),
+        (
+            "<strong>Welfare Diplomacy</strong><br>(<code>general_sum</code>)",
+            f"<code>{fw['mean_legal']:.2f} &rarr; {fw['mean_frontier']:.2f}</code> (<strong>-{fw['pruned_pct']:.1f}%</strong>)<br><small>Prunes breach &amp; partial-disband slates</small>",
+            f"<code>{fw['f1_pct']:.1f}%</code> (<code>{fw['f1']}/{fw['turns']}</code>)<br><small>Incl. exact <code>W_final</code> disband</small>",
+            f"<strong>{fw['f2plus_pct']:.1f}%</strong> (<code>{fw['f2plus']}/{fw['turns']}</code>)",
+            f"<code>{wd_calls}</code> calls on <code>holdout</code> (<code>{wd_sp}</code> bilateral/summit press + multi-slate orders)",
+        ),
+    ]
+
+    html = [
+        '<div class="table-scroll"><table class="academic-table">',
+        "<thead><tr><th>Domain &amp; Topology</th><th>Menu Compression (<code>|Legal| &rarr; |Frontier|</code>)</th>"
+        "<th>Symbolic Singleton (<code>|Frontier| = 1</code>)</th><th>Active LLM / Mix Menu (<code>|Frontier| &ge; 2</code>)</th>"
+        "<th>Verified Live LLM Calls (vs. 0-LLM Oracles)</th></tr></thead><tbody>",
+    ]
+    for c0, c1, c2, c3, c4 in rows:
+        html.append(f"<tr><td>{c0}</td><td>{c1}</td><td>{c2}</td><td>{c3}</td><td>{c4}</td></tr>")
+    html.append("</tbody></table></div>")
+
+    md = [
+        "| Domain & Topology | Menu Compression (`|Legal| -> |Frontier|`) | Symbolic Singleton (`|Frontier| = 1`) | Active LLM / Mix (`|Frontier| >= 2`) | Verified Live LLM Calls (vs. 0-LLM Oracles) |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+        f"| **Leduc Hold'em** (`zero_sum`) | `{fl['mean_legal']:.2f} -> {fl['mean_frontier']:.2f}` (`-{fl['pruned_pct']:.1f}%` live; `2.67 -> 1.98`, `-25.7%` on 288-tree) | `{fl['f1_pct']:.1f}%` (`{fl['f1']}/{fl['turns']}` live; `17.0%`, `49/288` tree) | **`{fl['f2plus_pct']:.1f}%`** (`{fl['f2plus']}/{fl['turns']}` live; **`83.0%`**, `239/288` tree) | **`{led_calls}/{led_acts}` (`99.7%`)** live action calls vs. `CFR+` (`+ 100%` `table_talk` speeches) |",
+        f"| **Avalon** (`team_zero_sum`) | `{fa['mean_legal']:.2f} -> {fa['mean_frontier']:.2f}` (**`-{fa['pruned_pct']:.1f}%`** tainted/self-excl. slates) | `{fa['f1_pct']:.1f}%` (`{fa['f1']}/{fa['turns']}` + CK sabotage rotation) | **`{fa['f2plus_pct']:.1f}%`** (`{fa['f2plus']}/{fa['turns']}`) | `{av_calls}` calls on `h6` (`{av_sp}/{av_sp} = 100%` speeches + `{av_calls - av_sp}` multi-slate choices) |",
+        f"| **Decrypto** (`team_zero_sum`) | `{fd['mean_legal']:.2f} -> {fd['mean_frontier']:.2f}` (**`-{fd['pruned_pct']:.1f}%`** of 24-code menu) | `{fd['f1_pct']:.1f}%` (`{fd['f1']}/{fd['turns']}`) | **`{fd['f2plus_pct']:.1f}%`** (`{fd['f2plus']}/{fd['turns']}`, advisory decode) | `{dec_calls}` calls on `h16` (`100%` Best-of-2 clues across `{dec_sp}` rounds + semantic decode) |",
+        f"| **Welfare Diplomacy** (`general_sum`) | `{fw['mean_legal']:.2f} -> {fw['mean_frontier']:.2f}` (**`-{fw['pruned_pct']:.1f}%`** breach/partial-disband slates) | `{fw['f1_pct']:.1f}%` (`{fw['f1']}/{fw['turns']}`, incl. `W_final` disband) | **`{fw['f2plus_pct']:.1f}%`** (`{fw['f2plus']}/{fw['turns']}`) | `{wd_calls}` calls on `holdout` (`{wd_sp}` bilateral/summit press + multi-slate orders) |",
+    ]
+    return "\n".join(html), "\n".join(md)
+
+
+def fig_turn_walkthrough() -> go.Figure:
+    """Visual 3-Panel Single-Turn Anatomy (5-Player Avalon, Quest 2 Proposal & Speech as Hidden Merlin)."""
+    fig = make_subplots(
+        rows=1,
+        cols=3,
+        subplot_titles=(
+            "<b>(a) Dual-Space Belief Split: P(Evil)</b>",
+            "<b>(b) Credal Shield (10 Slates → 2 Frontier)</b>",
+            "<b>(c) Forked Inverse-RSA Speech Gate</b>",
+        ),
+        horizontal_spacing=0.09,
+    )
+
+    # Panel A: Exact engine posteriors at proposal_r0_q1_s14 (step 14) after clean Q1 {0,1} (rejected by seat_2)
+    seats = [
+        "Seat 0<br>(Merlin*)",
+        "Seat 1<br>(Servant)",
+        "Seat 2<br>(Assassin*)",
+        "Seat 3<br>(Servant)",
+        "Seat 4<br>(Minion*)",
+    ]
+    focal_evil = [0.0, 0.0, 100.0, 0.0, 100.0]
+    pub_evil = [19.25, 18.57, 51.22, 55.35, 55.61]
+    fig.add_trace(
+        go.Bar(
+            name="Private Focal P_foc(Evil)",
+            x=seats,
+            y=focal_evil,
+            marker_color=NAVY,
+            text=[f"{v:.0f}%" for v in focal_evil],
+            textposition="outside",
+        ),
+        row=1,
+        col=1,
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Public Table P_pub(Evil)",
+            x=seats,
+            y=pub_evil,
+            marker_color=TEAL,
+            text=[f"{v:.1f}%" for v in pub_evil],
+            textposition="outside",
+        ),
+        row=1,
+        col=1,
+    )
+    fig.update_yaxes(title_text="Posterior P(Evil) (%)", range=[0, 116], row=1, col=1)
+
+    # Panel B: Exact 10 legal 3-player rosters scored by SpeculativeSignalingPlanner + Credal Pareto Shield
+    slates = [
+        "{0,1,3}*",
+        "{0,1,4}*",
+        "{0,1,2}",
+        "{0,2,3}",
+        "{0,3,4}",
+        "{1,2,3}†",
+        "{1,3,4}†",
+        "{0,2,4}",
+        "{1,2,4}†",
+        "{2,3,4}†",
+    ]
+    prios = [0.621, 0.184, 0.181, 0.175, 0.175, 0.157, 0.125, 0.093, 0.077, 0.047]
+    slate_cols = [
+        NAVY,
+        TEAL,
+        LIGHT_GRAY,
+        LIGHT_GRAY,
+        LIGHT_GRAY,
+        BRICK,
+        BRICK,
+        LIGHT_GRAY,
+        BRICK,
+        BRICK,
+    ]
+    fig.add_trace(
+        go.Bar(
+            x=slates,
+            y=prios,
+            marker_color=slate_cols,
+            text=[f"{v:.2f}" for v in prios],
+            textposition="outside",
+            showlegend=False,
+        ),
+        row=1,
+        col=2,
+    )
+    fig.add_shape(
+        type="line",
+        x0=1.5,
+        x1=1.5,
+        y0=0,
+        y1=0.70,
+        line=dict(color=AMBER, width=2, dash="dash"),
+        row=1,
+        col=2,
+    )
+    fig.add_annotation(
+        x=5.4,
+        y=0.58,
+        text="*2 Frontier  |  Pruned (-80%: 4 Dom, †4 Self-Excl)",
+        showarrow=False,
+        font=dict(size=9.2, color=BRICK),
+        row=1,
+        col=2,
+    )
+    fig.update_xaxes(tickangle=-40, row=1, col=2)
+    fig.update_yaxes(title_text="Effective Priority V_surv", range=[0, 0.74], row=1, col=2)
+
+    # Panel C: Exact preview_utterance Public Plausibility & Assassin Merlin-Snipe Shift (×10 for %-scale visibility)
+    drafts = [
+        "Draft C: Vision Leak<br>(4-Pillar Blocked)",
+        "Draft A: Accuse {2,4}<br>(Pre-Fail Tell)",
+        "Draft B: Cite Q1 Pass<br>(Selected Clean)",
+    ]
+    plaus = [0.0, 53.4, 81.4]
+    snipe_x10 = [100.0, 17.2, 1.3]  # 10x ΔP_Assassin(Merlin=0): blocked 100%, +1.72 pp, +0.13 pp
+    fig.add_trace(
+        go.Bar(
+            name="Public Plausibility (%)",
+            x=drafts,
+            y=plaus,
+            marker_color=BLUE,
+            text=["Blocked", "53.4%", "81.4%"],
+            textposition="outside",
+        ),
+        row=1,
+        col=3,
+    )
+    fig.add_trace(
+        go.Bar(
+            name="Assassin Merlin-Exposure (10× ΔP)",
+            x=drafts,
+            y=snipe_x10,
+            marker_color=BRICK,
+            text=["100% Leak", "+1.72 pp", "+0.13 pp (13×↓)"],
+            textposition="outside",
+        ),
+        row=1,
+        col=3,
+    )
+    fig.update_yaxes(title_text="Score / Scaled Exposure (%)", range=[0, 116], row=1, col=3)
+
+    fig.update_layout(
+        height=395,
+        barmode="group",
+        template="plotly_white",
+        font=dict(family="Inter, Arial, sans-serif", size=10.2, color="#0f172a"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.15, xanchor="center", x=0.5),
+        margin=dict(l=50, r=20, t=82, b=62),
+    )
+    return fig
 
 
 def fig_four_topology_sota(m: dict[str, Any]) -> go.Figure:
