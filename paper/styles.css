@@ -133,6 +133,22 @@ div.abstract .block-title,
   color: var(--accent-navy);
 }
 
+/* Worked Single-Turn Cognitive Walkthrough Box */
+.walkthrough-box {
+  background: #f4fbf9;
+  border: 1px solid #cbd5e1;
+  border-left: 4px solid var(--accent-teal);
+  border-radius: 0 8px 8px 0;
+  padding: 1.0rem 1.25rem;
+  margin: 1.3rem 0;
+  font-size: 0.91rem;
+  line-height: 1.52;
+}
+
+.walkthrough-box strong:first-child {
+  color: var(--accent-teal);
+}
+
 /* Academic Tables */
 .table-scroll {
   overflow-x: auto;
