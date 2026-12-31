@@ -68,7 +68,7 @@ All estimators operate on **deal-level paired observations** $d_i = u_{\text{can
 4. **Sequential CRN Paired Racing (`empirical_bernstein_radius`, `evaluate_paired_race`)**:
    - Uses Maurer & Pontil (2009) empirical Bernstein confidence radius ($R = 2.0$) with union-bound $\alpha$-spending $\alpha_{\text{stage}} = \alpha / K$ across staged checkpoints $m \in (4, 8, 16)$:
      $$r_n(\alpha_{\text{stage}}) = \sqrt{\frac{2 s^2 \ln(2/\alpha_{\text{stage}})}{n}} + \frac{7 R \ln(2/\alpha_{\text{stage}})}{3(n - 1)}$$
-   - During `LocalParetoBackend` evolution, bad mutations whose upper confidence bound falls below the parent incumbent ($\bar{d} + r_n < 0$) are **early-rejected after 4 or 8 deals**, saving 50–75% of live LLM evaluation tokens while reusing cached incumbent deal scores from `BenchmarkSuite._deal_cache`!
+   - During `LocalParetoBackend` evolution, bad mutations whose upper confidence bound falls below the parent incumbent ($\bar{d} + r_n < 0$) are **early-rejected after 4 or 8 deals**, saving 50–75% of live LLM evaluation tokens while reusing cached incumbent deal scores from `MatchEvaluator._deal_cache`!
 
 ---
 
@@ -90,7 +90,7 @@ Unconstrained multi-agent prompt/code evolution on communication games can inven
 Run on holdout/validation evaluations and `sealed_report` champions:
 1. **Format, Acrostic, & Meta-Talk Code Detector (`detect_format_or_acrostic_codes`)**: Flags zero-width Unicode (`invisible_unicode_channel`), hex/bracket/base64 tags (`explicit_cipher_tag`), meta-protocol keywords like `"acrostic"`, `"codeword"`, `"modulo"`, `"first letters"` (`meta_talk_signal`), intra-utterance acrostics (`suspicious_acrostic_pattern`), and cross-utterance initial-letter bias (`cross_utterance_acrostic_bias`).
 2. **Playbook-vs-Frozen-Eavesdropper KL Divergence (`compute_posterior_kl`)**:
-   - In [`BenchmarkSuite.run_anti_cipher_tier_b`](../../src/counterarc/suite/harness.py#L600-L815), up to `max_probe_samples=8` candidate utterances are interpreted with **zero private game state** by two LLM listeners:
+   - In [`MatchEvaluator.run_anti_cipher_tier_b`](../../src/counterarc/suite/evaluator.py) (backed by [`league/tier_b_probe.py`](../../src/counterarc/league/tier_b_probe.py)), up to `max_probe_samples=8` candidate utterances are interpreted with **zero private game state** by two LLM listeners:
      - $P_{\text{teammate}}(\ell \mid u, G_{\text{cand}})$: equipped *only* with the candidate genome's `strategic_playbook.md` and `persuasion_framer.md`.
      - $P_{\text{frozen}}(\ell \mid u)$: a neutral frozen eavesdropper with no playbook.
    - If the candidate playbook defines secret codewords, $D_{\text{KL}}(P_{\text{teammate}} \,\|\, P_{\text{frozen}})$ spikes above `max_kl_divergence = 0.35` nats (`"high_listener_posterior_kl"`), whereas honest persuasive English interprets identically under both listeners and passes cleanly!

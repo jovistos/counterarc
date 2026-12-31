@@ -20,7 +20,7 @@ python3 -m venv .venv
 
 | Category | Packages | Purpose |
 |---|---|---|
-| **Core Runtime** | `canonarc>=0.3.0`, `pydantic>=2.0`, `numpy>=1.26`, `scipy>=1.12` | Epistemic world timelines & verification (`canonarc`), frozen IR validation (`pydantic`), exact `ConstraintSpace` vectorization & Sep-CMA-ES (`numpy`), HiGHS LP / SLSQP CCE / Hungarian / binomial tests (`scipy`). |
+| **Core Runtime** | `canonarc>=0.4.0`, `pydantic>=2.0`, `numpy>=1.26`, `scipy>=1.12` | Epistemic world timelines & verification (`canonarc`), frozen IR validation (`pydantic`), exact `ConstraintSpace` vectorization & Sep-CMA-ES (`numpy`), HiGHS LP / SLSQP CCE / Hungarian / binomial tests (`scipy`). |
 | **Optional (`gepa`)** | `gepa>=0.1,<0.2` | Enables `--backend gepa` (`GepaEvolutionBackend`); isolated strictly to `src/counterarc/optimizers/gepa_backend.py`. |
 | **Development (`dev`)** | `pytest>=8.0`, `pytest-xdist>=3.6`, `ruff>=0.4`, `mypy>=1.10` | Parallel unit/contract testing, linting/formatting (`line-length = 110`), and static type checking. |
 

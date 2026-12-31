@@ -208,10 +208,10 @@ Core validates and clamps the slot's returned dictionary into an immutable **`Di
 | **`commitment_budget`** ($`B_{\text{commit}}`$) | $`\text{int} \in [0, 4]`$ | Hard ceiling on how many `CommitmentRecord`s are emitted and stored this turn; drafts exceeding $`B_{\text{commit}}`$ pay $`-0.15 \cdot \text{overflow}`$ in Best-of-$`N`$ ranking and have excess commitments truncated. |
 | **`observer_shift_penalty`** ($`\lambda_{\text{shift}}`$) | $`[0.0, 2.0]`$ | Scales **both** fragile-role exposure aversion in `select_goal` ($`\beta_{\text{obs}} = 2.5\,\lambda_{\text{shift}}`$) **and** `observer_shift + adversary_exposure` aversion in Best-of-$`N`$ draft reranking! |
 
-Let us inspect the complete Generation-0 seed program `DISCOURSE_POLICY_PY` ([`core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)) to see how cleanly 16 tunable `PARAMS` map epistemic geometry onto rhetorical posture:
+Let us inspect the complete Generation-0 seed program `DISCOURSE_POLICY_PY` ([`runtime/schema.py`](../../src/counterarc/runtime/schema.py)) to see how cleanly 16 tunable `PARAMS` map epistemic geometry onto rhetorical posture:
 
 ```python
-# Generation-0 Seed: discourse_policy.py (core/genome_schema.py)
+# Generation-0 Seed: discourse_policy.py (runtime/schema.py)
 PARAMS = {
     "plaus_base": 0.55,
     "plaus_div": 0.25,
@@ -286,7 +286,7 @@ Read the five equations in `appraise_discourse` like strategic instincts:
 
 > [!NOTE]
 > **Why `discourse_policy.py` and `persuasion_framer.md` Declare `requires_communication=True`**
-> In `DEFAULT_COGNITIVE_SCHEMA` ([`core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)), CounterArc enforces strict **modality isolation** across its six genome slots:
+> In `DEFAULT_COGNITIVE_SCHEMA` ([`runtime/schema.py`](../../src/counterarc/runtime/schema.py)), CounterArc enforces strict **modality isolation** across its six genome slots:
 > - The four silent-cognition slots (`likelihood_modulator.py`, `leaf_evaluator.py`, `frontier_policy.py`, and `strategic_playbook.md`) set `requires_communication=False`. Remember from Chapter 3.4.2 that `FrontierActionSelector` injects **only** `strategic_playbook.md`—never `persuasion_framer.md`—so rhetorical instructions cannot bias silent card play or betting!
 > - Conversely, **`discourse_policy.py`** and **`persuasion_framer.md`** set `requires_communication=True`. On communication stages, `VerifiedSpeechPipeline._draft_prompt` combines `strategic_playbook.md` with `PERSUASION FRAMING:\n{persuasion_framer.md}` and `brief.prompt_fragment`; on purely silent environments (`GameTopology.supports_communication == False`, such as *Leduc Hold'em*), the evolutionary harness (Chapters 5 and 7) automatically gates both communication slots off so mutators never waste evaluations tuning dead code!
 
@@ -408,11 +408,11 @@ Why do `"private_plan"` and `"speech_acts"` work so much better together than ra
 1. **Cognitive Scratchpad Isolation (`private_plan`)**: Just as in `FrontierActionSelector` (Chapter 3.4.2), `"private_plan"` gives the model a dedicated, **never-transmitted** workspace to check secret keyword mappings (e.g., *"Digit 2 maps to keyword #2 `OCEAN`, so use clue `harbor`, never `ocean`"*), verify fragile-role exposure constraints, or weigh diplomatic trade-offs—and `_extract_json` also strips any `<think>...</think>` reasoning tags before parsing. `private_plan` is preserved on `SpeechDraft`, `PreflightAttemptTrace`, `SpeechTurnTrace`, and `TurnDecision.reasoning` for offline postmortem critics (Chapter 7), while remaining $`100\%`$ invisible to every other seat!
 2. **Turning "Cheap Talk" Into Auditable Game State (`SpeechActSpec` + `CommitmentParser`)**: If commitments were tracked *only* when the LLM voluntarily populated `"speech_acts"`, a sneaky genome could write `"I promise to exclude seat_2!"` in `"speech"` while leaving `"speech_acts": []` empty to dodge commitment accountability! Conversely, if commitments were tracked *only* via regexes, subtle structured diplomatic pledges might be missed.
 
-`VerifiedSpeechPipeline._commitments_for(...)` therefore **merges both sources**—converting verified structured `SpeechActSpec`s via `CommitmentParser.from_speech_acts(...)` *and* running deterministic clause-level natural-language extraction via `CommitmentParser.extract(...)` ([`runtime/memory.py`](../../src/counterarc/runtime/memory.py)), deduplicating by `(predicate, polarity, tuple(sorted(target_ids)))`, and trimming to `posture.commitment_budget`:
+`VerifiedSpeechPipeline._commitments_for(...)` therefore **merges both sources**—converting verified structured `SpeechActSpec`s via `CommitmentParser.from_speech_acts(...)` *and* running deterministic clause-level natural-language extraction via `CommitmentParser.extract(...)` ([`runtime/memory/commitments.py`](../../src/counterarc/runtime/memory/commitments.py)), deduplicating by `(predicate, polarity, tuple(sorted(target_ids)))`, and trimming to `posture.commitment_budget`:
 
 ```python
 from counterarc.core.channels import SpeechActSpec
-from counterarc.runtime.memory import CommitmentParser
+from counterarc.runtime.memory.commitments import CommitmentParser
 
 acts = (
     SpeechActSpec(
@@ -811,14 +811,14 @@ With a single agent now able to perceive, believe, coordinate, plan, act, and sp
 ## Implementation Pointers
 
 - Intent-first persuasion framing, `_resolve_plausibility`, `_preview_goal` (`tracker.preview_utterance`), recipient-scoped `_listener_breach_rate`, `DiscoursePosture` appraisal, mode-adaptive `PersuasionBrief`, and `POVSpec.public()` evidence retrieval (`CrediblePersuasionFramer`, `DiscoursePosture`, `PersuasionBrief`): [`src/counterarc/runtime/persuasion.py`](../../src/counterarc/runtime/persuasion.py)
-- Zero-LLM utterance simulation and candidate speech-op epistemic appraisal (`HeterogeneousBeliefTracker.preview_utterance`, `appraise_speech_ops`, `UtterancePreview`, `SpeechEpistemicAppraisal`): [`src/counterarc/runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)
+- Zero-LLM utterance simulation and candidate speech-op epistemic appraisal (`HeterogeneousBeliefTracker.preview_utterance`, `appraise_speech_ops`, `UtterancePreview`, `SpeechEpistemicAppraisal`): [`src/counterarc/runtime/tom/tracker.py`](../../src/counterarc/runtime/tom/tracker.py), [`src/counterarc/runtime/tom/speech_appraiser.py`](../../src/counterarc/runtime/tom/speech_appraiser.py)
 - Defense-in-depth verified speech pipeline, two-compartment `private_plan` drafting, four-pillar `VerificationService` + `acts_verifier`, channel-scoped `observer_povs`, Best-of-$N$ `SpeechPreviewEnv` + sanitization + prior-trigram reranking, commitment budgeting, and `is_fallback` tracking (`VerifiedSpeechPipeline`, `SpeechDraft`, `SpeechOutcome`): [`src/counterarc/runtime/speech.py`](../../src/counterarc/runtime/speech.py)
 - Typed channel, discourse-mode, speech-act, and sanitizer/preview/stimulus port contracts (`ChannelSpec`, `DiscourseMode`, `SpeechActSpec`, `UtteranceSubmission`, `DraftSanitizer`, `SpeechPreviewEnv`, `ActorStimulusEnv`): [`src/counterarc/core/channels.py`](../../src/counterarc/core/channels.py), [`src/counterarc/core/ports.py`](../../src/counterarc/core/ports.py)
 - Built-in deterministic domain sanitizers (`AvalonDraftSanitizer`, `DecryptoDraftSanitizer`): [`src/counterarc/plugins/avalon/sanitizer.py`](../../src/counterarc/plugins/avalon/sanitizer.py), [`src/counterarc/plugins/decrypto/sanitizer.py`](../../src/counterarc/plugins/decrypto/sanitizer.py)
-- Deterministic prose & structured commitment extraction (`CommitmentParser`) and scoped private timeline speech commits (`WorldMemoryAdapter.commit_speech`): [`src/counterarc/runtime/memory.py`](../../src/counterarc/runtime/memory.py)
-- Turn-level speech orchestration, `actor_stimulus` wiring, fallback counters, and cognitive traces (`CounterArcAgent._speak`, `PreflightAttemptTrace`, `SpeechTurnTrace`): [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py), [`src/counterarc/runtime/trace.py`](../../src/counterarc/runtime/trace.py)
-- Declarative `discourse_policy.py` and `persuasion_framer.md` (`requires_communication=True`) slot contracts & `GEN0` seeds (`DISCOURSE_POLICY_PY`, `PERSUASION_FRAMER_MD`): [`src/counterarc/core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)
-- Discourse-policy, channel-gating, modality isolation, epistemic-exposure, two-compartment signaling, anti-repetition, and zero-leak test suites: [`tests/test_discourse_policy_and_channel_gating.py`](../../tests/test_discourse_policy_and_channel_gating.py), [`tests/test_harness_modality.py`](../../tests/test_harness_modality.py), [`tests/test_epistemic_exposure_and_survival.py`](../../tests/test_epistemic_exposure_and_survival.py), [`tests/test_two_compartment_advisory_and_signaling.py`](../../tests/test_two_compartment_advisory_and_signaling.py), [`tests/test_v22_core_upgrades.py`](../../tests/test_v22_core_upgrades.py), [`tests/test_avalon_plugin_and_zero_leak.py`](../../tests/test_avalon_plugin_and_zero_leak.py), [`tests/test_decrypto_plugin_and_zero_leak.py`](../../tests/test_decrypto_plugin_and_zero_leak.py)
+- Deterministic prose & structured commitment extraction (`CommitmentParser`) and scoped private timeline speech commits (`WorldMemoryAdapter.commit_speech`): [`src/counterarc/runtime/memory/commitments.py`](../../src/counterarc/runtime/memory/commitments.py), [`src/counterarc/runtime/memory/adapter.py`](../../src/counterarc/runtime/memory/adapter.py)
+- Turn-level speech orchestration, `actor_stimulus` wiring, fallback counters, and cognitive traces (`CounterArcAgent._speak`, `PreflightAttemptTrace`, `SpeechTurnTrace`): [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py), [`src/counterarc/core/trace.py`](../../src/counterarc/core/trace.py)
+- Declarative `discourse_policy.py` and `persuasion_framer.md` (`requires_communication=True`) slot contracts & `GEN0` seeds (`DISCOURSE_POLICY_PY`, `PERSUASION_FRAMER_MD`): [`src/counterarc/runtime/schema.py`](../../src/counterarc/runtime/schema.py)
+- Discourse-policy, channel-gating, modality isolation, epistemic-exposure, two-compartment signaling, anti-repetition, and zero-leak test suites: [`tests/core/test_discourse.py`](../../tests/core/test_discourse.py), [`tests/runtime/test_persuasion_and_speech.py`](../../tests/runtime/test_persuasion_and_speech.py), [`tests/runtime/test_speech_appraiser.py`](../../tests/runtime/test_speech_appraiser.py), [`tests/plugins/avalon/test_epistemics_and_zero_leak.py`](../../tests/plugins/avalon/test_epistemics_and_zero_leak.py), [`tests/plugins/decrypto/test_epistemics_and_zero_leak.py`](../../tests/plugins/decrypto/test_epistemics_and_zero_leak.py)
 
 ---
 

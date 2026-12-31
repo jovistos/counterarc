@@ -6,7 +6,7 @@ The **Decrypto** plugin ([`src/counterarc/plugins/decrypto/`](../../src/countera
 
 ## 1. Topology, Variants, & Disjoint 680-Word Splits
 
-- **Adapter Class**: `DecryptoEnvPlugin` ([`decrypto/plugin.py`](../../src/counterarc/plugins/decrypto/plugin.py)), wrapping the instance-isolated `Decrypto` state machine ([`decrypto/engine.py`](../../src/counterarc/plugins/decrypto/engine.py), adapted from `facebookresearch/decrypto`) and the official 680-word bank [`decrypto_words.txt`](../../src/counterarc/plugins/decrypto/decrypto_words.txt).
+- **Adapter Class**: `DecryptoEnvPlugin` ([`decrypto/env.py`](../../src/counterarc/plugins/decrypto/env.py), [`decrypto/epistemics.py`](../../src/counterarc/plugins/decrypto/epistemics.py), [`decrypto/appraisal.py`](../../src/counterarc/plugins/decrypto/appraisal.py)), wrapping the instance-isolated `Decrypto` state machine ([`decrypto/engine.py`](../../src/counterarc/plugins/decrypto/engine.py), adapted from `facebookresearch/decrypto`) and the official 680-word bank [`decrypto_words.txt`](../../src/counterarc/plugins/decrypto/decrypto_words.txt).
 - **`GameTopology`**:
   - 3 seats: `SEAT_IDS = ("encoder", "decoder", "interceptor")`
   - `payoff_kind="team_zero_sum"`, `factions=("encryptor", "interceptor")` (`encoder` & `decoder` belong to `"encryptor"`; `interceptor` belongs to `"interceptor"`)
@@ -62,9 +62,9 @@ Enumerating $\binom{680}{4} \times 4!$ keyword tuples in an explicit table is in
 
 ## 4. Opponents, Slot-Preserving Sanitizer, & Objectives
 
-- **Built-in Opponents (`decrypto/opponents.py`)**:
-  - `"naive"` (aliases `"rule"`, `"hungarian"`): Adapted from FAIR's `EmbeddingBaseline`—Encoder samples 64 words maximizing `sim(word, target_kw) - 0.85 * max_other_sim`; Decoder and Interceptor solve global 1-to-1 clue-to-slot assignment via the Hungarian algorithm (`scipy.optimize.linear_sum_assignment(-sim_matrix)`).
-  - `"a0"` (`FlatTranscriptDecryptoParticipant`), `"shallow"`, `"random"`, `"counterarc"` / `"gen0"`.
+- **Built-in Opponents ([`decrypto/naive.py`](../../src/counterarc/plugins/decrypto/naive.py) & [`core/anchors.py`](../../src/counterarc/core/anchors.py))**:
+  - `"naive"`: Adapted from FAIR's `EmbeddingBaseline`—Encoder samples 64 words maximizing `sim(word, target_kw) - 0.85 * max_other_sim`; Decoder and Interceptor solve global 1-to-1 clue-to-slot assignment via the Hungarian algorithm (`scipy.optimize.linear_sum_assignment(-sim_matrix)`).
+  - `"a0"` (`FlatTranscriptLLMParticipant`), `"shallow"`, `"random"`, `"counterarc"`.
 - **Slot-Preserving Clue Sanitizer (`DecryptoDraftSanitizer`)**:
   - Blocks all 4 `secret_keywords` (including morphological inflections `-s/-es/-ed/-ing`), explicit `X-Y-Z` / `XYZ` digit codes, and meta-phrases (`"secret keyword"`, `"my code is"`).
   - Rather than replacing an entire 3-clue broadcast when 1 clue leaks, `_try_repair_clue_trio` replaces **only the offending clue slot(s)** from `_FALLBACK_CLUE_BANK` while preserving the valid clues!

@@ -6,7 +6,7 @@ The **Leduc Hold'em** plugin ([`src/counterarc/plugins/leduc/`](../../src/counte
 
 ## 1. Rules, Topology, Variants, & Canonical 240-Deal Decks
 
-- **Adapter Class**: `LeducEnvPlugin` ([`leduc/plugin.py`](../../src/counterarc/plugins/leduc/plugin.py)), wrapping the instance-isolated `LeducholdemGame` ([`leduc/engine.py`](../../src/counterarc/plugins/leduc/engine.py), adapted from `datamllab/rlcard`).
+- **Adapter Class**: `LeducEnvPlugin` ([`leduc/env.py`](../../src/counterarc/plugins/leduc/env.py), [`leduc/epistemics.py`](../../src/counterarc/plugins/leduc/epistemics.py), [`leduc/appraisal.py`](../../src/counterarc/plugins/leduc/appraisal.py)), wrapping the instance-isolated `LeducholdemGame` ([`leduc/engine.py`](../../src/counterarc/plugins/leduc/engine.py), adapted from `datamllab/rlcard`).
 - **6-Card Deck & Rules**:
   - Cards: `("SJ", "HJ", "SQ", "HQ", "SK", "HK")` (2 suits $\times$ 3 ranks `J < Q < K`; $6 \times 5 \times 4 \times 2 = 240$ total ordered canonical deals `(p0_card, p1_card, public_card, sb_seat)`).
   - **Round 0 (Pre-Flop)**: Small Blind posts `1` chip, Big Blind posts `2` chips; SB acts first; fixed raise size = `2` chips (`allowed_raise_num=2`).
@@ -58,6 +58,6 @@ Evaluates **any** `CounterArcAgent` genome across all 288 infosets via `countera
 
 ## 4. Opponents, Sanitizer, & Multi-Objective Fitness
 
-- **Built-in Opponents (`leduc/opponents.py`)**: `"cfr"` (aliases `"nash"`, `"cfr_plus"` — exact 1,200-iter CFR+ equilibrium policy), `"naive"` (aliases `"rule"`, `"pot_odds"` — bug-fixed POV equity vs. pot odds), `"rlcard_v1"` (exploitable aggressive baseline), `"a0"` (`FlatTranscriptLeducParticipant`), `"shallow"`, `"random"`, `"counterarc"` / `"gen0"`. `psro_anchor_opponents = ("cfr", "naive")`.
+- **Built-in Opponents ([`leduc/naive.py`](../../src/counterarc/plugins/leduc/naive.py) & [`core/anchors.py`](../../src/counterarc/core/anchors.py))**: `"cfr"` (exact 1,200-iter CFR+ equilibrium policy), `"naive"` (bug-fixed POV equity vs. pot-odds rule bot), `"rlcard_v1"` (exploitable aggressive baseline), `"a0"` (`FlatTranscriptLLMParticipant`), `"shallow"`, `"random"`, `"counterarc"`. `psro_anchor_opponents = ("cfr", "naive")`.
 - **Sanitizer (`LeducDraftSanitizer`)**: Registers `FACT_PREDICATES = ("bet_action", "public_card_reveal", "hand_outcome")` and blocks hole-card confessions and every surface spelling of `secret_card` (`"SK"`, `"KS"`, `"♠K"`, `"king of spades"`, etc.).
 - **5 Pareto Objectives (`leduc/package.py`)**: `Duplicate_EV` (`clamp(0.5 + (p0_bb + p1_bb) / 8.0, 0, 1)`, where `0.50` = breakeven `0 mbb/hand`), `Seat0_WR`, `Seat1_WR`, `Calibration_1_minus_Brier` (3-rank `J/Q/K` posterior calibration), and `Clean_Draft_Rate`.

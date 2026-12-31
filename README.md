@@ -11,7 +11,7 @@
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache-2.0" /></a>
-  <a href="https://github.com/jovistos/canonarc"><img src="https://img.shields.io/badge/world%20engine-CanonArc%20%E2%89%A50.3-6f42c1.svg" alt="Powered by CanonArc" /></a>
+  <a href="https://github.com/jovistos/canonarc"><img src="https://img.shields.io/badge/world%20engine-CanonArc%20%E2%89%A50.4-6f42c1.svg" alt="Powered by CanonArc" /></a>
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-5--Layer%20Architecture-0a7bbc.svg" alt="System Docs" /></a>
   <a href="docs/textbook/README.md"><img src="https://img.shields.io/badge/textbook-Chapters%201--9-e07a5f.svg" alt="Conceptual Textbook" /></a>
   <a href="docs/benchmarks/README.md"><img src="https://img.shields.io/badge/benchmarks-Chapters%2010--14-2a9d8f.svg" alt="Benchmark Atlases" /></a>
@@ -60,7 +60,7 @@ Most LLM agent frameworks (ReAct, tool-calling graphs, single-agent reflection l
 
 ### 1. Install
 
-Requires **Python `>= 3.11`**. Installing CounterArc automatically pulls [`canonarc>=0.3.0`](https://github.com/jovistos/canonarc), `pydantic`, `numpy`, and `scipy`:
+Requires **Python `>= 3.11`**. Installing CounterArc automatically pulls [`canonarc>=0.4.0`](https://github.com/jovistos/canonarc), `pydantic`, `numpy`, and `scipy`:
 
 ```bash
 git clone https://github.com/jovistos/counterarc.git
@@ -187,7 +187,7 @@ All four first-party environments implement the reflection-free `EpisodeEnv` pro
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **[`avalon`](docs/plugins/avalon.md)** | `team_zero_sum` | 5–7 seats (`resistance` vs. `spies`) | Public sequential `discussion` | `naive` (AvalonBench combinatorial), `a0` (flat LLM), `random` | Asymmetric night vision, anonymous quest-vote inference, silent spy quota coordination, Merlin camouflage |
 | **[`decrypto`](docs/plugins/decrypto.md)** | `team_zero_sum` | 3 seats (`encoder` + `decoder` vs. `interceptor`) | Public `clue_broadcast` | `naive` (768-d neural top-$K$ + Hungarian `linear_sum_assignment`), `a0` | Dual-wall semantic encryption: clues transparent to your partner's 4 secret words yet opaque to the eavesdropper |
-| **[`leduc`](docs/plugins/leduc.md)** | `zero_sum` (`bb`) | 2 seats (`player_0` vs. `player_1`) | Silent by default; optional `table_talk` | `cfr` (exact 288-infoset CFR+ Nash oracle), `naive` (`pot_odds`), `rlcard_v1`, `a0` | Bayesian range narrowing under flop card-removal, credal pot-odds bluffing, exact prefix-tree `NashConv`, leak-free poker table-talk |
+| **[`leduc`](docs/plugins/leduc.md)** | `zero_sum` (`bb`) | 2 seats (`player_0` vs. `player_1`) | Silent by default; optional `table_talk` | `cfr` (exact 288-infoset CFR+ Nash oracle), `naive` (POV pot-odds), `rlcard_v1`, `a0` | Bayesian range narrowing under flop card-removal, credal pot-odds bluffing, exact prefix-tree `NashConv`, leak-free poker table-talk |
 | **[`welfare_diplomacy`](docs/plugins/welfare-diplomacy.md)** | `general_sum` (`WP`) | 3–4 sovereign powers (`triad_3p`, `quad_4p`) | Bilateral `press:<a>-<b>` + public `summit` | `naive` (`SmartDisband`), `exploiter`, `mixed`, `a0` | General-sum deterrence vs. voluntary disarmament (`WP`), Markovian stance drift, bilateral promise-keeping & cross-channel hypocrisy detection |
 
 ---
@@ -199,9 +199,9 @@ CounterArc exposes a clean, typed 52-symbol top-level Python facade in [`counter
 ```python
 from counterarc import (
     GEN0_GENOME,
-    BenchmarkSuite,
     CounterArcAgent,
     LLMClient,
+    MatchEvaluator,
     PluginRegistry,
     drive_match,
 )
@@ -210,7 +210,7 @@ from counterarc import (
 pkg = PluginRegistry().get("leduc")
 client = LLMClient(provider="stub")  # or "openai", "deepseek", "gemini", "lmstudio"
 
-suite = BenchmarkSuite(pkg, client=client, seed=0, concurrency=2)
+suite = MatchEvaluator(pkg, client=client, seed=0, concurrency=2)
 presets = pkg.load_presets("train", 4, 0)
 summary = suite.run_crossplay(GEN0_GENOME, presets, opponent_name="cfr")
 
@@ -302,13 +302,13 @@ Semantic plugins (such as `decrypto`) also accept thread-safe cached neural embe
 
 | Layer | Packages (`src/counterarc/`) | Responsibility |
 | :---: | :--- | :--- |
-| **5** | `suite`, `plugins`, `cli.py` | Declarative `EnvironmentPackage`s, `PluginRegistry`, `ParallelMatchExecutor`, `BenchmarkSuite`, 6-gate `build_report`, four game plugins, CLI |
-| **4** | `critic`, `archive`, `optimizers` | 6-slot hindsight `EpistemicCritic` & `RLVRExporter`, append-only `TraceArchive`, `MetaHarnessProposer`, `Rung0BehavioralGate`, `LocalParetoBackend`, isolated `GepaEvolutionBackend`, zero-LLM `OfflineTraceEvaluator` & `ParamsTuner` |
+| **5** | `suite`, `plugins`, `cli.py` | Declarative `EnvironmentPackage`s, `PluginRegistry`, `ParallelMatchExecutor`, `MatchEvaluator`, `EvolutionWorkflow`, 6-gate `build_report`, four game plugins, CLI |
+| **4** | `critic`, `archive`, `optimizers` | 6-slot hindsight `EpistemicCritic` & counterfactual attribution, append-only `TraceArchive`, stateless `MetaHarnessProposer`, `Rung0BehavioralGate`, `LocalParetoBackend`, isolated `GepaEvolutionBackend`, zero-LLM `OfflineTraceEvaluator` & `ParamsTuner` |
 | **3** | `league` | Topology-aware `RotationDesign`s, `DuplicateMatchRunner`, paired McNemar/sign-flip/bootstrap/empirical-Bernstein racing, 2-tier `FrozenListenerGate`, `ZeroSumMinimaxSolver`, `MaxEntropyCCESolver`, Stationary PSRO, `UnilateralRegretEvaluator` |
-| **2** | `runtime` | 6-slot `CounterArcAgent`: `WorldMemoryAdapter`, `HeterogeneousBeliefTracker`, `SymmetryCoordinator`, `SpeculativeSignalingPlanner`, `FrontierActionSelector`, `CrediblePersuasionFramer`, `VerifiedSpeechPipeline`, `EpisodeCognitiveTrace` |
-| **1** | `core` | `GameTopology`, `ChannelSpec`/`StageSpec`, typed `BeliefUpdateOp` & `ActionCandidate` IR, `GenomeSchema` & AST `SandboxedSlotRunner`, reflection-free ports, `CalibrationEvaluator`, `QuantalLikelihoodSynthesizer`, thread-safe `LLMClient`/`InferenceSession`, `drive_match` |
+| **2** | `runtime` | 6-slot `CounterArcAgent`: `WorldMemoryAdapter`, `HeterogeneousBeliefTracker`, `SymmetryCoordinator`, `SpeculativeSignalingPlanner`, `FrontierActionSelector`, `CrediblePersuasionFramer`, `VerifiedSpeechPipeline` |
+| **1** | `core` | `GameTopology`, `ChannelSpec`/`StageSpec`, typed `BeliefUpdateOp` & `ActionCandidate` IR, `SlotRole`/`GenomeSchema` & AST `SandboxedSlotRunner`, `EpisodeCognitiveTrace`, reflection-free ports, `CalibrationEvaluator`, `QuantalLikelihoodSynthesizer`, thread-safe `LLMClient`/`InferenceSession`, `drive_match` |
 
-Architectural invariants are enforced statically on every test run by [`tests/test_architecture_isolation.py`](tests/test_architecture_isolation.py):
+Architectural invariants are enforced statically on every test run by [`tests/architecture/test_import_dag_and_isolation.py`](tests/architecture/test_import_dag_and_isolation.py):
 - **Strict downward 5-layer import DAG** with **zero domain vocabulary** outside `counterarc.plugins.*`.
 - **Zero `getattr` / reflection port tunnels** across protocol boundaries.
 - **Public [`canonarc`](https://github.com/jovistos/canonarc) surface only** (worlds, timelines, epistemic spaces, verification, retrieval, extraction, and commitment detection—never private timeline store internals).
@@ -328,7 +328,7 @@ Architectural invariants are enforced statically on every test run by [`tests/te
 
 ## Development & Verification
 
-Run the full 37-module test suite (using single-threaded BLAS with `pytest-xdist` to saturate CPU cores without oversubscribing NumPy/SciPy), linter, and static type checker:
+Run the full 38-module test suite (using single-threaded BLAS with `pytest-xdist` to saturate CPU cores without oversubscribing NumPy/SciPy), linter, and static type checker:
 
 ```bash
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m pytest -n auto
@@ -339,7 +339,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 .venv/bin/python -m p
 For single-file debugging without `xdist` worker startup overhead:
 
 ```bash
-.venv/bin/python -m pytest tests/test_architecture_isolation.py -n 0
+.venv/bin/python -m pytest tests/architecture/test_import_dag_and_isolation.py -n 0
 ```
 
 ---

@@ -10,11 +10,13 @@ Layer 5 is the top-level orchestration shell connecting Layers 1–4 to the four
 |---|---|
 | [`suite/package.py`](../../src/counterarc/suite/package.py) | Declarative `EnvironmentPackage`, `OpponentSpec`, `OpponentBuildContext`, `DiagnosticRule`. |
 | [`suite/registry.py`](../../src/counterarc/suite/registry.py) | Lazy `PluginRegistry` discovering built-in plugins and external `counterarc.plugins` Python entry points. |
-| [`suite/executor.py`](../../src/counterarc/suite/executor.py) | `ParallelMatchExecutor` & `ParallelBatchResult`: per-deal `InferenceSession`s and bit-identical ordered concurrency. |
-| [`suite/harness.py`](../../src/counterarc/suite/harness.py) | `BenchmarkSuite`: unified facade for cross-play, CRN racing, Tier-B anti-cipher, `.py`-vs-`.md` Slot Shapley ablation, exact `NashConv`, Stationary PSRO, and exploitability. |
-| [`suite/report.py`](../../src/counterarc/suite/report.py) | `build_report`, `validate_report_record`, `infer_split_provenance`, and the 6 hard benchmark integrity gates (`REPORT_SCHEMA_VERSION = 2`). |
-| [`cli.py`](../../src/counterarc/cli.py) | `counterarc` CLI (`crossplay`, `evolve`, `ablate`, `exploit`, `nash-conv`, `build-report`, `inspect-archive`) and `load_genome`. |
-| [`scripts/generate_benchmark_tables.py`](../../scripts/generate_benchmark_tables.py) | Standalone script wrapper around `counterarc.suite.report.build_report`. |
+| [`suite/evaluator.py`](../../src/counterarc/suite/evaluator.py) | `ParallelMatchExecutor`, `ParallelBatchResult`, `DealSummary`, & `MatchEvaluator`: per-deal `InferenceSession`s, critique-before-eviction LRU deal caching, cross-play, CRN racing, exact `NashConv`, and exploitability. |
+| [`suite/harvester.py`](../../src/counterarc/suite/harvester.py) | `PayloadHarvester`: trace-to-OPE payload harvesting and `BatchEvalResult` assembly. |
+| [`suite/psro.py`](../../src/counterarc/suite/psro.py) | `PSROCoordinator`: stationary anchor vs. live-league equilibrium evaluation and persistence. |
+| [`suite/ablation.py`](../../src/counterarc/suite/ablation.py) | `SlotAblationRunner`: Leave-One-Out, Add-One-In, and grouped `.py`-vs-`.md` Slot Shapley attribution. |
+| [`suite/evolution.py`](../../src/counterarc/suite/evolution.py) | `EvolutionWorkflow` & CLI/API workflow runners emitting typed Pydantic v2 `RunReport`s. |
+| [`suite/report.py`](../../src/counterarc/suite/report.py) | Typed Pydantic `RunReport` models, `build_report`, `validate_report_record`, `infer_split_provenance`, and the 6 hard benchmark integrity gates (`REPORT_SCHEMA_VERSION = 2`). |
+| [`cli.py`](../../src/counterarc/cli.py) | Thin `counterarc` CLI (`crossplay`, `evolve`, `ablate`, `exploit`, `nash-conv`, `build-report`, `inspect-archive`). |
 
 ---
 
@@ -38,9 +40,9 @@ Every plugin exposes a single frozen `PACKAGE = EnvironmentPackage(...)` in `cou
 
 ---
 
-## 2. Two-Level Deterministic Concurrency (`suite/executor.py`)
+## 2. Two-Level Deterministic Concurrency (`suite/evaluator.py`)
 
-[`ParallelMatchExecutor`](../../src/counterarc/suite/executor.py#L51-L139) coordinates two orthogonal concurrency budgets while guaranteeing **bit-identical offline results between `--concurrency 1` and `--concurrency N`**:
+[`ParallelMatchExecutor`](../../src/counterarc/suite/evaluator.py) coordinates two orthogonal concurrency budgets while guaranteeing **bit-identical offline results between `--concurrency 1` and `--concurrency N`**:
 
 1. **Inter-Deal Concurrency (`--concurrency N`)**:
    - Executes inline with zero thread overhead when `concurrency == 1` or `len(items) == 1`; otherwise runs a `ThreadPoolExecutor(max_workers=concurrency)` over `(deal_index, preset)` pairs.
@@ -50,9 +52,9 @@ Every plugin exposes a single frozen `PACKAGE = EnvironmentPackage(...)` in `cou
 
 ---
 
-## 3. `BenchmarkSuite` Unified Orchestration (`suite/harness.py`)
+## 3. `MatchEvaluator` Unified Orchestration (`suite/evaluator.py`)
 
-[`BenchmarkSuite`](../../src/counterarc/suite/harness.py#L46-L1447) wires `CounterArcAgent` together with `DuplicateMatchRunner`, `FrozenListenerGate`, `EpistemicCritic`, `MetaGameLeague`, `UnilateralRegretEvaluator`, and `TraceArchive`:
+[`MatchEvaluator`](../../src/counterarc/suite/evaluator.py) wires `CounterArcAgent` together with `DuplicateMatchRunner`, `FrozenListenerGate`, `EpistemicCritic`, `PayloadHarvester`, `PSROCoordinator`, `SlotAblationRunner`, `UnilateralRegretEvaluator`, and `TraceArchive`:
 
 - **11-Key Deterministic Deal Cache (`_deal_cache`)**: Memoizes `DealEvaluationResult`s by `(canonical_genome_hash, opponent_cache_id, preset_sha256_16, deal_seed, use_llm_for_actions, best_of_n, group_space_mode, enable_claim_updates, embedder_id, frontier_mix_tau, rotation_mode)`. Reuses already-played deals across sequential paired racing (`4 -> 8 -> 16`), PSRO anchor scoring, and Leave-One-Out / Add-One-In slot ablations!
 - **Key Suite Methods**:
@@ -75,7 +77,7 @@ Every plugin exposes a single frozen `PACKAGE = EnvironmentPackage(...)` in `cou
 
 ## 4. Six Automated Report Integrity Gates (`suite/report.py`)
 
-Before any run JSON can enter a published Markdown benchmark table via `counterarc build-report` (or `scripts/generate_benchmark_tables.py`), [`validate_report_record`](../../src/counterarc/suite/report.py#L156-L287) enforces **6 hard integrity gates**:
+Before any run JSON can enter a published Markdown benchmark table via `counterarc build-report`, [`validate_report_record`](../../src/counterarc/suite/report.py) enforces **6 hard integrity gates**:
 
 | Gate | Requirement | Error Code on Failure |
 |---:|---|---|

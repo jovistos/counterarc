@@ -2,7 +2,7 @@
 
 > **Chapter Objectives**
 > After reading this chapter, you should be able to:
-> 1. **Explain** why *The Resistance: Avalon* acts as an end-to-end epistemic crucible stressing every layer built in Chapters 1–7, and how `AvalonGameEnvironment` (`plugins/avalon/engine.py`) isolates vendored state and per-instance RNGs behind `EpisodeEnv`, `CoarseLabelEnv`, and `SpeechPreviewEnv` (`plugins/avalon/plugin.py`).
+> 1. **Explain** why *The Resistance: Avalon* acts as an end-to-end epistemic crucible stressing every layer built in Chapters 1–7, and how `AvalonGameEnvironment` (`plugins/avalon/engine.py`) isolates vendored state and per-instance RNGs behind `EpisodeEnv`, `CoarseLabelEnv`, and `SpeechPreviewEnv` (`plugins/avalon/env.py`).
 > 2. **Construct** Step-0 Night-phase belief seeds (`EpistemicSeed`) across all four supported role configurations (`5p_standard`, `6p_percival_morgana`, `7p_mordred`, `7p_oberon`), mapping private cards, Percival's two-role ambiguity, informed Spy common knowledge, and **POV-strict zero-leak partial `projected:informed_evil` adversary spaces** without leaking `Mordred` or `Oberon`.
 > 3. **Trace** a full Avalon round across all five universal stages (`discussion`, `team_proposal`, `team_vote`, `quest_vote`, `assassination`), showing how **world-conditioned `ActionLikelihoodOp`s**, **`FragileRoleSurvivalSpec`** (yielding both Merlin camouflage and Servant decoy cover from a single inner product), **`QuotaCoordinationSpec`**, **`SubsetConstraintOp` + `SubsetCountLikelihoodOp`**, and belief-view **`terminal_utility = p_merlin`** drive the unmodified core runtime.
 > 4. **Analyze** Avalon's two-way public communication pipeline: how `communication_goals` synthesizes faction-aware `GoalOption`s, how `AvalonDraftSanitizer` repairs hidden-role leaks and roster-size hallucinations deterministically at zero extra LLM cost, and how `preview_speech_ops` (`SpeechPreviewEnv`) + dual-ratio `RelationalClaimOp`s score Best-of-$`N`$ drafts against exposure risk without allowing cheap talk to swamp voting posteriors.
@@ -18,7 +18,7 @@
 > 2. **How Does Night-0 Asymmetric Vision Enter Dual & Group Spaces? (Section 8.2)**: *How do private role cards, Spy coalitions, Percival's `{Merlin, Morgana}` ambiguity, Mordred's hidden cloak, and Oberon's blind isolation become `chain`/`group` events, `ConstraintSpace` pins, and zero-leak partial adversary observer spaces?*
 > 3. **How Do Five Tabletop Phases Become Universal Epistemic IR? (Section 8.3)**: *Across `discussion`, `team_proposal`, `team_vote`, `quest_vote`, and `assassination`, how do world-conditioned action likelihoods, `FragileRoleSurvivalSpec`, public-roster `QuotaCoordinationSpec`, and direct `p_merlin` terminal utilities steer the unmodified planner?*
 > 4. **How Does Public Discussion Stay Persuasive Yet Zero-Leak? (Section 8.3.1)**: *How do `AvalonDraftSanitizer`, `SpeechPreviewEnv.preview_speech_ops`, and dual-ratio `RelationalClaimOp`s let seats accuse and vouch without leaking role cards, hallucinating illegal team sizes, or getting swamped by cheap-talk bluffing?*
-> 5. **How Are Tournaments, Splits, Baselines, and Evolution Packaged? (Sections 8.4–8.6)**: *How does `plugins/avalon/package.py` wire disjoint 5p/6p/7p splits, `_BinarySideBeliefView` external baselines, five Pareto objectives, and three post-mortem `DiagnosticRule`s into `BenchmarkSuite` and the `counterarc` CLI?*
+> 5. **How Are Tournaments, Splits, Baselines, and Evolution Packaged? (Sections 8.4–8.6)**: *How does `plugins/avalon/package.py` wire disjoint 5p/6p/7p splits, `_BinarySideBeliefView` external baselines, five Pareto objectives, and three post-mortem `DiagnosticRule`s into `MatchEvaluator` and the `counterarc` CLI?*
 
 ---
 
@@ -50,11 +50,11 @@ Pause and trace what happens at **Round 1, Quest 1** (`team_size = 2`) to see wh
 
 ### 8.1.2 Instance-Isolated Vendoring and the Zero-Vocabulary Adapter Boundary
 
-To maintain apples-to-apples rule compatibility with published *AvalonBench* and *Strategist* evaluations while satisfying CounterArc's thread-parallel execution and zero-leak contracts, `src/counterarc/plugins/avalon/` cleanly separates **vendored tabletop mechanics** (`engine.py`) from **typed epistemic translation** (`plugin.py`).
+To maintain apples-to-apples rule compatibility with published *AvalonBench* and *Strategist* evaluations while satisfying CounterArc's thread-parallel execution and zero-leak contracts, `src/counterarc/plugins/avalon/` cleanly separates **vendored tabletop mechanics** (`engine.py`) from **typed epistemic translation** (`env.py`, `epistemics.py`, `appraisal.py`).
 
 In upstream `jonathanmli/Avalon-LLM`, game configuration attributes and mutable turn trackers lived partially on class attributes and mutated process-global Python `random` / `numpy.random` streams—making concurrent multi-match evaluation race-prone and non-reproducible. `plugins/avalon/engine.py` fixes both defects at the vendoring boundary:
 
-- **`AvalonBasicConfig` & `AvalonGameEnvironment`**: Every match owns a completely isolated `AvalonGameEnvironment` instance with its own `self._rng = np.random.default_rng(seed)`, instance-bound NumPy arrays (`self.roles`, `self.is_good`), and initialized vote buffers (`self.quest_team_votes`). Dozens of paired duplicate deals can execute simultaneously inside `BenchmarkSuite`'s worker pools without a single shared mutable byte.
+- **`AvalonBasicConfig` & `AvalonGameEnvironment`**: Every match owns a completely isolated `AvalonGameEnvironment` instance with its own `self._rng = np.random.default_rng(seed)`, instance-bound NumPy arrays (`self.roles`, `self.is_good`), and initialized vote buffers (`self.quest_team_votes`). Dozens of paired duplicate deals can execute simultaneously inside `MatchEvaluator`'s worker pools without a single shared mutable byte.
 - **Strict Protocol Conformance (`EpisodeEnv` + `CoarseLabelEnv` + `SpeechPreviewEnv`)**:
   `AvalonEnvPlugin` wraps `AvalonGameEnvironment` behind three typed protocols from `counterarc.core.ports`:
   1. **`EpisodeEnv`**: Exposes `topology()` returning `GameTopology(payoff_kind="team_zero_sum", factions=("resistance", "spies"), seat_factions=..., utility_unit="win_share", baseline_utility=0.5, raw_utility_bounds=(0.0, 1.0))`, `epistemic_seed(seat_id)`, `initial_observations()`, `current_stage()`, `legal_actions(..., belief_view=...)`, `communication_goals(..., belief_view=...)`, `sanitizer_for(...)`, `apply(decisions)`, and `seat_outcomes()`.
@@ -81,9 +81,9 @@ Compare that anti-pattern with CounterArc's strict architectural boundary, where
 flowchart LR
     subgraph Plugin["Avalon Plugin Layer (src/counterarc/plugins/avalon/)"]
         ENG["engine.py: AvalonGameEnvironment (Instance-Isolated Rules & RNG)"]
-        PLG["plugin.py: AvalonEnvPlugin (EpisodeEnv + CoarseLabelEnv + SpeechPreviewEnv)"]
-        SAN["sanitizer.py: AvalonDraftSanitizer & schemas.py Parsers"]
-        PKG["package.py: PACKAGE + presets.py + opponents.py (_BinarySideBeliefView)"]
+        PLG["env.py + epistemics.py + appraisal.py: AvalonEnvPlugin (EpisodeEnv + CoarseLabelEnv + SpeechPreviewEnv)"]
+        SAN["sanitizer.py: AvalonDraftSanitizer & core/json_parse.py Parsers"]
+        PKG["package.py: PACKAGE + presets.py + naive.py (_BinarySideBeliefView)"]
         ENG --> PLG
         SAN --> PLG
         PLG --> PKG
@@ -97,7 +97,7 @@ flowchart LR
         TRK["HeterogeneousBeliefTracker (Dual + Own/Projected Group Spaces)"]
         PLN["SpeculativeSignalingPlanner & SymmetryCoordinator"]
         SPH["CrediblePersuasionFramer & VerifiedSpeechPipeline"]
-        EVO["BenchmarkSuite, EpistemicCritic & LocalParetoBackend / GEPA"]
+        EVO["MatchEvaluator, EpistemicCritic & LocalParetoBackend / GEPA"]
         TRK --> PLN --> SPH --> EVO
     end
 
@@ -123,7 +123,7 @@ Notice how cleanly exact finite-hypothesis enumeration (`canonarc.tom.Constraint
 
 ### 8.2.2 Universal Night-0 Scopes (`chain` vs. `group`) and Exact `ConstraintSpace` Pinning
 
-How does `AvalonEnvPlugin` (`_seed_visibility` and `_seed_belief_spaces` in `plugins/avalon/plugin.py`) encode every subtlety of Avalon's Night Phase without introducing a single Avalon-specific branch in `drive_match` or `HeterogeneousBeliefTracker`? By combining **universal event visibility scopes** (`ObservationEvent.scope` from Chapter 1.3) with **per-seat `ConstraintSpace.from_label_counts` label pins**:
+How does `AvalonEnvPlugin` (`plugins/avalon/env.py` and `plugins/avalon/epistemics.py`) encode every subtlety of Avalon's Night Phase without introducing a single Avalon-specific branch in `drive_match` or `HeterogeneousBeliefTracker`? By combining **universal event visibility scopes** (`ObservationEvent.scope` from Chapter 1.3) with **per-seat `ConstraintSpace.from_label_counts` label pins**:
 
 1. **Unpinned Common-Knowledge Public Space (`EpistemicSeed.public_space`)**:
    Constructed once via `ConstraintSpace.from_label_counts(self.seat_ids, counts, pinned_labels=None)`. Every seat starts with the exact same uniform prior over all $`|\Omega_{\text{pub}}|`$ valid permutations of the variant's role multiset, with **zero** Night-0 pins.
@@ -267,7 +267,7 @@ Before every team proposal attempt `(env.round, env.turn)`, `_ensure_stage()` po
 > [!NOTE]
 > **Why `AvalonEnvPlugin._build_relational_claim` Uses Asymmetric Preview vs. Online Likelihood Ratios**
 >
-> Inspect `_build_relational_claim` (`plugins/avalon/plugin.py`) and you will notice two distinct likelihood pairs on every `RelationalClaimOp`:
+> Inspect `build_relational_claim` (`plugins/avalon/epistemics.py`) and you will notice two distinct likelihood pairs on every `RelationalClaimOp`:
 > - **`informed_likelihoods`** (used during speaker-side `preview_utterance` / `appraise_speech_ops`): `Merlin: (1.25, 0.80)`, `EVIL_LABELS: (0.85, 1.15)` (a $`1.56\times`$ likelihood ratio when Merlin's stance aligns with hidden truth).
 > - **`online_informed_likelihoods`** (used when listeners update beliefs on broadcast cheap talk): `Merlin: (1.10, 0.91)`, `EVIL_LABELS: (0.92, 1.08)` (a conservative $`1.21\times`$ ratio, further tempered by speaker credibility weighting and repeat-claim echo decay in Chapter 4.3).
 >
@@ -276,7 +276,7 @@ Before every team proposal attempt `(env.round, env.turn)`, `_ensure_stage()` po
 Let us test `AvalonDraftSanitizer` and `preview_speech_ops` directly in Python:
 
 ```python
-from counterarc.plugins.avalon.plugin import AvalonEnvPlugin
+from counterarc.plugins.avalon.env import AvalonEnvPlugin
 from counterarc.plugins.avalon.sanitizer import AvalonDraftSanitizer
 
 env = AvalonEnvPlugin.from_num_players(5, seed=0)
@@ -304,7 +304,7 @@ assert ops[0].online_informed_likelihoods["Merlin"] == (1.10, 0.91)
 
 Once all $`N`$ seats complete `discussion`, `phase == 0` transitions to **`team_proposal`** (sequential; active `quest_leader` chooses among $`\binom{N}{m}`$ rosters `propose:i,j,...`, sorted self-inclusive first), followed immediately by **`team_vote`** (simultaneous; all $`N`$ seats choose `"approve"` or `"reject"`). Notice that `choose_quest_team` rotates `quest_leader = (quest_leader + 1) % num_players` as soon as the proposal is submitted, and `gather_team_votes` auto-approves on Round 4 (`self.round == MAX_ROUNDS - 1`, the **5th-proposal hammer rule**).
 
-Every `team_proposal` and `team_vote` candidate carries **two complementary likelihood tables** inside its `ActionLikelihoodOp` (`_action_label_likelihoods` and `_conditioned_action_likelihoods` in `plugins/avalon/plugin.py`):
+Every `team_proposal` and `team_vote` candidate carries **two complementary likelihood tables** inside its `ActionLikelihoodOp` (`plugins/avalon/epistemics.py` and `plugins/avalon/appraisal.py`):
 
 1. **Public Excess-Taint Base Likelihoods (`public_label_likelihoods`)**:
    For actor $`i`$ evaluating team $`T`$, let $`T_{-i} = T \setminus \{i\}`$ have size $`k_{\text{other}} = |T_{-i}|`$. Under a uniform prior with $`G`$ total Good seats among $`N`$ players, the prior probability that $`T_{-i}`$ contains at least one Spy is:
@@ -335,10 +335,11 @@ Let us verify both Round-1 adversary gaze and retroactive Merlin discovery live 
 
 ```python
 from canonarc.tom import SubsetCountConstraint
-from counterarc.core.genome_schema import GEN0_GENOME
 from counterarc.core.sandbox import SandboxedSlotRunner
-from counterarc.plugins.avalon.plugin import EVIL_LABELS, AvalonEnvPlugin
-from counterarc.runtime.belief_tracker import HeterogeneousBeliefTracker
+from counterarc.plugins.avalon.env import AvalonEnvPlugin
+from counterarc.plugins.avalon.epistemics import EVIL_LABELS
+from counterarc.runtime.schema import GEN0_GENOME
+from counterarc.runtime.tom.tracker import HeterogeneousBeliefTracker
 
 env = AvalonEnvPlugin(
     {"num_players": 5, "quest_leader": 1, "role_names": ["Merlin", "Servant", "Servant", "Assassin", "Minion"]},
@@ -386,13 +387,13 @@ assert pub_after_reveal > pub_after_vote + 0.06  # Jumps from 0.2342 -> 0.3038 w
 
 Knowing that an action increases adversary suspicion is only half the battle: **how much mission equity should a Good player trade off to protect Merlin's cover, and why should an uninformed Servant behave differently from Merlin under the exact same rule?**
 
-Look at `_good_fragile_survival()` in `plugins/avalon/plugin.py`: for **Good seats only** (`None` for Evil seats), `AvalonEnvPlugin` attaches `FragileRoleSurvivalSpec(target_labels=("Merlin",), weight=w, baseline_utility=0.0)` to both `"approved"` and `"rejected"` outcome branches of every `team_proposal` and `team_vote` candidate, scaling $`w`$ dynamically with Resistance's quest progress (`_good_successes()`):
+Look at `good_fragile_survival()` in `plugins/avalon/appraisal.py`: for **Good seats only** (`None` for Evil seats), `AvalonEnvPlugin` attaches `FragileRoleSurvivalSpec(target_labels=("Merlin",), weight=w, baseline_utility=0.0)` to both `"approved"` and `"rejected"` outcome branches of every `team_proposal` and `team_vote` candidate, scaling $`w`$ dynamically with Resistance's quest progress (`_good_successes()`):
 
 ```math
 w(\text{good\_successes}) = \begin{cases} 0.15, & \text{if good\_successes} = 0 \quad (\text{early game: prioritize clean information \& board control}), \\ 0.35, & \text{if good\_successes} = 1 \quad (\text{mid game: balance mission success against Assassin tracking}), \\ 0.85, & \text{if good\_successes} \ge 2 \quad (\text{match point: winning Quest 3 is worthless if Merlin is exposed!}). \end{cases}
 ```
 
-Now trace what `SpeculativeSignalingPlanner._identification_risk` and `_apply_survival_discount` (`runtime/planner.py`, Chapter 3.2) compute with that `FragileRoleSurvivalSpec`—using **zero Avalon-specific code**:
+Now trace what `SpeculativeSignalingPlanner._identification_risk` and `_apply_survival_discount` (`runtime/planner/signaling.py`, Chapter 3.2) compute with that `FragileRoleSurvivalSpec`—using **zero Avalon-specific code**:
 
 $$
 p_{\text{id}}(a) = \max_{S \in \mathcal{O}_{\text{adv}}} \sum_{j \in \mathcal{V}} P_{\text{focal}}(L_j \in \{\text{Merlin}\}) \cdot P_{S \mid a}(L_j \in \{\text{Merlin}\}), \qquad V_{\text{eff}}(b \mid a) = u_0 + \bigl(1 - w \cdot p_{\text{id}}(a)\bigr)\max\bigl(0,\; V(b) - u_0\bigr),
@@ -554,12 +555,12 @@ All tournament, baseline, objective, and post-mortem wiring for Avalon lives in 
 flowchart TB
     subgraph AvalonPkg["PACKAGE = EnvironmentPackage(name='avalon', default_group_space_mode='all')"]
         PRE["presets.py: Prefix-Disjoint Split Decks (train 12 / val 6 / holdout 35 + crossplay15)"]
-        OPP["opponents.py: Self-Contained Anchors (naive, a0, shallow, random + _BinarySideBeliefView)"]
+        OPP["naive.py + core/anchors.py: Anchors (naive, a0, shallow, random + _BinarySideBeliefView)"]
         OBJ["extract_objectives(): 5D Pareto Vector (Res_WR, Spies_WR, Assassin_Acc, 1-Brier, Clean_Draft)"]
         DR["diagnostic_rules: avalon_clean_draft, avalon_assassination, avalon_merlin_camouflage"]
     end
 
-    SUITE["BenchmarkSuite (Paired Duplicate Faction Rotation: 2 Games / Deal)"]
+    SUITE["MatchEvaluator (Paired Duplicate Faction Rotation: 2 Games / Deal)"]
     CRIT["EpistemicCritic (Routes Failure Cases -> persuasion_framer.md, strategic_playbook.md, frontier_policy.py)"]
     REP["counterarc build-report (6 Integrity Gates -> Certified Markdown Tables)"]
 
@@ -586,21 +587,21 @@ Notice the architectural significance of the `holdout` design: **neither `7p_obe
 
 ### 8.4.2 Self-Contained Baseline Anchors and Apples-to-Apples Side Brier via `_BinarySideBeliefView`
 
-`plugins/avalon/opponents.py` and `package.py` provide five opponent families—all implementing `EpistemicParticipant` with **zero imports from `counterarc.runtime`**:
+`plugins/avalon/naive.py`, `core/anchors.py`, and `package.py` provide five opponent families—all implementing `EpistemicParticipant` with **zero imports from `counterarc.runtime`**:
 
-1. **`naive` / `rule` (`NaiveAgentParticipant` wrapping `NaiveRuleOpponent`)**:
+1. **`naive` (`NaiveAgentParticipant` wrapping `NaiveRuleOpponent`)**:
    Vendors and instance-isolates the *AvalonBench* rule-based baseline (and extends it deterministically to `Morgana`, `Mordred`, and `Oberon` so every 6p/7p variant runs cleanly):
    - Uninformed `Servant` / `Percival` / `Oberon` enumerates all consistent binary Good/Evil assignments (`possible_player_sides`), eliminates assignments inconsistent with observed quest failures (`sum(evil on team) < num_fails`), remembers `largest_successful_team`, and proposes/approves teams maximizing `P(all Good)`.
    - `NaiveMerlin` proposes self + non-Evil seats and rejects any team containing a visible Spy (notice how exposed `NaiveMerlin` is against a Bayesian Assassin!).
    - `NaiveMinion` / `NaiveAssassin` coordinate quest sabotage by role rule (`Assassin` passes when `evil_on_team < num_fails`, otherwise fails; `Minion` yields to `Assassin` in 2-Spy 1-fail quests to avoid double-fails!) and `NaiveAssassin` shoots uniformly at random among known Good seats (`1/3 = 33.3%` in `5p_standard`).
-2. **`a0` / `flat` / `flat_llm` (`FlatTranscriptAgentParticipant` wrapping `FlatTranscriptLLMOpponent`, `requires_llm=True`)**:
-   The matched-backbone **ablation baseline (`A0`)**: uses the **exact same `LLMClient`** at `temperature=0.0`, given a private role header (`"You are seat k. Hidden role: ... Side: ..."`) plus a rolling 80-line public transcript—testing what the raw LLM achieves *without* `ConstraintSpace` belief tracking, `SpeculativeSignalingPlanner`, `SymmetryCoordinator`, or `VerifiedSpeechPipeline`.
-3. **`shallow` / `gen0-shallow` (`ShallowAgentParticipant`) & `random` / `gen0-random` (`RandomAgentParticipant`)**:
-   Fast zero-LLM deterministic and seeded uniform-random anchors used alongside `gen0-counterarc` in `psro_anchor_opponents = ("gen0-counterarc", "gen0-shallow", "gen0-random")`.
-4. **`counterarc` / `gen0` / `gen0-counterarc`**:
+2. **`a0` (`FlatTranscriptLLMParticipant`, `requires_llm=True`)**:
+   The matched-backbone **ablation baseline (`A0`)**: uses the **exact same `LLMClient`** at `temperature=0.0`, given a concise rules header, pinned step-0 private/group observations, and a rolling transcript—testing what the raw LLM achieves *without* `ConstraintSpace` belief tracking, `SpeculativeSignalingPlanner`, `SymmetryCoordinator`, or `VerifiedSpeechPipeline`.
+3. **`shallow` (`ShallowParticipant`) & `random` (`RandomParticipant`)**:
+   Fast zero-LLM deterministic and seeded uniform-random anchors used alongside `counterarc` in `psro_anchor_opponents = ("counterarc", "shallow", "random")`.
+4. **`counterarc`**:
    Constructed lazily through `OpponentBuildContext.participant_factory`, keeping `plugins/avalon/` decoupled from `counterarc.runtime.agent`.
 
-How can `drive_match` compare belief calibration fairly across `CounterArcAgent` (which tracks an 8-role joint `ConstraintSpace`), `NaiveRuleOpponent` (which tracks binary `get_believed_sides()`), and `A0` (which prompts the LLM for JSON `{"beliefs": [p0, ...]}` after each `quest_outcome`)? Through **`_BinarySideBeliefView`** (`plugins/avalon/opponents.py`), a lightweight read-only `BeliefView` adapter exposed by both `NaiveAgentParticipant` and `FlatTranscriptAgentParticipant`! Given per-seat Good probabilities $`(p_0, \dots, p_{N-1})`$, `_BinarySideBeliefView.prob_subset_count` runs exact $`O(|E|^2)`$ **Poisson-binomial dynamic programming**:
+How can `drive_match` compare belief calibration fairly across `CounterArcAgent` (which tracks an 8-role joint `ConstraintSpace`), `NaiveRuleOpponent` (which tracks binary `get_believed_sides()`), and `A0` (which refreshes per-seat credences via a JSON belief probe after each `quest_outcome`)? Through **`_BinarySideBeliefView`** (`plugins/avalon/naive.py`) and **`_FlatBeliefView`** (`core/anchors.py`), lightweight read-only `BeliefView` adapters! Given per-seat Good probabilities $`(p_0, \dots, p_{N-1})`$, `_BinarySideBeliefView.prob_subset_count` runs exact $`O(|E|^2)`$ **Poisson-binomial dynamic programming**:
 
 $$
 \text{dp}_0 = [1.0], \qquad \text{dp}_{m}[c] = \text{dp}_{m-1}[c]\cdot(1 - q_{e_m}) + \text{dp}_{m-1}[c-1]\cdot q_{e_m},
@@ -628,12 +629,12 @@ Finally, `PACKAGE.diagnostic_rules` registers **three** domain-specific `Diagnos
 
 Notice two subtle engineering details in `plugins/avalon/package.py`:
 - **Why `opponent_by_faction["resistance"]` Holds the Opposing Assassin's Hits**: In single-faction team zero-sum rotation (`DuplicateMatchRunner`, Chapter 6.1), each rotation keys both `candidate_by_faction[faction]` and `opponent_by_faction[faction]` by the **candidate's assigned faction** for that rotation! Thus during the rotation where the candidate controls `"resistance"` (including `Merlin`), the opposing `"spies"` population (including the `Assassin`) aggregates into `deal.opponent_by_faction["resistance"]`. Whenever `opponent_by_faction["resistance"].counters["terminal_identification_hits"] > 0`, `_merlin_camouflage_cases` fans out three synchronized `ReflectiveCase`s (`severity=0.75`) so `MetaHarnessProposer` can coordinate speech framing (`persuasion_framer.md`), vote/proposal selection (`strategic_playbook.md`), and `identification_risk` frontier pruning (`frontier_policy.py`).
-- **Self-Documenting `AVALON_DOMAIN_BRIEF` & Resilient Action Parsing (`schemas.py`)**: `PACKAGE.domain_brief` (`AVALON_DOMAIN_BRIEF`) gives `MetaHarnessProposer` an exact schema summary of Avalon's `domain_context` / `domain_features` keys (`phase`, `team`, `team_size`, `quest`, `round`, `actor_in_team`, `ballot_approve`, `team_approved`, `match_point`, complemented by runtime-injected `identification_risk` and `SlotSpec.contract_doc` return contracts across all six genome slots)—while `plugins/avalon/schemas.py` (`parse_action`, `coerce_binary_ballot`, `validate_team_roster`, `coerce_belief_vector`) strips `<think>` blocks and validates every JSON or plain-text baseline response before it can reach `AvalonGameEnvironment`.
+- **Self-Documenting `AVALON_DOMAIN_BRIEF` & Resilient Action Parsing (`core/json_parse.py`)**: `PACKAGE.domain_brief` (`AVALON_DOMAIN_BRIEF`) gives `MetaHarnessProposer` an exact schema summary of Avalon's `domain_context` / `domain_features` keys (`phase`, `team`, `team_size`, `quest`, `round`, `actor_in_team`, `ballot_approve`, `team_approved`, `match_point`, complemented by runtime-injected `identification_risk` and `SlotSpec.contract_doc` return contracts across all six genome slots)—while `core/json_parse.py` (`strip_reasoning_blocks`, `extract_first_json_object`) strips `<think>` blocks and validates every JSON response before it reaches `AvalonGameEnvironment`.
 
 Let us inspect `PACKAGE`, verify strict disjointness across `train`, `val`, and `holdout`, and test `_BinarySideBeliefView` in live Python:
 
 ```python
-from counterarc.plugins.avalon.opponents import _BinarySideBeliefView
+from counterarc.plugins.avalon.naive import _BinarySideBeliefView
 from counterarc.plugins.avalon.package import PACKAGE
 from counterarc.plugins.avalon.presets import SPLIT_DECKS
 
@@ -689,7 +690,7 @@ counterarc inspect-archive --run runs/exp_avalon
 ```
 
 Notice the three targeted ablation flags available directly on `counterarc crossplay` when dissecting Avalon mechanisms empirically:
-- **`--group-spaces {all,own,off}`** (CLI default `"all"`, matching `PACKAGE.default_group_space_mode == "all"` used when `BenchmarkSuite` receives `group_space_mode=None`): switching from `all` $`\to`$ `own` disables Merlin's `projected:informed_evil` adversary observer space while retaining Spies' `group:informed_evil`; switching to `off` disables both auxiliary group spaces, isolating the exact Merlin survival contribution of adversary-gaze tracking!
+- **`--group-spaces {all,own,off}`** (CLI default `"all"`, matching `PACKAGE.default_group_space_mode == "all"` used when `MatchEvaluator` receives `group_space_mode=None`): switching from `all` $`\to`$ `own` disables Merlin's `projected:informed_evil` adversary observer space while retaining Spies' `group:informed_evil`; switching to `off` disables both auxiliary group spaces, isolating the exact Merlin survival contribution of adversary-gaze tracking!
 - **`--disable-claim-updates`**: keeps mandatory public `discussion` active while suppressing listener belief updates from `RelationalClaimOp`s, measuring the exact calibration and win-rate delta of credibility-weighted discourse tracking.
 - **`--frontier-mix-tau <float>`**: enables entropy-regularized logit mixing over surviving Pareto-frontier actions to test stochastic camouflage policies against best-response Assassins.
 
@@ -736,7 +737,7 @@ Chapter 8 demonstrated CounterArc's complete five-layer architecture operating a
 - **Instance-Isolated Vendoring & Tri-Protocol Integration (Section 8.1)**: `AvalonGameEnvironment` isolates per-match state and RNGs for concurrent tournament play, while `AvalonEnvPlugin` implements `EpisodeEnv` (`team_zero_sum`, `("resistance", "spies")`), `CoarseLabelEnv` (dual 8-role Brier + Side Brier), and `SpeechPreviewEnv` (zero-LLM Best-of-$`N`$ speech exposure reranking).
 - **Universal Night-0 Seeding & Zero-Leak Partial Adversary Projections (Section 8.2)**: Across `5p_standard` ($`60`$ worlds), `6p_percival_morgana` ($`360`$), `7p_oberon` ($`840`$), and `7p_mordred` ($`2{,}520`$), asymmetric Night visions map cleanly onto `chain`/`group` scopes, `ConstraintSpace` pins, `group:informed_evil`, and POV-strict `projected:informed_evil` partial projections that keep `Mordred` and `Oberon` provably leak-free.
 - **Typed Epistemic IR Across Five Tabletop Stages (Section 8.3)**: Faction-aware `GoalOption`s, `AvalonDraftSanitizer`, dual-ratio `RelationalClaimOp`s, world-conditioned `ActionLikelihoodOp`s (powering both Round-1 adversary gaze and retroactive joint-world inference), progress-scaled `FragileRoleSurvivalSpec` (`0.15 / 0.35 / 0.85` yielding both Merlin camouflage and Servant decoy cover), public-roster `QuotaCoordinationSpec`, hybrid `SubsetConstraintOp` + `SubsetCountLikelihoodOp` quest updates, and direct `terminal_utility = p_merlin` drive Layers 1–4 without modifying a single line of core code.
-- **Declarative Packaging, OOD Holdout Splits, & Reflective Diagnostics (Sections 8.4–8.5)**: `plugins/avalon/package.py` packages prefix-disjoint `train`/`val`/`holdout` splits (with zero-shot 7-player OOD transfer), `_BinarySideBeliefView` anchors (`naive`, `a0`, `shallow`, `random`), five Pareto objectives, and three `DiagnosticRule`s (`avalon_clean_draft`, `avalon_assassination`, `avalon_merlin_camouflage`) for `BenchmarkSuite` and `counterarc build-report`.
+- **Declarative Packaging, OOD Holdout Splits, & Reflective Diagnostics (Sections 8.4–8.5)**: `plugins/avalon/package.py` packages prefix-disjoint `train`/`val`/`holdout` splits (with zero-shot 7-player OOD transfer), `_BinarySideBeliefView` anchors (`naive`, `a0`, `shallow`, `random`), five Pareto objectives, and three `DiagnosticRule`s (`avalon_clean_draft`, `avalon_assassination`, `avalon_merlin_camouflage`) for `MatchEvaluator` and `counterarc build-report`.
 
 Yet proving that CounterArc excels on *Avalon* still leaves one crucial scientific test on the table: **do these exact same typed primitives generalize without a single core edit to cooperative semantic code-breaking, exact-Nash imperfect-information poker, and $`N`$-player general-sum bilateral negotiation?** In **Chapter 9**, we put that claim to the ultimate test across **Decrypto**, **Leduc Hold'em**, and **Welfare Mini-Diplomacy**!
 
@@ -744,7 +745,7 @@ Yet proving that CounterArc excels on *Avalon* still leaves one crucial scientif
 
 ## Theoretical & Bibliographic Notes
 
-1. **Avalon as an LLM Reasoning & Search Benchmark**: Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu (*"AvalonBench: Evaluating LLMs Playing the Game of Avalon"*, *NeurIPS Foundation Models for Decision Making Workshop*, arXiv:2310.05036, 2023) and Jonathan Light, Min Cai, Weiqin Chen, Guanzhi Wang, Xiusi Chen, Wei Cheng, Yisong Yue, and Ziniu Hu (*"Strategist: Self-improvement of LLM Decision Making via Bi-Level Tree Search"*, *ICLR*, arXiv:2408.10635, 2025) formalized *The Resistance: Avalon* role variants, quest schedules, and rule-based anchors adapted into CounterArc's instance-isolated `plugins/avalon/engine.py` and `opponents.py`.
+1. **Avalon as an LLM Reasoning & Search Benchmark**: Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu (*"AvalonBench: Evaluating LLMs Playing the Game of Avalon"*, *NeurIPS Foundation Models for Decision Making Workshop*, arXiv:2310.05036, 2023) and Jonathan Light, Min Cai, Weiqin Chen, Guanzhi Wang, Xiusi Chen, Wei Cheng, Yisong Yue, and Ziniu Hu (*"Strategist: Self-improvement of LLM Decision Making via Bi-Level Tree Search"*, *ICLR*, arXiv:2408.10635, 2025) formalized *The Resistance: Avalon* role variants, quest schedules, and rule-based anchors adapted into CounterArc's instance-isolated `plugins/avalon/engine.py` and `naive.py`.
 2. **Exact Joint-World Belief Filtering in Resistance Games (*DeepRole*)**: Jack Serrino, Max Kleiman-Weiner, David C. Parkes, and Josh Tenenbaum (*"Finding Friend and Foe in Multi-Agent Games"*, *AAAI*, 2019) demonstrated that maintaining explicit posterior distributions over the $`60`$ joint role assignments of 5-player Avalon—rather than independent per-seat marginals—is essential for capturing higher-order combinatorial deductions across overlapping failed quests, foreshadowing `canonarc.tom.ConstraintSpace` and world-conditioned `ActionLikelihoodOp`s.
 3. **Information Design, Signaling Exposure, and Camouflage Equilibria**: Emir Kamenica and Matthew Gentzkow (*"Bayesian Persuasion"*, *American Economic Review*, 2011) and Vincent P. Crawford and Joel Sobel (*"Strategic Information Transmission"*, *Econometrica*, 1982) established formal bounds on how much private information an informed sender (`Merlin`) can transmit through observable actions or cheap talk when an adversarial receiver (`Assassin`) observes the same public signal—operationalized in CounterArc by pairing `projected:informed_evil` with `FragileRoleSurvivalSpec`.
 4. **Higher-Order Epistemic Logic & Common-Knowledge Coalitions**: Ronald Fagin, Joseph Y. Halpern, Yoram Moses, and Moshe Y. Vardi (*Reasoning About Knowledge*, MIT Press, 1995) distinguished one-way private knowledge (`scope="chain"` for Merlin's vision, where $`K_{\text{Merlin}}\text{Evil}(s)`$ holds without $`K_{s}K_{\text{Merlin}}\text{Evil}(s)`$) from shared common knowledge (`scope="group"` for `informed_evil`, enabling silent `SymmetryCoordinator` rotation while excluding blind allies such as `Oberon`).
@@ -786,13 +787,13 @@ Yet proving that CounterArc excels on *Avalon* still leaves one crucial scientif
 
 ## Implementation Pointers
 
-- **Avalon `EpisodeEnv`, `CoarseLabelEnv`, & `SpeechPreviewEnv` adapter, Night-0 pinning, zero-leak partial projections, world-conditioned `ActionLikelihoodOp`s, `FragileRoleSurvivalSpec`, and `RelationalClaimOp` extraction**: [`src/counterarc/plugins/avalon/plugin.py`](../../src/counterarc/plugins/avalon/plugin.py)
+- **Avalon `EpisodeEnv`, `CoarseLabelEnv`, & `SpeechPreviewEnv` adapter, Night-0 pinning, zero-leak partial projections, world-conditioned `ActionLikelihoodOp`s, `FragileRoleSurvivalSpec`, and `RelationalClaimOp` extraction**: [`src/counterarc/plugins/avalon/env.py`](../../src/counterarc/plugins/avalon/env.py), [`src/counterarc/plugins/avalon/epistemics.py`](../../src/counterarc/plugins/avalon/epistemics.py), [`src/counterarc/plugins/avalon/appraisal.py`](../../src/counterarc/plugins/avalon/appraisal.py)
 - **Declarative `EnvironmentPackage` (`PACKAGE`), `AVALON_DOMAIN_BRIEF`, 5-objective Pareto extractor, and 3 `DiagnosticRule`s (`avalon_clean_draft`, `avalon_assassination`, `avalon_merlin_camouflage`)**: [`src/counterarc/plugins/avalon/package.py`](../../src/counterarc/plugins/avalon/package.py)
 - **Vendored instance-isolated Avalon rules state machine (`AvalonBasicConfig`, `AvalonGameEnvironment`)**: [`src/counterarc/plugins/avalon/engine.py`](../../src/counterarc/plugins/avalon/engine.py)
 - **Prefix-disjoint `train`/`val`/`holdout` role-permutation decks (`SPLIT_DECKS`, `build_split_decks`) and `crossplay15` loader**: [`src/counterarc/plugins/avalon/presets.py`](../../src/counterarc/plugins/avalon/presets.py)
-- **Zero-LLM deterministic utterance sanitizer (`AvalonDraftSanitizer`) and `<think>`-stripping action parsers**: [`src/counterarc/plugins/avalon/sanitizer.py`](../../src/counterarc/plugins/avalon/sanitizer.py), [`src/counterarc/plugins/avalon/schemas.py`](../../src/counterarc/plugins/avalon/schemas.py)
-- **Self-contained external baseline anchors (`NaiveAgentParticipant`, `FlatTranscriptAgentParticipant` / `A0`, `ShallowAgentParticipant`, `RandomAgentParticipant`) and `_BinarySideBeliefView`**: [`src/counterarc/plugins/avalon/opponents.py`](../../src/counterarc/plugins/avalon/opponents.py)
-- **Avalon plugin, epistemic exposure/survival, vendored engine, and evolution smoke test suites**: [`tests/test_avalon_plugin_and_zero_leak.py`](../../tests/test_avalon_plugin_and_zero_leak.py), [`tests/test_epistemic_exposure_and_survival.py`](../../tests/test_epistemic_exposure_and_survival.py), [`tests/test_avalon_vendored_engine.py`](../../tests/test_avalon_vendored_engine.py), [`tests/test_avalon_evolution_smoke.py`](../../tests/test_avalon_evolution_smoke.py)
+- **Zero-LLM deterministic utterance sanitizer (`AvalonDraftSanitizer`) and `<think>`-stripping action parsers**: [`src/counterarc/plugins/avalon/sanitizer.py`](../../src/counterarc/plugins/avalon/sanitizer.py), [`src/counterarc/core/json_parse.py`](../../src/counterarc/core/json_parse.py)
+- **Self-contained external baseline anchors (`NaiveAgentParticipant`, `FlatTranscriptLLMParticipant` / `A0`, `ShallowParticipant`, `RandomParticipant`) and `_BinarySideBeliefView`**: [`src/counterarc/plugins/avalon/naive.py`](../../src/counterarc/plugins/avalon/naive.py), [`src/counterarc/core/anchors.py`](../../src/counterarc/core/anchors.py)
+- **Avalon plugin, epistemic exposure/survival, vendored engine, and evolution smoke test suites**: [`tests/plugins/avalon/test_epistemics_and_zero_leak.py`](../../tests/plugins/avalon/test_epistemics_and_zero_leak.py), [`tests/runtime/test_planner_and_selector.py`](../../tests/runtime/test_planner_and_selector.py), [`tests/plugins/avalon/test_engine.py`](../../tests/plugins/avalon/test_engine.py), [`tests/plugins/avalon/test_smoke.py`](../../tests/plugins/avalon/test_smoke.py)
 
 > **Empirical Atlas**: See [Chapter 11](../benchmarks/avalon/ch11_avalon_benchmark_atlas_and_metrics.md) for the Avalon metric guide and gated v2 (`schema_version: 2`, `sealed_report`) baseline record.
 

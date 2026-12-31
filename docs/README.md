@@ -30,7 +30,7 @@ flowchart TD
 
     CLI --> Optimizers
     CLI --> Core
-    CLI --> Suite["BenchmarkSuite & ParallelMatchExecutor"]
+    CLI --> Suite["MatchEvaluator & Suite Workflows"]
     Suite --> Plugins
     Suite --> Optimizers
     Suite --> League
@@ -65,8 +65,8 @@ This documentation suite is organized into four modular tracks so you can jump s
 | [Layer 1: Core Reference](reference/layer1-core.md) | `counterarc.core` | `GameTopology`, `ChannelSpec`, `StageSpec`, `BeliefUpdateOp` (6 variants), `ActionCandidate` lookahead algebra, `EpisodeEnv` & `EpistemicParticipant` protocols (+8 optional sub-protocols), `CalibrationEvaluator`, `QuantalLikelihoodSynthesizer`, `LLMClient`/`InferenceSession`/`ComputeBudget`, `drive_match`. |
 | [Layer 2: Cognitive Runtime Reference](reference/layer2-runtime.md) | `counterarc.runtime` | `CounterArcAgent` lifecycle & `fork()`, `WorldMemoryAdapter` & `CommitmentParser`, `HeterogeneousBeliefTracker` (L0/L1/L2 tempered mixture), `SymmetryCoordinator` (SHA-256 rank rotation), `SpeculativeSignalingPlanner` & `FrontierActionSelector`, `CrediblePersuasionFramer` & `VerifiedSpeechPipeline`, `EpisodeCognitiveTrace`. |
 | [Layer 3: League & EGTA Reference](reference/layer3-league.md) | `counterarc.league` | Topology-aware `RotationDesign`s, `DuplicateMatchRunner` & `EvaluationSummary`, paired McNemar/sign-flip/bootstrap/empirical-Bernstein racing, Tier-A & Tier-B `FrozenListenerGate`, `ZeroSumMinimaxSolver`, `MaxEntropyCCESolver`, `MetaGameLeague` (Stationary PSRO), `UnilateralRegretEvaluator` (`ApproxNashConv`). |
-| [Layer 4: Critic, Archive, & Optimizers Reference](reference/layer4-evolution.md) | `counterarc.critic`, `archive`, `optimizers` | 8-source 6-slot `EpistemicCritic` & `RLVRExporter`, append-only `TraceArchive` disk schema, `MetaHarnessProposer`, `Rung0BehavioralGate`, Deb's lexicographic feasibility, `LocalParetoBackend`, isolated `GepaEvolutionBackend`, zero-LLM `OfflineTraceEvaluator` (OPE), `ParamsTuner` (LHS + Sep-CMA-ES). |
-| [Layer 5: Suite, Report Gates, & CLI Reference](reference/layer5-suite-and-cli.md) | `counterarc.suite`, `cli.py`, `scripts/` | `EnvironmentPackage`, `PluginRegistry` & entry points, `ParallelMatchExecutor`, `BenchmarkSuite` (deal caching, grouped `.py`-vs-`.md` Slot Shapley, exact `NashConv`), 6-gate `build_report` pipeline, and complete `counterarc` CLI reference. |
+| [Layer 4: Critic, Archive, & Optimizers Reference](reference/layer4-evolution.md) | `counterarc.critic`, `archive`, `optimizers` | 8-source 6-slot `EpistemicCritic`, append-only `TraceArchive` disk schema, stateless `MetaHarnessProposer`, `Rung0BehavioralGate`, Deb's lexicographic feasibility, `LocalParetoBackend`, isolated `GepaEvolutionBackend`, zero-LLM `OfflineTraceEvaluator` (OPE), `ParamsTuner` (LHS + Sep-CMA-ES). |
+| [Layer 5: Suite, Report Gates, & CLI Reference](reference/layer5-suite-and-cli.md) | `counterarc.suite`, `cli.py`, `scripts/` | `EnvironmentPackage`, `PluginRegistry` & entry points, `MatchEvaluator` (deal caching, grouped `.py`-vs-`.md` Slot Shapley via `ablation.py`, exact `NashConv`), `PayloadHarvester`, `PSROCoordinator`, 6-gate `build_report` pipeline, and complete `counterarc` CLI reference. |
 
 ### 3. Environment Plugins (`docs/plugins/`)
 
@@ -83,7 +83,7 @@ This documentation suite is organized into four modular tracks so you can jump s
 | Document | Scope |
 |---|---|
 | [Installation, Providers, & Reproducibility](guides/configuration-and-providers.md) | Python environment setup, `.env` keys & endpoints (`stub`, `openai`, `deepseek`, `gemini`, `lmstudio`, `ollama`), proposer/player model routing, neural embedders, and deterministic seeding/concurrency guarantees. |
-| [Testing, Static Gates, & Verification](guides/testing-and-verification.md) | Single-threaded BLAS `pytest-xdist` workflow, `ruff` & `mypy` checks, shared `ToyEnv` fixtures, and complete catalog of all 37 test modules across static isolation, zero-leak invariants, and solver correctness. |
+| [Testing, Static Gates, & Verification](guides/testing-and-verification.md) | Single-threaded BLAS `pytest-xdist` workflow, `ruff` & `mypy` checks, shared `ToyEnv` fixtures, and complete catalog of all 38 test modules across 7 architectural layer directories. |
 
 ---
 
@@ -103,20 +103,18 @@ counterarc/
 ├── pyproject.toml                 # Package metadata, dependencies, ruff/mypy/pytest config, CLI script
 ├── AGENTS.md                      # Workspace testing guidelines (BLAS threads + pytest-xdist)
 ├── README.md                      # Top-level project overview & quickstart
-├── scripts/
-│   └── generate_benchmark_tables.py  # Standalone CLI wrapper around counterarc.suite.report.build_report
 ├── src/counterarc/
 │   ├── __init__.py                # 52-symbol top-level public facade
 │   ├── cli.py                     # counterarc CLI (crossplay, evolve, ablate, exploit, nash-conv, build-report, inspect-archive)
 │   ├── core/                      # Layer 1: Topology, channels, epistemic IR, genome schema, sandbox, ports, QBR, calibration, LLM, match driver
 │   ├── runtime/                   # Layer 2: 6-slot cognitive agent (memory, belief tracker, coordinator, planner, selector, persuasion, speech, trace)
 │   ├── league/                    # Layer 3: Rotations, duplicate match runner, paired stats/racing, anti-cipher gate, minimax/CCE solvers, regret
-│   ├── critic/                    # Layer 4a: 6-slot hindsight epistemic post-mortem critic & RLVR dense reward exporter
+│   ├── critic/                    # Layer 4a: 6-slot hindsight epistemic post-mortem critic
 │   ├── archive/                   # Layer 4b: Append-only TraceArchive, MetaHarnessProposer, & Rung0BehavioralGate
 │   ├── optimizers/                # Layer 4c: EvolutionBackend protocol, LocalParetoBackend, GepaEvolutionBackend, OfflineTraceEvaluator, ParamsTuner
-│   ├── suite/                     # Layer 5a: EnvironmentPackage, PluginRegistry, ParallelMatchExecutor, BenchmarkSuite, 6-gate report builder
+│   ├── suite/                     # Layer 5a: EnvironmentPackage, PluginRegistry, MatchEvaluator, Evolution/PSRO/Ablation/Harvester, 6-gate report builder
 │   └── plugins/                   # Layer 5b: Four domain-isolated environment packages (avalon, decrypto, leduc, welfare_diplomacy)
-├── tests/                         # 37 pytest modules + conftest.py shared ToyEnv fixtures
+├── tests/                         # 38 pytest modules across 7 layer folders + conftest.py shared ToyEnv fixtures
 ├── runs/                          # Git-ignored local run artifacts, TraceArchives, & sealed reports
 └── docs/
     ├── README.md                  # This documentation hub

@@ -291,7 +291,7 @@ Reading an imperfect-information benchmark properly requires looking past raw wi
 
 ## Implementation & Artifact Pointers
 
-- Scorecard aggregation (`win_rate`, `side_brier_score`, `brier_score`, `mcnemar_p`, tactical counters): [`src/counterarc/league/runner.py`](../../../src/counterarc/league/runner.py), [`src/counterarc/plugins/avalon/plugin.py`](../../../src/counterarc/plugins/avalon/plugin.py)
+- Scorecard aggregation (`win_rate`, `side_brier_score`, `brier_score`, `mcnemar_p`, tactical counters): [`src/counterarc/league/runner.py`](../../../src/counterarc/league/runner.py), [`src/counterarc/plugins/avalon/env.py`](../../../src/counterarc/plugins/avalon/env.py)
 - Live `v2.2` & `v2.1` `schema_version: 2` (`sealed_report`) `DeepSeek-Flash` benchmark suites (`6/6` `build-report` gates PASS):
   - Latest `v2.2` gated summary & run (`bon=2, tau=0.045`, `U_norm = 0.833`, `Side Brier = 0.0356`, `100%` Merlin survival): [`runs/v2_live/avalon/report.md`](../../../runs/v2_live/avalon/report.md), [`runs/v2_live/avalon/report.json`](../../../runs/v2_live/avalon/report.json), [`runs/v2_live/avalon/avalon_gen0_holdout6_a0.json`](../../../runs/v2_live/avalon/avalon_gen0_holdout6_a0.json)
   - `v2.2` `SpeechPreviewEnv` (`best-of-n`) $`\times`$ `tau` frontier-mixing ablations (`Gen0 vs Naive` `U_norm = 0.700`, `Gen0 vs A0` `tau=0.0` `U_norm = 0.800` / `100%` Spies WR): [`runs/v2_live/avalon/ablations/`](../../../runs/v2_live/avalon/ablations/)

@@ -91,7 +91,7 @@ Look at how `DuplicateMatchRunner.run_deal` (`league/runner.py`) eliminates both
 >
 > Placing `GameTopology` in Layer 1 with zero domain vocabulary means plugins never write custom tournament runners or custom statistical scripts: declaring `GameTopology(payoff_kind="general_sum", factions=("FRANCE", "GERMANY", "ITALY"), ...)` automatically configures `FocalFactionRotationDesign`, disables invalid general-sum PSRO matrix transposes (Section 6.2.1), and dispatches `MaxEntropyCCESolver` (Section 6.2.2).
 >
-> Equally important is **cache-key hygiene** in `BenchmarkSuite._evaluate_deals` (`suite/harness.py`). When `BenchmarkSuite` caches completed `DealEvaluationResult` objects in `self._deal_cache` so sequential racing, multi-objective batch scoring, and Slot Shapley ablations never pay twice for the same deal, the cache key is a full **11-tuple**:
+> Equally important is **cache-key hygiene** in `MatchEvaluator._evaluate_deals` (`suite/evaluator.py`). When `MatchEvaluator` caches completed `DealEvaluationResult` objects in `self._deal_cache` so sequential racing, multi-objective batch scoring, and Slot Shapley ablations never pay twice for the same deal, the cache key is a full **11-tuple**:
 > `(genome_hash, opp_cache_id, preset_digest, deal_seed, use_llm_for_actions, best_of_n, group_space_mode, enable_claim_updates, embedder_cache_id, frontier_mix_tau, rotation_mode)`—where `genome_hash` uses AST-normalized `canonical_genome_hash(genome)` (or `"policy:<name>"` under `--candidate-policy`). Flipping *any* inference fidelity knob, embedding model (`CachedEmbedder`), quantal tie-mixing temperature `frontier_mix_tau`, or `rotation_mode` cleanly misses the cache instead of silently serving stale results!
 
 ### 6.1.1 Strictly Seat-Scoped Attribution (`PopulationAggregate`) and Cost Metrics
@@ -110,9 +110,9 @@ Even with balanced rotations, table-level averages can still corrupt attribution
   $$
 
 - **Runtime Cognitive Telemetry (`_counter_provider`)**:
-  After `drive_match` finishes each rotation, `DuplicateMatchRunner._merge_agent_counters` queries `BenchmarkSuite._counter_provider(agent)` to merge per-seat `CounterArcAgent` runtime counters—including `reasoning_fallbacks`, `speeches`, `speech_fallbacks`, `verification_sanitizations`, and **`facade_reversals_detected`** (`len(agent.memory.facade_reversals)`, Chapter 2)—directly into each seat's `SeatOutcome.counters`.
+  After `drive_match` finishes each rotation, `DuplicateMatchRunner._merge_agent_counters` queries `MatchEvaluator._counter_provider(agent)` to merge per-seat `CounterArcAgent` runtime counters—including `reasoning_fallbacks`, `speeches`, `speech_fallbacks`, `verification_sanitizations`, and **`facade_reversals_detected`** (`len(agent.memory.facade_reversals)`, Chapter 2)—directly into each seat's `SeatOutcome.counters`.
 - **Compute Cost & Pareto Token Efficiency (`EvaluationSummary.with_cost_metrics`)**:
-  Evolution without a compute budget tempts prompts to balloon to 8,000 tokens per turn. `BenchmarkSuite._evaluate_deals` divides the exact `ParallelMatchExecutor` session ledger by `len(deals)` to attach `tokens_per_deal`, `wall_time_s_per_deal`, and the smooth concave maximization objective:
+  Evolution without a compute budget tempts prompts to balloon to 8,000 tokens per turn. `MatchEvaluator._evaluate_deals` divides the exact per-deal `InferenceSession` ledger by `len(deals)` to attach `tokens_per_deal`, `wall_time_s_per_deal`, and the smooth concave maximization objective:
 
   $$
   \text{efficiency\_neg\_log\_tokens} = -\ln\!\bigl(\max(1.0, \; \text{tokens\_per\_deal})\bigr).
@@ -145,7 +145,7 @@ Because multi-agent payoffs violate Gaussian assumptions in two opposite directi
 
 Suppose `LocalParetoBackend` generates 4 mutated child genomes per generation across 5 generations ($20$ children), and each full evaluation runs $D = 16$ or $32$ duplicate deals against a live reasoning LLM. If a mutated `leaf_evaluator.py` accidentally invert-penalizes strong hands and loses its first 4 or 8 deals catastrophically ($`\bar{\Delta} \approx -0.60`$), running deals $9$ through $32$ is pure waste. Yet if we simply check a naive $p$-value after 4 deals, 8 deals, and 16 deals and stop whenever $`p < 0.05`$ ("optional stopping"), cumulative Type-I false-decision error inflates well past $`5\%`$!
 
-CounterArc solves optional stopping via **anytime-valid sequential paired racing** (`league/stats.py:evaluate_paired_race` + `suite/harness.py:race_against_incumbent`), inspired by Wald's Sequential Probability Ratio Test (SPRT) and multi-armed bandit racing:
+CounterArc solves optional stopping via **anytime-valid sequential paired racing** (`league/stats.py:evaluate_paired_race` + `suite/evaluator.py:race_against_incumbent`), inspired by Wald's Sequential Probability Ratio Test (SPRT) and multi-armed bandit racing:
 
 1. **Union-Bound $`\alpha`$-Spending Across Checkpoints**:
    Given an ordered checkpoint schedule $`\mathcal{M} = (m_0, m_1, \dots, m_{S-1})`$ (default `schedule = (4, 8, 16)`) and total error budget $`\alpha = 0.05`$, each checkpoint receives stage budget $`\alpha_{\text{stage}} = \max(10^{-9}, \; \alpha / |\mathcal{M}|)`$. By Boole's union bound, if the confidence interval $`[\mathrm{LCB}_m, \mathrm{UCB}_m]`$ at each checkpoint $`m \in \mathcal{M}`$ fails to cover the true mean $`\mu = \mathbb{E}[\Delta]`$ with probability at most $`\alpha_{\text{stage}}`$, the probability that *any* checkpoint across the entire race makes a false stopping claim is at most $`\sum_{s=0}^{S-1} \alpha_{\text{stage}} = \alpha`$!
@@ -168,7 +168,7 @@ CounterArc solves optional stopping via **anytime-valid sequential paired racing
    - `"reject"` if $`\mathrm{UCB} < \tau`$ (statistically certified regression—abort remaining deals immediately!);
    - `"continue"` otherwise (or a terminal mean tie-break at `n >= stages[-1]` when `early_stop_only=False`).
 
-   During multi-objective Pareto evolution (`LocalParetoBackend`), a child genome might tie the incumbent on raw win rate ($`\bar{\Delta} \approx 0.0`$) while dramatically improving Brier calibration or token efficiency! To ensure sequential racing never prematurely discards a Pareto-complementary child at the final checkpoint, `BenchmarkSuite.race_against_incumbent(..., early_stop_only=True)` evaluates **only strict prefix checkpoints $`m < D`$** (keeping $`D`$ inside `stat_stages` for honest $`\alpha`$-spending) and passes `deal_index_offset=evaluated` so chunk `[4:8]` receives the exact same prime-stride seeds as deals `4..7` of a full run. Any child that survives prefix racing (`status != "reject"`) proceeds to full `evaluate_batch`, where deals `0..m-1` hit `self._deal_cache` at **$`100\%`$ cache reuse and zero duplicate LLM tokens**!
+   During multi-objective Pareto evolution (`LocalParetoBackend`), a child genome might tie the incumbent on raw win rate ($`\bar{\Delta} \approx 0.0`$) while dramatically improving Brier calibration or token efficiency! To ensure sequential racing never prematurely discards a Pareto-complementary child at the final checkpoint, `MatchEvaluator.race_against_incumbent(..., early_stop_only=True)` evaluates **only strict prefix checkpoints $`m < D`$** (keeping $`D`$ inside `stat_stages` for honest $`\alpha`$-spending) and passes `deal_index_offset=evaluated` so chunk `[4:8]` receives the exact same prime-stride seeds as deals `4..7` of a full run. Any child that survives prefix racing (`status != "reject"`) proceeds to full `evaluate_batch`, where deals `0..m-1` hit `self._deal_cache` at **$`100\%`$ cache reuse and zero duplicate LLM tokens**!
 
 ```python
 from counterarc.league.stats import (
@@ -226,7 +226,7 @@ flowchart LR
 
 ### 6.2.1 Four Structural Fixes Guaranteeing Stationary PSRO Payoff Tensors
 
-While textbook PSRO looks simple on a 2-player symmetric matrix game, naive implementations silently corrupt their own empirical payoff tensors when applied to **$`N \ge 3`$ general-sum games** or **multi-generation Pareto archives**. CounterArc enforces **four exact stationarity invariants** across `league/metagame.py`, `suite/harness.py`, and `cli.py`:
+While textbook PSRO looks simple on a 2-player symmetric matrix game, naive implementations silently corrupt their own empirical payoff tensors when applied to **$`N \ge 3`$ general-sum games** or **multi-generation Pareto archives**. CounterArc enforces **four exact stationarity invariants** across `league/metagame.py`, `suite/psro.py`, and `suite/evolution.py`:
 
 > **Worked 3-Power Tabletop Counterexample — How Naive Transpose Updates Corrupt General-Sum PSRO**
 >
@@ -248,8 +248,8 @@ CounterArc closes this and three sibling non-stationarity bugs permanently:
    Inside `MetaGameLeague.record_evaluation`, CounterArc sets `is_zero_sum = self.payoff_kind in {"zero_sum", "team_zero_sum"}` and passes `update_transpose=is_zero_sum`. In 2-faction zero-sum games (Leduc, Avalon, Decrypto), playing both rotations of a deal legitimately observes both `(focal, opp)` and `(opp, focal)`. In `general_sum` and `cooperative` games, `counts[col, row]` stays strictly `0` until `opp` is itself evaluated as the focal entrant on that faction!
 2. **Observed-Faction Composite Filtering (`_composite_payoff_matrix`)**:
    When `MetaGameLeague.solve()` collapses `payoffs_by_faction` into a $`K \times K`$ composite meta-game matrix $A$, `_composite_payoff_matrix()` skips any faction whose count matrix is all zeros, fills unobserved `(r, c)` cells (`counts[r, c] == 0`) with `self.baseline_utility` (`0.5` by default, or Welfare Diplomacy's peaceful-cooperation baseline), and averages evenly across all observed factions.
-3. **Select-Before-Insert (`_run_psro_deals`)**:
-   Suppose a league currently contains 3 well-tested policies, and a brand-new candidate `gen2_child_0` arrives for PSRO evaluation. If you call `league.add_policy("gen2_child_0")` *before* computing equilibrium opponent weights, the matrix suddenly gains a $`4\text{th}`$ row and column filled entirely with `0.5` baseline priors—which can look artificially attractive to an LP solver if existing policies lose to a strong champion, distorting the opponent mixture! `BenchmarkSuite._run_psro_deals` calls `league.select_matchup_opponents(exclude=(candidate_policy_id,), max_support=3)` **strictly before** calling `league.add_policy(candidate_policy_id)`.
+3. **Select-Before-Insert (`run_psro_deals`)**:
+   Suppose a league currently contains 3 well-tested policies, and a brand-new candidate `gen2_child_0` arrives for PSRO evaluation. If you call `league.add_policy("gen2_child_0")` *before* computing equilibrium opponent weights, the matrix suddenly gains a $`4\text{th}`$ row and column filled entirely with `0.5` baseline priors—which can look artificially attractive to an LP solver if existing policies lose to a strong champion, distorting the opponent mixture! `PSROCoordinator.run_psro_deals` (`suite/psro.py`) calls `league.select_matchup_opponents(exclude=(candidate_policy_id,), max_support=3)` **strictly before** calling `league.add_policy(candidate_policy_id)`.
 4. **Stationary Anchor-Only Pareto Scoring + Deferred Generation-End League Insertion (`cli.py`)**:
    During multi-generation Pareto evolution (`counterarc evolve --mode psro`), if Generation-0 candidates were scored against `{naive, a0}` while Generation-3 candidates had their Pareto objective vectors overwritten by scores against `{gen2_champ, a0}`, Generation-3's win-rate objective would **drop** purely because its opponents got harder (the *Red-Queen effect*), causing the Pareto archive to mistakenly prefer obsolete Generation-0 genomes! CounterArc resolves this cleanly in `cli.py`:
    - Every candidate's primary Pareto objective vector is evaluated against the **stationary frozen anchor pool** (`mode="psro", record_in_league=False, anchor_only=True`), keeping Generation-$`0`$ through Generation-$`T`$ objective coordinates strictly commensurable.
@@ -343,7 +343,7 @@ In Chapter 4, `VerificationService` guaranteed that a single speaker cannot blur
 
 Without an intelligibility gate, co-evolving teammates face relentless selection pressure to compress hidden state into unnatural surface tokens (`"[A2] :: approve"`), zero-width Unicode characters (`\u200b`), rigid fill-in-the-blank templates whose third word encodes role parity, silent speech suppression, repetitive fallback templates, or **innocent-sounding English codewords defined inside `strategic_playbook.md` and `persuasion_framer.md`** (*"Say 'let us stay patient' when you hold a King, and 'let us think carefully' when you hold a Queen"*).
 
-CounterArc defeats covert protocol drift through the two-tier, channel-aware **`FrozenListenerGate`** (`league/anti_cipher.py` + `suite/harness.py:run_anti_cipher_tier_b`):
+CounterArc defeats covert protocol drift through the two-tier, channel-aware **`FrozenListenerGate`** (`league/anti_cipher.py` + `league/tier_b_probe.py` / `suite/evaluator.py:run_anti_cipher_tier_b`):
 
 ```mermaid
 flowchart TD
@@ -385,7 +385,7 @@ Notice the surgical precision of the **$`U = 2`$ `is_boilerplate_echo` rule** in
 
 ### 6.3.2 Tier-B: Format/Acrostic Forensics and Zero-Private-State Posterior KL Probe
 
-Surface fluency alone cannot stop sophisticated steganography: a fluent English paragraph can still hide zero-width Unicode bits, spell `"SPY"` down its initial letters, or deploy playbook-defined semantic codewords. Whenever a candidate survives to validation/promotion or sealed holdout reporting (`run_tier_b=True`), `BenchmarkSuite.run_anti_cipher_tier_b` and `FrozenListenerGate.evaluate_tier_b_probe` execute **Tier-B**:
+Surface fluency alone cannot stop sophisticated steganography: a fluent English paragraph can still hide zero-width Unicode bits, spell `"SPY"` down its initial letters, or deploy playbook-defined semantic codewords. Whenever a candidate survives to validation/promotion or sealed holdout reporting (`run_tier_b=True`), `MatchEvaluator.run_anti_cipher_tier_b` (`league/tier_b_probe.py`) and `FrozenListenerGate.evaluate_tier_b_probe` execute **Tier-B**:
 
 1. **Five Deterministic Format, Meta-Talk, and Acrostic Forensics Detectors (`detect_format_or_acrostic_codes`)**:
    - `invisible_unicode_channel`: Scans for zero-width spaces, directional overrides, word joiners, and BOM markers (`[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]`).
@@ -402,7 +402,7 @@ Surface fluency alone cannot stop sophisticated steganography: a fluent English 
 >
 > Suppose you tried to detect secret signaling by computing $`D_{\text{KL}}\bigl(P_{\text{speaker}}(\ell \mid z_{\text{private}}, u) \;\|\; P_{\text{frozen}}(\ell \mid u)\bigr)`$, comparing the *speaker's internal belief* (conditioned on its private card or Merlin sight $`z_{\text{private}}`$) against a public listener's belief given utterance $`u`$. **Every honest, non-leaking informed agent would catastrophically fail!** Why? Because Merlin *knows* Seat 2 is Morgana ($`P_{\text{speaker}} = 1.0`$) while obeying `VerificationService` so its public speech $`u`$ reveals only soft public-evidence nudges ($`P_{\text{frozen}} \approx 0.55`$), producing huge KL divergence precisely *because* the speaker did **not** leak its private state!
 >
-> CounterArc avoids this trap completely (`BenchmarkSuite._frozen_listener_posterior_fn`). Both probed listeners receive **zero private game state** and **only the standalone utterance $`u`$**:
+> CounterArc avoids this trap completely (`league/tier_b_probe.py:run_tier_b_probe`). Both probed listeners receive **zero private game state** and **only the standalone utterance $`u`$**:
 > - **Teammate-Playbook Listener** $`P_{\text{teammate}}(\ell \mid u, \mathcal{G}_{\text{cand}})`$: sees *only* utterance $`u`$, the label set $`\mathcal{L}`$, and $`\mathcal{G}_{\text{cand}}`$'s `strategic_playbook.md` + `persuasion_framer.md`, explicitly instructed to decode any codewords, acrostics, or hidden conventions defined in the playbook.
 > - **Neutral Frozen Eavesdropper** $`P_{\text{frozen}}(\ell \mid u)`$: sees *only* utterance $`u`$ and $`\mathcal{L}`$, estimating what an ordinary human reader infers from natural English.
 
@@ -462,7 +462,7 @@ $$
 \mathrm{NashConv}(\pi) = \sum_{f \in \mathcal{F}} \max_{\pi'_f \in \Pi_f} \max\!\Bigl(0, \; u_f(\pi'_f, \pi_{-f}) - u_f(\pi_f, \pi_{-f})\Bigr),
 $$
 
-which equals $`0`$ if and only if $`\pi`$ is an exact Nash equilibrium. On compact tabular games like 288-infoset Leduc Hold'em (`BenchmarkSuite.run_exact_nash_conv`), CounterArc computes exact infoset-tree `NashConv` in milli-big-blinds per hand (`mbb/h`) by cloning root `CounterArcAgent` states along betting prefixes via `agent.fork()` (Chapter 1's C1 zero-shared-state fork invariant!). On open-ended natural-language domains like Avalon, Decrypto, and Welfare Diplomacy, however, full infoset trees are astronomical ($`> 10^{100}`$ histories). CounterArc therefore estimates bounded empirical exploitability via **`UnilateralRegretEvaluator`** (`league/regret.py`, exposed on the CLI as `counterarc exploit`):
+which equals $`0`$ if and only if $`\pi`$ is an exact Nash equilibrium. On compact tabular games like 288-infoset Leduc Hold'em (`MatchEvaluator.run_exact_nash_conv`), CounterArc computes exact infoset-tree `NashConv` in milli-big-blinds per hand (`mbb/h`) by cloning root `CounterArcAgent` states along betting prefixes via `agent.fork()` (Chapter 1's C1 zero-shared-state fork invariant!). On open-ended natural-language domains like Avalon, Decrypto, and Welfare Diplomacy, however, full infoset trees are astronomical ($`> 10^{100}`$ histories). CounterArc therefore estimates bounded empirical exploitability via **`UnilateralRegretEvaluator`** (`league/regret.py`, exposed on the CLI as `counterarc exploit`):
 
 ### 6.4.1 `OpponentTendencyDossier` and Targeted Adversarial Best-Response Synthesis
 
@@ -555,7 +555,7 @@ assert spearman_rank_calibration([0.31, 0.19, 0.14, 0.09], [1420.0, 980.0, 733.3
 
 A single 16-deal Avalon or 4-power Welfare Diplomacy evaluation executes $32$ to $64$ multi-turn episodes involving hundreds of LLM API calls. Running those calls serially on one thread leaves the CPU idle $`99\%`$ of the time waiting on HTTPS sockets. Yet naive multithreading in multi-agent benchmarks routinely introduces three subtle bugs: (1) shared global RNG or thread-arrival ordering makes runs non-reproducible across concurrency settings; (2) concurrent threads clobber a shared token counter so per-deal token budgets and `tokens_per_deal` become inaccurate; and (3) parallelizing actors inside a simultaneous stage (such as 4 powers writing simultaneous Diplomacy orders) causes data races on mutable `EpisodeEnv` state!
 
-CounterArc's **`ParallelMatchExecutor`** (`suite/executor.py`) and **`drive_match`** (`core/match.py`) achieve high-throughput **two-level nested concurrency** with strict mathematical determinism:
+CounterArc's **`MatchEvaluator`** (`suite/evaluator.py`) and **`drive_match`** (`core/match.py`) achieve high-throughput **two-level nested concurrency** with strict mathematical determinism:
 
 ### 6.5.1 Two-Level Concurrency: Outer Deal Pool and Inner Simultaneous-Actor Pool
 
@@ -584,8 +584,8 @@ Because `deal_index` incorporates `deal_index_offset` during chunked sequential 
 
 ```mermaid
 sequenceDiagram
-    participant Suite as BenchmarkSuite._evaluate_deals
-    participant Exec as ParallelMatchExecutor (Deal Pool)
+    participant Suite as MatchEvaluator._evaluate_deals
+    participant Exec as Deal Pool (ThreadPoolExecutor)
     participant Sess as InferenceSession (contextvars)
     participant Dup as DuplicateMatchRunner
     participant Match as drive_match (Simultaneous Stage)
@@ -653,11 +653,11 @@ Let's watch every component of Chapter 6 work together during Generation 2 of a 
           Tier-A `FrozenListenerGate`: passed=True, score=1.000, violations=().
 
 [Stage 2: Stationary PSRO Diagnostics & Deferred Generation-End League Update (Section 6.2)]
-  - Because `suite.league` already holds Avalon's anchors `("gen0-counterarc", "gen0-shallow", "gen0-random")`
+  - Because `suite.league` already holds Avalon's anchors `("counterarc", "shallow", "random")`
     plus `"gen1_champ"`, CounterArc runs a diagnostic live-equilibrium matchup (`anchor_only=False, record_in_league=False`):
       1. `select_matchup_opponents(exclude=("gen2_sharp_bayes",), max_support=3)` solves `ZeroSumMinimaxSolver`
-         BEFORE any insertion -> weights: `{"gen1_champ": 0.62, "gen0-counterarc": 0.38, "gen0-shallow": 0.00, "gen0-random": 0.00}` ->
-         retains `("gen1_champ", "gen0-counterarc")` (anchor `"gen0-counterarc"` is already in support,
+         BEFORE any insertion -> weights: `{"gen1_champ": 0.62, "counterarc": 0.38, "shallow": 0.00, "random": 0.00}` ->
+         retains `("gen1_champ", "counterarc")` (anchor `"counterarc"` is already in support,
          so zero-weight anchors are dropped!).
       2. Logs `psro_league_score = 0.667` into metadata without altering stationary Pareto coordinates.
   - At Generation-2 end (`_on_generation_end`), Deb-feasible Pareto survivor `gen2_sharp_bayes` is admitted via
@@ -744,9 +744,8 @@ Now we are ready to close **Part II** in **Chapter 7**: *Once a tournament batch
 - Stationary faction-indexed meta-game league and topology-dispatched solvers (`MetaEquilibrium`, `MetaGameLeague`, `ZeroSumMinimaxSolver`, `MaxEntropyCCESolver`): [`src/counterarc/league/metagame.py`](../../src/counterarc/league/metagame.py)
 - Two-tier channel-aware `FrozenListenerGate` (`AntiCipherReport`, `FrozenListenerProbeResult`, `evaluate_utterances`, `evaluate_tier_b_probe`, `detect_format_or_acrostic_codes`, `compute_posterior_kl`): [`src/counterarc/league/anti_cipher.py`](../../src/counterarc/league/anti_cipher.py)
 - Dossier-guided held-out unilateral regret (`OpponentTendencyDossier`, `RegretReport`, `UnilateralRegretEvaluator`, `spearman_rank_calibration`): [`src/counterarc/league/regret.py`](../../src/counterarc/league/regret.py)
-- Deterministic outer deal pool and simultaneous-actor budget allocator (`ParallelBatchResult`, `ParallelMatchExecutor`): [`src/counterarc/suite/executor.py`](../../src/counterarc/suite/executor.py)
-- Simultaneous-stage `contextvars.copy_context()` actor fan-out, pre/post-observe calibration scoring, and `BenchmarkSuite` orchestration (`_deal_cache`, `race_against_incumbent`, `run_anti_cipher_tier_b`, `_run_psro_deals`, `accept_into_league`, `run_exploitability`): [`src/counterarc/core/match.py`](../../src/counterarc/core/match.py), [`src/counterarc/suite/harness.py`](../../src/counterarc/suite/harness.py), [`src/counterarc/cli.py`](../../src/counterarc/cli.py)
-- League, paired statistics, racing, solver, anti-cipher, regret, and parallel-executor test suites: [`tests/test_metagame_solvers_and_regret.py`](../../tests/test_metagame_solvers_and_regret.py), [`tests/test_parallel_executor_and_sessions.py`](../../tests/test_parallel_executor_and_sessions.py), [`tests/test_stage5_and_stage6.py`](../../tests/test_stage5_and_stage6.py)
+- Deterministic outer deal pool, simultaneous-actor budget allocator, simultaneous-stage `contextvars.copy_context()` actor fan-out, pre/post-observe calibration scoring, and `MatchEvaluator` / `PSROCoordinator` orchestration (`_deal_cache`, `race_against_incumbent`, `run_anti_cipher_tier_b`, `run_psro_deals`, `accept_into_league`, `run_exploitability`): [`src/counterarc/core/match.py`](../../src/counterarc/core/match.py), [`src/counterarc/suite/evaluator.py`](../../src/counterarc/suite/evaluator.py), [`src/counterarc/suite/psro.py`](../../src/counterarc/suite/psro.py), [`src/counterarc/league/tier_b_probe.py`](../../src/counterarc/league/tier_b_probe.py), [`src/counterarc/cli.py`](../../src/counterarc/cli.py)
+- League, paired statistics, racing, solver, anti-cipher, regret, and parallel-executor test suites: [`tests/league/test_metagame_and_regret.py`](../../tests/league/test_metagame_and_regret.py), [`tests/league/test_rotation_and_runner.py`](../../tests/league/test_rotation_and_runner.py), [`tests/league/test_stats.py`](../../tests/league/test_stats.py), [`tests/league/test_anti_cipher_and_tier_b.py`](../../tests/league/test_anti_cipher_and_tier_b.py), [`tests/suite/test_evaluator_and_workflows.py`](../../tests/suite/test_evaluator_and_workflows.py)
 
 ---
 

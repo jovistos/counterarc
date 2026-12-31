@@ -69,7 +69,7 @@ This exposes a foundational law of multi-agent cognition under asymmetric inform
 
 ### Parallel Worlds Inside `HeterogeneousBeliefTracker`: `public_space` vs. `focal_space`
 
-CounterArc bakes this duality directly into Layer 2's belief engine, **`HeterogeneousBeliefTracker`** ([`runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)). Every tracker maintains **two mandatory parallel exact finite distributions**—plus optional coalition and projected-adversary spaces $`P_G`$ when `--group-spaces` is enabled (Section 2.6)—defined over the **exact same universe of valid joint hidden-state assignments ("worlds")** $`\Omega \subseteq \mathcal{L}^{\mathcal{N}}`$:
+CounterArc bakes this duality directly into Layer 2's belief engine, **`HeterogeneousBeliefTracker`** ([`runtime/tom/tracker.py`](../../src/counterarc/runtime/tom/tracker.py)). Every tracker maintains **two mandatory parallel exact finite distributions**—plus optional coalition and projected-adversary spaces $`P_G`$ when `--group-spaces` is enabled (Section 2.6)—defined over the **exact same universe of valid joint hidden-state assignments ("worlds")** $`\Omega \subseteq \mathcal{L}^{\mathcal{N}}`$:
 
 1. **The Public Belief Space (`public_space`, $`P_{\text{pub}}`$) — *"The Virtual Neutral Spectator"***:
    - Initialized *only* with common-knowledge match rules (e.g., *"Among the 5 seats sit 1 Merlin, 2 Servants, 1 Assassin, and 1 Minion"*, or *"2 cards were dealt from a 6-card deck"*).
@@ -308,7 +308,7 @@ $$
 
 Bare actions tell you *what* a player did; comparing an action (or private whisper) against **what that player explicitly promised earlier** tells you **whether they are acting in bad faith**.
 
-Inside [`runtime/memory.py`](../../src/counterarc/runtime/memory.py), each seat's private **`WorldMemoryAdapter`** continuously audits every non-focal player for **two kinds of behavioral contradiction**, while also keeping active per-round secrets cleanly separated from historical dialogue:
+Inside [`runtime/memory/adapter.py`](../../src/counterarc/runtime/memory/adapter.py), each seat's private **`WorldMemoryAdapter`** continuously audits every non-focal player for **two kinds of behavioral contradiction**, while also keeping active per-round secrets cleanly separated from historical dialogue:
 
 #### 1. Indexing Spoken & Structured Commitments (`CommitmentParser`)
 Whenever a visible `ObservationEvent` arrives carrying prose `utterance_text` or a `CommitmentObservedOp`, `CommitmentParser.extract` (alongside its `extract_stances` wrapper over Layer 1's negation-aware `extract_relational_stances` parser from Chapter 1.3.5) extracts deterministic `CommitmentRecord` rows (`predicate`, `polarity`, `target_ids`, `step`) and indexes them in `_active_commitments[(actor_id, channel_scope)]`.
@@ -350,7 +350,7 @@ Active turn state (latest superseding observations):
 
 How can CounterArc allow an evolutionary optimizer (Chapters 5 & 7) to improve *how* an agent tempers noisy vs. surprising behavioral clues **without** letting mutated code break Bayes' rule, divide by zero, or leak focal secrets into `public_space`?
 
-By splitting responsibilities cleanly across the **Core / Genome seam**: Layer 2 (`HeterogeneousBeliefTracker`) owns probability normalization, scope isolation, and 36-feature telemetry extraction, while the sandboxed genome slot **`likelihood_modulator.py`** (`core/genome_schema.py`) returns **five bounded numerical knobs** clamped by Core.
+By splitting responsibilities cleanly across the **Core / Genome seam**: Layer 2 (`HeterogeneousBeliefTracker`) owns probability normalization, scope isolation, and 36-feature telemetry extraction, while the sandboxed genome slot **`likelihood_modulator.py`** (`runtime/schema.py`) returns **five bounded numerical knobs** clamped by Core.
 
 #### Three Hard Core Modulation Invariants
 1. **Forced-Action Skipping (`_should_skip_update`)**: Whenever an actor had only one legal choice (`len(legal_actions) == 1` and `not force_likelihood_update`), Core skips the likelihood update automatically. Being forced to click `"pass"` when `"pass"` is the only legal button reveals zero information!
@@ -372,7 +372,7 @@ By splitting responsibilities cleanly across the **Core / Genome seam**: Layer 2
 
 #### Inside the `GEN0` Seed of `likelihood_modulator.py` and Its Five Bounded Controls
 
-Let's look at the actual `GEN0` Python slot in [`core/genome_schema.py`](../../src/counterarc/core/genome_schema.py) so you can see how concise and readable an evolvable cognitive heuristic is:
+Let's look at the actual `GEN0` Python slot in [`runtime/schema.py`](../../src/counterarc/runtime/schema.py) so you can see how concise and readable an evolvable cognitive heuristic is:
 
 ```python
 # Actual GEN0 seed of genome slot "likelihood_modulator.py" (PARAMS dict omitted for brevity)
@@ -520,7 +520,7 @@ Votes and bets carry real game costs; talk is often free ("cheap talk"). If we w
 
 ### How `apply_relational_claim` Solves All Four Traps Simultaneously
 
-Let's trace `HeterogeneousBeliefTracker.apply_relational_claim` (`runtime/belief_tracker.py`) step by step:
+Let's trace `HeterogeneousBeliefTracker.apply_relational_claim` (`runtime/tom/tracker.py`) step by step:
 
 #### Step 1: Joint Speaker $`\times`$ Target Likelihoods Anchored Strictly to `public_space`
 Given a **`RelationalClaimOp`** where `speaker_id` makes a claim (`accuse`, `vouch`, `include`, `exclude`) about `target_id` regarding `target_labels` $`L_{\text{target}}`$, the plugin supplies:
@@ -721,7 +721,7 @@ Plugins declare auxiliary spaces via domain-agnostic **`GroupSpaceSpec`** descri
 ### 2.6.2 Six Architectural Safeguards (Why Multi-Space Tracking Never Leaks or Bloats Prompts)
 
 > [!IMPORTANT]
-> **Six Belief-Tracking & Anti-Leak Invariants (Enforced by Construction Across `belief_tracker.py` & `memory.py`)**
+> **Six Belief-Tracking & Anti-Leak Invariants (Enforced by Construction Across `runtime/tom/` & `runtime/memory/`)**
 > 1. **Per-Space Isolated Mixtures & Ledgers (`_ManagedGroupSpace`)**: Every space (`public`, `focal`, and each `group_space`) owns its **own separate `ActorBeliefState` table $`w_j`$, `_ActionHistoryLedger`, and `_ClaimHistoryLedger`** (with `observer_id=spec.space_id`). Consequently, two teammates in coalition $`G`$ running the same genome maintain **bit-for-bit identical** $`P_G`$ distributions throughout the match—zero private `focal_space` counts can ever contaminate a shared group or public ledger!
 > 2. **Strictly Public $`L_1`$ & Uninformed-Speaker Anchors**: Both `_public_conditioned_by_label` (Section 2.3.1) and `_relational_claim_likelihoods` (Section 2.4) compute public-consensus expectations **exclusively from `self.public_space`**, ensuring private pins never leak backward into observer likelihoods.
 > 3. **POV-Strict Zero-Leak Adversary Projections**: A `kind="projected"` space may pin *only* facts already entitled to Seat $`i`$'s own `focal_space` (for example, Merlin's `projected:informed_evil` never peeks at a cloaked `Mordred` or an isolated `Oberon`; Chapter 8).
@@ -806,12 +806,12 @@ Knowing the exact odds—and knowing what every observer around the table curren
 
 ## Implementation Pointers
 
-- Exact dual- and multi-space heterogeneous Bayesian tracker (`HeterogeneousBeliefTracker`, `TrackerBeliefView`, `TrackerSnapshot`, `ActionObservation`, `ActorBeliefState`, `UtterancePreview`, `SpeechEpistemicAppraisal`, `belief_shift`): [`src/counterarc/runtime/belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py)
-- Per-seat isolated `canonarc.World` memory, `supersedes_kind` active turn-state formatter, `CommitmentParser`, and `ContradictionDetector` breach / `facade_reversal` tracking (`WorldMemoryAdapter`, `MemorySnapshot`, `OpponentBreachEvent`, `format_episodes`): [`src/counterarc/runtime/memory.py`](../../src/counterarc/runtime/memory.py)
+- Exact dual- and multi-space heterogeneous Bayesian tracker (`HeterogeneousBeliefTracker`, `TrackerBeliefView`, `TrackerSnapshot`, `ActionObservation`, `ActorBeliefState`, `UtterancePreview`, `SpeechEpistemicAppraisal`, `belief_shift`): [`src/counterarc/runtime/tom/tracker.py`](../../src/counterarc/runtime/tom/tracker.py), [`src/counterarc/runtime/tom/speech_appraiser.py`](../../src/counterarc/runtime/tom/speech_appraiser.py)
+- Per-seat isolated `canonarc.World` memory, `supersedes_kind` active turn-state formatter, `CommitmentParser`, and `ContradictionDetector` breach / `facade_reversal` tracking (`WorldMemoryAdapter`, `MemorySnapshot`, `OpponentBreachEvent`, `format_episodes`): [`src/counterarc/runtime/memory/adapter.py`](../../src/counterarc/runtime/memory/adapter.py), [`src/counterarc/runtime/memory/commitments.py`](../../src/counterarc/runtime/memory/commitments.py)
 - Typed belief-update IR, group-space descriptors, and read-only belief view protocol (`BeliefUpdateOp`, `ActionLikelihoodOp`, `SubsetConstraintOp`, `SubsetCountLikelihoodOp`, `MarkovTransitionOp`, `CommitmentObservedOp`, `RelationalClaimOp`, `GroupSpaceSpec`, `EpistemicSeed`, `BeliefView`): [`src/counterarc/core/epistemic_ir.py`](../../src/counterarc/core/epistemic_ir.py)
 - Quantal-response behavioral likelihood synthesis (`QuantalLikelihoodSynthesizer`): [`src/counterarc/core/qbr.py`](../../src/counterarc/core/qbr.py)
-- Declarative `likelihood_modulator.py` genome slot schema & `GEN0` seed (`LIKELIHOOD_MODULATOR_PY`, `DEFAULT_COGNITIVE_SCHEMA`): [`src/counterarc/core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)
-- Belief-filter, modulation-invariant, breach-tracking, QBR, group-space, and epistemic-exposure test suites: [`tests/test_heterogeneous_belief_filter.py`](../../tests/test_heterogeneous_belief_filter.py), [`tests/test_belief_modulation_invariants.py`](../../tests/test_belief_modulation_invariants.py), [`tests/test_opponent_commitment_breaches.py`](../../tests/test_opponent_commitment_breaches.py), [`tests/test_qbr_and_calibration.py`](../../tests/test_qbr_and_calibration.py), [`tests/test_group_belief_spaces.py`](../../tests/test_group_belief_spaces.py), [`tests/test_epistemic_exposure_and_survival.py`](../../tests/test_epistemic_exposure_and_survival.py)
+- Declarative `likelihood_modulator.py` genome slot schema & `GEN0` seed (`LIKELIHOOD_MODULATOR_PY`, `DEFAULT_COGNITIVE_SCHEMA`): [`src/counterarc/runtime/schema.py`](../../src/counterarc/runtime/schema.py)
+- Belief-filter, modulation-invariant, breach-tracking, QBR, group-space, and speech-appraisal test suites: [`tests/runtime/test_belief_tracker.py`](../../tests/runtime/test_belief_tracker.py), [`tests/runtime/test_memory_and_commitments.py`](../../tests/runtime/test_memory_and_commitments.py), [`tests/runtime/test_speech_appraiser.py`](../../tests/runtime/test_speech_appraiser.py), [`tests/core/test_calibration_and_qbr.py`](../../tests/core/test_calibration_and_qbr.py), [`tests/core/test_pareto_and_bayesian.py`](../../tests/core/test_pareto_and_bayesian.py)
 
 ---
 

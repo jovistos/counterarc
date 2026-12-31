@@ -207,7 +207,7 @@ Every public move $`a \in A_{\text{legal}}`$ does **two things at two different 
 2. **Tomorrow — The Conditional Continuation & Survival Value ($`V_{\text{cont}}(a)`$)**:
    *Depending* on how the rest of the table responds (e.g., whether enough voters approve your motion, or whether your opponent calls vs. folds), the match transitions into one of several probabilistic branches $`b \in \mathcal{B}(a)`$—each carrying future mission or pot utility, a potential **fragile-role survival discount** if your move helped the enemy pinpoint your team's fragile VIP, and **epistemic Value of Information** if the branch resolves hidden uncertainty for future rounds!
 
-CounterArc's **`SpeculativeSignalingPlanner`** ([`runtime/planner.py`](../../src/counterarc/runtime/planner.py)) formalizes this exact decomposition over the typed lookahead algebra on `ActionCandidate`, scoring every legal candidate $`a`$ as:
+CounterArc's **`SpeculativeSignalingPlanner`** ([`runtime/planner/signaling.py`](../../src/counterarc/runtime/planner/signaling.py)) formalizes this exact decomposition over the typed lookahead algebra on `ActionCandidate`, scoring every legal candidate $`a`$ as:
 
 ```math
 V_{\text{total}}(a) = \underbrace{U_{\text{sig}}(a)}_{\substack{\text{Today: Unconditional Signal} \\ \text{(Exposure, Pledges, Target Shift)}}} + \underbrace{V_{\text{cont}}(a)}_{\substack{\text{Tomorrow: Approval-Weighted} \\ \text{Survival-Discounted Continuation}}},
@@ -312,7 +312,7 @@ Once `(expected_leaf, worst_leaf, best_leaf)` are resolved on branch $b$, Core e
 1. **Terminal Moves & Branches Bypass `leaf_evaluator.py` Unconditionally**:
    Whenever `candidate.terminal`, `branch.terminal`, or `leaf.terminal` is `True`, Core **never invokes `leaf_evaluator.py`**. Why? Because `leaf_evaluator.py` is an *evolvable heuristic continuation estimator* designed to price unfinished mid-game positions; letting a mutated heuristic invent $`+8.0`$ of imaginary "future continuation value" after the match is already over would let evolved genomes hallucinate away losses! Instead, Core reads exact **`branch.terminal_utility`** (falling back to `leaf.terminal_utility` across expected/worst/best leaves, clamped to $`[-10, 10]`$, or `0.0` when omitted). Plugins can therefore attach authentic end-of-game payoffs directly—such as `terminal_utility = p_merlin` on the Assassin's shot in *Avalon*, or `terminal_utility = -0.05` on a match-point 5th-hammer team containing zero Spies—with zero heuristic distortion.
 2. **Non-Terminal Leaves Run Inside Sandboxed `leaf_evaluator.py`**:
-   For guaranteed non-terminal leaves, Core pre-computes `support_weight` $`= 2 \cdot \text{saturate}(\text{support}, 1.0) = \frac{2s}{1 + s} \in [0, 2)`$ and invokes **`leaf_evaluator.py`** (`score_nonterminal_leaf(payload) -> float`, validated finite non-bool and clamped to $`[-10, 10]`$). Here is the exact Generation-0 seed from [`core/genome_schema.py`](../../src/counterarc/core/genome_schema.py):
+   For guaranteed non-terminal leaves, Core pre-computes `support_weight` $`= 2 \cdot \text{saturate}(\text{support}, 1.0) = \frac{2s}{1 + s} \in [0, 2)`$ and invokes **`leaf_evaluator.py`** (`score_nonterminal_leaf(payload) -> float`, validated finite non-bool and clamped to $`[-10, 10]`$). Here is the exact Generation-0 seed from [`runtime/schema.py`](../../src/counterarc/runtime/schema.py):
 
 ```python
 # Generation-0 `leaf_evaluator.py` slot (executed inside SandboxedSlotRunner)
@@ -486,7 +486,7 @@ CounterArc gets the best of both worlds through a **three-stage symbolic filter*
 
 ### 3.3.2 The Seven Bounded Controls of `frontier_policy.py`
 
-All surviving non-catastrophic candidates are packaged via `PlannedAction.frontier_candidate()` alongside `focal_id`, `focal_entropy`, and `public_entropy` and passed to sandboxed **`frontier_policy.py`** (`appraise_frontier(payload) -> dict`). Here is the Generation-0 seed from [`core/genome_schema.py`](../../src/counterarc/core/genome_schema.py):
+All surviving non-catastrophic candidates are packaged via `PlannedAction.frontier_candidate()` alongside `focal_id`, `focal_entropy`, and `public_entropy` and passed to sandboxed **`frontier_policy.py`** (`appraise_frontier(payload) -> dict`). Here is the Generation-0 seed from [`runtime/schema.py`](../../src/counterarc/runtime/schema.py):
 
 ```python
 # Generation-0 `frontier_policy.py` slot (executed inside SandboxedSlotRunner)
@@ -696,7 +696,7 @@ dist_tie = quantal_frontier_distribution(
 
 ### 3.4.4 Hindsight-Ready `PlannerTurnTrace` Telemetry
 
-Every time `CounterArcAgent.decide` finishes an action stage, `_record_planner_turn` ([`runtime/agent.py`](../../src/counterarc/runtime/agent.py)) logs an immutable **`PlannerTurnTrace`** ([`runtime/trace.py`](../../src/counterarc/runtime/trace.py)) capturing:
+Every time `CounterArcAgent.decide` finishes an action stage, `_record_planner_turn` ([`runtime/agent.py`](../../src/counterarc/runtime/agent.py)) logs an immutable **`PlannerTurnTrace`** ([`core/trace.py`](../../src/counterarc/core/trace.py)) capturing:
 - **Funnel counts & IDs**: `candidates_total`, `catastrophic_ids`, `dominated_ids`, `surviving_ids`, `frontier_size`, `selected_action_id`, `coordinated_action_id`, `used_llm`, and `fallback_used`.
 - **Selected move telemetry**: `selected_risk`, `selected_continuation`, `selected_terminal`, `selected_priority`, `private_plan`, and `action_distribution`.
 - **Zero-LLM Offline Replay Payloads**: Up to 16 raw `leaf_payloads` from `leaf_evaluator.py`, plus full `candidate_summaries` augmented with **`belief_eval_specs`** (`signaling_target` and `subset_threshold` structural descriptors)—allowing Chapter 7's omniscient hindsight critic to evaluate *what each candidate would have scored under the true hidden deal* and allowing the offline OPE gate to replay mutated Python slots across thousands of historical turns in milliseconds!
@@ -726,7 +726,7 @@ sequenceDiagram
 ```
 
 > [!IMPORTANT]
-> **Six Coordination, Lookahead & Action-Selection Invariants (Enforced Across `coordinator.py`, `planner.py`, `selector.py` & `qbr.py`)**
+> **Six Coordination, Lookahead & Action-Selection Invariants (Enforced Across `coordinator.py`, `planner/signaling.py`, `selector.py` & `core/qbr.py`)**
 > 1. **Zero-Leak Common-Knowledge Intersection**: `SymmetryCoordinator` activates *only* on `C = eligible_actors ∩ G` where $`G`$ is an active `scope="group"` membership already on Seat $`i`$'s timeline with $`|C| \ge 2`$—uninformed Good players and isolated `scope="chain"` roles (like Oberon) automatically receive `None`, and speaker-local `ep_speech_*` episodes are excluded from `public_history_token()` so coalition hashes never desynchronize.
 > 2. **Strict Non-Catastrophic Coordination Enforcement**: Whenever `SymmetryCoordinator` resolves a non-catastrophic action, `FrontierActionSelector` locks `allowed_ids = [coordination_action]` and bypasses the LLM—preventing stochastic model drift from re-introducing allied collisions.
 > 3. **Terminal Payoff Discipline**: Any move, branch, or leaf marked `terminal=True` unconditionally bypasses `leaf_evaluator.py` and reads exact `terminal_utility` (clamped to $`[-10, 10]`$, or `0.0`), preventing evolved continuation heuristics from inventing phantom value after a match ends.
@@ -823,13 +823,13 @@ Choosing the right *move* is half of playing at a table of other minds; the othe
 ## Implementation Pointers
 
 - Domain-neutral common-knowledge coordination and SHA-256 public-history rotation (`SymmetryCoordinator`, `CoordinationPlan`): [`src/counterarc/runtime/coordinator.py`](../../src/counterarc/runtime/coordinator.py)
-- Speculative two-step signaling planner, transactional `timeline.speculate()`, commitment-breach auditing, `terminal_utility` discipline, `SubsetThresholdLeafSpec`, `FragileRoleSurvivalSpec` survival discounting, exact mutual-information `expected_info_gain`, and Core credal-interval Pareto shield (`SpeculativeSignalingPlanner`, `PlannedAction`, `PlanningResult`): [`src/counterarc/runtime/planner.py`](../../src/counterarc/runtime/planner.py)
+- Speculative two-step signaling planner, transactional `timeline.speculate()`, commitment-breach auditing, `terminal_utility` discipline, `SubsetThresholdLeafSpec`, `FragileRoleSurvivalSpec` survival discounting, exact mutual-information `expected_info_gain`, and Core credal-interval Pareto shield (`SpeculativeSignalingPlanner`, `PlannedAction`, `PlanningResult`): [`src/counterarc/runtime/planner/signaling.py`](../../src/counterarc/runtime/planner/signaling.py), [`src/counterarc/runtime/planner/leaves.py`](../../src/counterarc/runtime/planner/leaves.py), [`src/counterarc/core/pareto.py`](../../src/counterarc/core/pareto.py)
 - Typed lookahead, coordination, survival, and catastrophic-guard IR (`ActionCandidate`, `OutcomeBranchSpec`, `PointLeafSpec`, `CredalLeafSpec`, `SubsetThresholdLeafSpec`, `FragileRoleSurvivalSpec`, `SubsetZeroGuard`, `SubsetProbabilityTarget`, `QuotaCoordinationSpec`, `PartitionCoordinationSpec`): [`src/counterarc/core/epistemic_ir.py`](../../src/counterarc/core/epistemic_ir.py)
-- Declarative `leaf_evaluator.py`, `frontier_policy.py`, and `strategic_playbook.md` genome slot contracts & `GEN0` seeds (`LEAF_EVALUATOR_PY`, `FRONTIER_POLICY_PY`, `STRATEGIC_PLAYBOOK_MD`): [`src/counterarc/core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)
+- Declarative `leaf_evaluator.py`, `frontier_policy.py`, and `strategic_playbook.md` genome slot contracts & `GEN0` seeds (`LEAF_EVALUATOR_PY`, `FRONTIER_POLICY_PY`, `STRATEGIC_PLAYBOOK_MD`): [`src/counterarc/runtime/schema.py`](../../src/counterarc/runtime/schema.py)
 - Credal tie-set quantal frontier mixing (`quantal_frontier_distribution`): [`src/counterarc/core/qbr.py`](../../src/counterarc/core/qbr.py)
 - Frontier action selector, strict coordination override, advisory frontier enforcement, credal-interval prompt formatting, two-compartment `private_plan`, quantal mixing, and deterministic structural fallback (`FrontierActionSelector`, `SelectionResult`): [`src/counterarc/runtime/selector.py`](../../src/counterarc/runtime/selector.py)
-- Seat-level decision orchestration and hindsight-ready planner traces (`CounterArcAgent.decide`, `PlannerTurnTrace`): [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py), [`src/counterarc/runtime/trace.py`](../../src/counterarc/runtime/trace.py)
-- Coordination, signaling, credal-frontier, fragile-survival, VoI, advisory-mode, and quantal-mixing test suites: [`tests/test_runtime_signaling_and_coordination.py`](../../tests/test_runtime_signaling_and_coordination.py), [`tests/test_frontier_planner_invariants.py`](../../tests/test_frontier_planner_invariants.py), [`tests/test_epistemic_exposure_and_survival.py`](../../tests/test_epistemic_exposure_and_survival.py), [`tests/test_two_compartment_advisory_and_signaling.py`](../../tests/test_two_compartment_advisory_and_signaling.py), [`tests/test_v22_core_upgrades.py`](../../tests/test_v22_core_upgrades.py)
+- Seat-level decision orchestration and hindsight-ready planner traces (`CounterArcAgent.decide`, `PlannerTurnTrace`): [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py), [`src/counterarc/core/trace.py`](../../src/counterarc/core/trace.py)
+- Coordination, signaling, credal-frontier, fragile-survival, VoI, advisory-mode, and quantal-mixing test suites: [`tests/runtime/test_coordinator.py`](../../tests/runtime/test_coordinator.py), [`tests/runtime/test_planner_and_selector.py`](../../tests/runtime/test_planner_and_selector.py), [`tests/core/test_pareto_and_bayesian.py`](../../tests/core/test_pareto_and_bayesian.py), [`tests/core/test_calibration_and_qbr.py`](../../tests/core/test_calibration_and_qbr.py)
 
 ---
 

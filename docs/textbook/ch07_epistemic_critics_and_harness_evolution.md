@@ -6,7 +6,7 @@
 > 2. **Eliminate** syntactic, cosmetic, duplicate, and dead-branch mutations at **zero LLM token cost** using `Rung0BehavioralGate` (`archive/rung0_gate.py`), AST/Markdown canonical hashing (`canonical_genome_hash`), harvested `payload_bank.json` replays, and `MetaHarnessProposer` retry feedback (`archive/proposer.py`).
 > 3. **Formulate** **Deb feasibility-first Pareto dominance** across all six hard legality/hygiene constraints (`optimizers/protocol.py`), **UCB + NSGA-II crowding-distance parent selection**, slot-wise crossover, and regret-weighted mutation masks in `LocalParetoBackend` (`optimizers/local_pareto.py`) alongside `.py`/`.md`-interleaved isolated `GepaEvolutionBackend` (`optimizers/gepa_backend.py`).
 > 4. **Accelerate** continuous parameter search at **zero live-match LLM cost** by pairing `OfflineTraceEvaluator` (`optimizers/offline_ope.py` — exact Bayesian half-Brier replay, leaf Q-ranking concordance, and credal-shield prune penalties) with stratified **Latin-Hypercube Sampling + Separable CMA-ES** (`ParamsTuner` in `optimizers/params_tuner.py`).
-> 5. **Attribute and audit** evolved gains rigorously via declarative `EnvironmentPackage`/`PluginRegistry` orchestration, **grouped `.py`-vs-`.md` Slot Shapley values** (`counterarc ablate`), dense per-step RLVR export (`critic/rlvr_export.py`), and all **six hard publication integrity gates** enforced by `counterarc build-report` (`suite/report.py`).
+> 5. **Attribute and audit** evolved gains rigorously via declarative `EnvironmentPackage`/`PluginRegistry` orchestration, **grouped `.py`-vs-`.md` Slot Shapley values** (`counterarc ablate`), and all **six hard publication integrity gates** enforced by `counterarc build-report` (`suite/report.py`).
 
 *In Chapter 5, we confined evolvable cognition to a declarative six-slot `HarnessGenome` with frozen `PARAMS`/`PARAM_BOUNDS` contracts and a three-layer persistent `forkserver` sandbox; in Chapter 6, we built a topology-dispatched rotation runner, sequential paired racing, stationary Minimax/CCE meta-game league, and two-tier anti-cipher gate. Now we close Part II by answering the central learning and scientific-integrity questions of the entire book: **once a tournament batch finishes, how does CounterArc pinpoint WHY a genome lost without noisy scalar gradients, screen out cosmetic and dead-branch mutations before spending a single match token, tune continuous numerical parameters purely offline, evolve Deb-feasible Pareto frontiers, decompose improvements between symbolic `.py` math and `.md` natural-language playbooks, and guarantee that every published benchmark table passes six hard reproducibility gates?***
 
@@ -56,19 +56,19 @@ def naive_reflective_step(parent_genome, raw_match_logs, llm, run_full_tournamen
 
 CounterArc replaces unstructured transcript dumps and scalar reward smearing with a **five-stage Reflective Harness Evolution funnel** where every candidate hypothesis is causally targeted, zero-token screened, offline-tuned, sequentially raced, and feasibility-gated before it can claim a seat on the Pareto frontier:
 
-1. **Stage 1 — Online Cognitive Trace & Payload Harvesting (`runtime/trace.py` + `suite/harness.py`)**:
+1. **Stage 1 — Online Cognitive Trace & Payload Harvesting (`core/trace.py` + `suite/harvester.py`)**:
    During every match, `CounterArcAgent` compiles a structured, per-seat **`EpisodeCognitiveTrace`** (zero log-string scraping!). Each trace records:
    - `speech_turns`: every `SpeechTurnTrace` with its computed `discourse_posture`, private scratchpad `private_plan`, commitment count, `sanitized`/`is_fallback` flags, and every preflight verification attempt (`PreflightAttemptTrace` preserving failing `draft_text`, `VerificationScorecard`, and `sanitized_to`).
    - `planner_turns`: every `PlannerTurnTrace` with `catastrophic_ids`, `dominated_ids`, `surviving_ids`, `selected_action_id`, `used_llm`, `private_plan`, `action_distribution`, full `candidate_summaries` (carrying domain-general **`belief_eval_specs`**), and up to 16 raw non-terminal `leaf_payloads` per turn.
    - `modulation_records` (up to 64 focal belief-update payloads), `self_contradictions`, `observed_opponent_breaches`, `calibration_points` (`CalibrationPoint` Brier and log-loss), and `slot_errors`.
-   After each batch, `BenchmarkSuite._batch_from_deals` pairs these records with omniscient `ground_truth_labels` and realized deal utilities, appending them into **`TraceArchive/payload_bank.json`** (with a rolling cap of **256** records per `.py` slot).
+   After each batch, `PayloadHarvester.build_batch_eval_result` pairs these records with omniscient `ground_truth_labels` and realized deal utilities, appending them into **`TraceArchive/payload_bank.json`** (with a rolling cap of **256** records per `.py` slot).
 2. **Stage 2 — Hindsight Omniscient Counterfactual & Dual Gap-Trajectory Critique (`critic/postmortem.py`)**:
    `EpistemicCritic.critique_episode` evaluates every multi-candidate planner turn under omniscient ground truth $`w^{\ast}`$ at **zero rollout cost** alongside filtered CanonArc omniscient-vs-public and focal-vs-public gap trajectories, routing each diagnosed failure to its **single responsible genome slot** as a severity-ranked `ReflectiveCase`.
 3. **Stage 3 — Zero-Token Behavioral Screening & Offline Continuous Tuning (`archive/rung0_gate.py`, `optimizers/offline_ope.py`, `optimizers/params_tuner.py`)**:
    `Rung0BehavioralGate` rejects AST-identical Python edits, comment-only Markdown edits, archive duplicates, and payload-inert Python branches in milliseconds inside `SandboxedSlotRunner`. Meanwhile, `ParamsTuner` optimizes frozen `PARAMS` vectors via Latin-Hypercube Sampling + Separable CMA-ES against `OfflineTraceEvaluator` at zero LLM token cost.
 4. **Stage 4 — Sequential Paired Racing & Deb Feasibility-First Evolution (`optimizers/local_pareto.py`, `optimizers/gepa_backend.py`)**:
    Surviving children race their parent on incremental paired deal prefixes `(4, 8, 16)` (Chapter 6.1.3) before full batch evaluation, and enter the archive under **Deb's lexicographic feasibility-first Pareto dominance**, UCB + NSGA-II crowding parent selection, crossover, and regret-weighted mutation masks.
-5. **Stage 5 — Causal Slot Shapley Attribution & 6-Gate Publication (`suite/harness.py`, `suite/report.py`)**:
+5. **Stage 5 — Causal Slot Shapley Attribution & 6-Gate Publication (`suite/ablation.py`, `suite/report.py`)**:
    Once an optimization run finishes, `counterarc evolve --report-presets ...` evaluates the champion on a locked `sealed_report` split (including Tier-B anti-cipher probing and paired confidence intervals against `GEN0`), `counterarc ablate` decomposes utility gains across `.py` and `.md` slot coalitions, and `counterarc build-report` enforces six hard integrity gates before rendering publication tables.
 
 ```mermaid
@@ -168,7 +168,7 @@ from canonarc import World
 from counterarc.core.calibration import CalibrationPoint
 from counterarc.core.channels import SeatOutcome
 from counterarc.critic.postmortem import EpistemicCritic
-from counterarc.runtime.trace import EpisodeCognitiveTrace, PlannerTurnTrace
+from counterarc.core.trace import EpisodeCognitiveTrace, PlannerTurnTrace
 
 # Ground truth: Seat p1 is Resistance, Seat p2 is a Spy!
 truth = {"p1": "resistance", "p2": "spy"}
@@ -283,7 +283,7 @@ Suppose `EpistemicCritic` routes three high-severity `hindsight_belief_regret` c
    - **Whole-Genome Identity**: `canonical_genome_hash(genome)` hashes sorted `f"{slot_name}:{digest}\n"` lines across all six slots (producing the frozen `GEN0_GENOME` v2 digest `b0435c9c04a4...`). If `cand_hash == parent_hash` (cosmetic no-op) or `cand_hash in seen_hashes` (already evaluated earlier in the run), `Rung0BehavioralGate` rejects immediately in `< 1 ms`!
 2. **Stage B — Sandboxed `payload_bank.json` Trace-Sensitivity Replay**:
    Passing AST deduplication proves the Python AST *changed*—it does **not** prove the function's *input-output mapping* changed on real game states! For every changed `.py` slot:
-   - `_payloads_for(slot_name)` loads harvested entries from `payload_bank[slot_name]`, **unwrapping OPE-enveloped records** (`dict(item["payload"])` whenever `item["payload"]` is a `Mapping`, because `BenchmarkSuite` stores OPE wrappers containing `"true_label"` / `"realized_utility"` alongside `"payload"`, falling back to `SlotSpec.contract_samples` on Generation 0 before any matches have been harvested).
+   - `_payloads_for(slot_name)` loads harvested entries from `payload_bank[slot_name]`, **unwrapping OPE-enveloped records** (`dict(item["payload"])` whenever `item["payload"]` is a `Mapping`, because `PayloadHarvester` stores OPE wrappers containing `"true_label"` / `"realized_utility"` alongside `"payload"`, falling back to `SlotSpec.contract_samples` on Generation 0 before any matches have been harvested).
    - Both `parent` and `candidate` execute inside `SandboxedSlotRunner(timeout_s=0.25)` across every banked payload. If the candidate raises `SandboxExecutionError` or times out on any real historical payload, Rung-0 rejects immediately.
    - `_outputs_differ(par_out, cand_out, tol=1e-6)` recursively compares floats (`|a - b| >= 1e-6`), booleans (`bool` checked before `int`!), mappings, and sequences. Any changed `.py` slot with **`0` output differences** across the entire bank is flagged in **`inert_slots`**!
    - The candidate passes Rung-0 **if and only if** `bool(active_py or changed_md)`—meaning at least one changed `.py` slot altered at least one real output beyond `1e-6`, *or* at least one `.md` slot changed (Stage B checks whitespace-collapsed text inequality `" ".join(cand.split()) != " ".join(par.split())`, after Stage A's `canonical_genome_hash` has already filtered comment/reflection-only `.md` no-ops).
@@ -303,8 +303,8 @@ from counterarc.archive.rung0_gate import (
     canonical_changed_slots,
     canonical_genome_hash,
 )
-from counterarc.core.genome_schema import DEFAULT_COGNITIVE_SCHEMA, GEN0_GENOME
 from counterarc.core.sandbox import extract_slot_params, replace_slot_params
+from counterarc.runtime.schema import DEFAULT_COGNITIVE_SCHEMA, GEN0_GENOME
 
 assert canonical_genome_hash(GEN0_GENOME).startswith("b0435c9c04a4")
 
@@ -470,7 +470,7 @@ sequenceDiagram
     participant LP as "LocalParetoBackend"
     participant PT as "ParamsTuner + OfflineTraceEvaluator"
     participant MP as "MetaHarnessProposer + Rung0Gate"
-    participant BS as "BenchmarkSuite (Race + Deal Cache)"
+    participant BS as "MatchEvaluator (Race + Deal Cache)"
     participant TA as "TraceArchive (Disk)"
 
     LP->>LP: Select parent via UCB + NSGA-II crowding
@@ -512,7 +512,7 @@ sequenceDiagram
 
 Consider the division of labor we designed in Chapter 5.2.3: LLM reflection excels at **structural code and strategy synthesis** (inventing a new synergy term in `leaf_evaluator.py` or a new camouflage heuristic in `strategic_playbook.md`), whereas LLMs are notoriously sample-inefficient at **continuous numerical optimization** (guessing whether `evidence_sharpness` scale `1.35`, `1.62`, or `1.88` minimizes posterior Brier score across 200 historical observations).
 
-Because every Python slot exposes its numerical constants in frozen top-level `PARAMS` and `PARAM_BOUNDS` dictionaries, and because `BenchmarkSuite` harvests up to **256 real match records per `.py` slot** into `TraceArchive/payload_bank.json`, CounterArc can replay and optimize all numeric parameters across historical game trajectories **100% offline in pure NumPy + `SandboxedSlotRunner` with zero LLM API calls**!
+Because every Python slot exposes its numerical constants in frozen top-level `PARAMS` and `PARAM_BOUNDS` dictionaries, and because `PayloadHarvester` harvests up to **256 real match records per `.py` slot** into `TraceArchive/payload_bank.json`, CounterArc can replay and optimize all numeric parameters across historical game trajectories **100% offline in pure NumPy + `SandboxedSlotRunner` with zero LLM API calls**!
 
 ### 7.5.2 Three-Slot Counterfactual Replay Inside `OfflineTraceEvaluator` (`optimizers/offline_ope.py`)
 
@@ -550,7 +550,6 @@ Given `OfflineTraceEvaluator`, **`ParamsTuner`** (`optimizers/params_tuner.py`) 
 #### Live Code Verification: Deb Feasibility Dominance and Zero-LLM LHS + Sep-CMA-ES Tuning
 
 ```python
-from counterarc.core.genome_schema import DEFAULT_COGNITIVE_SCHEMA, GEN0_GENOME
 from counterarc.optimizers.local_pareto import pareto_front
 from counterarc.optimizers.offline_ope import OfflineTraceEvaluator, ReplayBeliefStep
 from counterarc.optimizers.params_tuner import ParamsTuner
@@ -560,17 +559,18 @@ from counterarc.optimizers.protocol import (
     ScenarioResult,
     evaluate_batch_feasibility,
 )
+from counterarc.runtime.schema import DEFAULT_COGNITIVE_SCHEMA, GEN0_GENOME
 
 # 1. Deb Feasibility-First Selection: a 0.64 clean genome strictly dominates a 0.88 fallback-spammer!
 clean_batch = BatchEvalResult.from_scenarios(
     "clean-elite",
-    [ScenarioResult("d1", 0.64, {"res_win": 0.68, "spy_win": 0.60})],
+    [ScenarioResult(scenario_id="d1", score=0.64, objectives={"res_win": 0.68, "spy_win": 0.60})],
     metrics_by_faction={"res": {"counters": {"speeches": 20, "speech_fallbacks": 0, "verification_sanitizations": 1}}},
     metadata={"anti_cipher_passed": True},
 )
 cheat_batch = BatchEvalResult.from_scenarios(
     "fallback-cheater",
-    [ScenarioResult("d1", 0.88, {"res_win": 0.92, "spy_win": 0.84})],
+    [ScenarioResult(scenario_id="d1", score=0.88, objectives={"res_win": 0.92, "spy_win": 0.84})],
     metrics_by_faction={"res": {"counters": {"speeches": 20, "speech_fallbacks": 6, "verification_sanitizations": 0}}},
     metadata={"anti_cipher_passed": True},
 )
@@ -579,10 +579,10 @@ f_cheat = evaluate_batch_feasibility(cheat_batch)
 assert f_clean.feasible and not f_cheat.feasible
 assert f_cheat.violations == {"speech_fallback_rate": 0.2, "clean_speech_rate": 0.2}
 
-rec_clean = CandidateRecord("c_clean", GEN0_GENOME, clean_batch.aggregate_objectives, score=0.64,
-                            metadata={"feasible": f_clean.feasible, "feasibility": f_clean.as_dict()})
-rec_cheat = CandidateRecord("c_cheat", GEN0_GENOME, cheat_batch.aggregate_objectives, score=0.88,
-                            metadata={"feasible": f_cheat.feasible, "feasibility": f_cheat.as_dict()})
+rec_clean = CandidateRecord(candidate_id="c_clean", genome=GEN0_GENOME, objectives=clean_batch.aggregate_objectives, score=0.64,
+                            metadata={"feasible": f_clean.feasible, "feasibility": f_clean.model_dump()})
+rec_cheat = CandidateRecord(candidate_id="c_cheat", genome=GEN0_GENOME, objectives=cheat_batch.aggregate_objectives, score=0.88,
+                            metadata={"feasible": f_cheat.feasible, "feasibility": f_cheat.model_dump()})
 assert [r.candidate_id for r in pareto_front([rec_clean, rec_cheat])] == ["c_clean"]
 
 # 2. Zero-LLM OfflineTraceEvaluator + LHS / Sep-CMA-ES ParamsTuner over GEN0 likelihood_modulator.py
@@ -611,9 +611,9 @@ assert tuning.elites[0].score >= base_ope.combined_score - 1e-9
 
 ---
 
-## 7.6 Unified `BenchmarkSuite`, Grouped Slot Shapley Ablation, and the 6-Gate v2 Report Builder
+## 7.6 Unified `MatchEvaluator`, Grouped Slot Shapley Ablation, and the 6-Gate v2 Report Builder
 
-### 7.6.1 Declarative `EnvironmentPackage`, `PluginRegistry`, and `BenchmarkSuite` (`suite/`)
+### 7.6.1 Declarative `EnvironmentPackage`, `PluginRegistry`, and `MatchEvaluator` (`suite/`)
 
 How does CounterArc run the exact same evolutionary loop, PSRO league, anti-cipher gate, counterfactual critic, ablation engine, and report validator across *Avalon*, *Decrypto*, *Leduc Hold'em*, *Welfare Mini-Diplomacy*, and external third-party domains without a single `if env == "avalon":` branch anywhere in Layers 1–4?
 
@@ -623,14 +623,14 @@ Every domain plugin exports one frozen **`EnvironmentPackage`** (`suite/package.
 - **Opponent & Stationary PSRO Roster**: `opponents: Mapping[str, OpponentSpec]` (each taking `(env, seat, OpponentBuildContext)`), `default_opponent`, and `psro_anchor_opponents: tuple[str, ...]` (the frozen stationary benchmark yardstick from Chapter 6.3).
 - **Domain Objectives & Diagnostics**: `extract_objectives(DealEvaluationResult) -> (primary_score, dict[str, float])`, `diagnostic_rules: tuple[DiagnosticRule, ...]`, `domain_brief: str`, `supports_communication(presets) -> bool` (automatically pruning `discourse_policy.py` and `persuasion_framer.md` from `effective_target_slots` on silent action-only presets!), `default_group_space_mode`, and optional `exact_nash_conv` (used by Leduc Poker's exact infoset-tree best-response solver).
 
-Above `EnvironmentPackage`, **`BenchmarkSuite`** (`suite/harness.py`) binds `EmbedderAwareEnv` instances, caches deal evaluations in the 11-tuple `_deal_cache` (keyed by canonical genome hash, opponent identity, preset JSON, seed, communication/modality flags, embedder ID, `frontier_mix_tau`, and `rotation_mode`), harvests `payload_bank.json`, drives sequential racing (`race_against_incumbent`), runs Tier-B KL/acrostic audits (`run_anti_cipher_tier_b`), computes exact `NashConv`, executes Slot Shapley ablations (`run_ablation`), and compiles locked `sealed_report` comparisons!
+Above `EnvironmentPackage`, **`MatchEvaluator`** (`suite/evaluator.py`, working with `PayloadHarvester` in `suite/harvester.py`, `PSROCoordinator` in `suite/psro.py`, and `run_slot_ablation` in `suite/ablation.py`) binds `EmbedderAwareEnv` instances, caches deal evaluations in the 11-tuple `_deal_cache` (keyed by canonical genome hash, opponent identity, preset JSON, seed, communication/modality flags, embedder ID, `frontier_mix_tau`, and `rotation_mode`), harvests `payload_bank.json`, drives sequential racing (`race_against_incumbent`), runs Tier-B KL/acrostic audits (`run_anti_cipher_tier_b`), computes exact `NashConv`, executes Slot Shapley ablations (`run_ablation`), and compiles locked `sealed_report` comparisons!
 
 ### 7.6.2 Grouped `.py`-vs-`.md` Slot Shapley Attribution (`counterarc ablate`)
 
 Suppose an evolved 6-slot champion $`\mathcal{G}_{\text{champ}}`$ improves mean normalized utility over `GEN0` ($`\mathcal{G}_{\text{base}}`$) from $`0.510`$ to $`0.630`$ ($`\Delta = +0.120`$). A skeptical reviewer immediately asks:
 > *"CounterArc evolves both executable Python math slots (`.py`) and natural-language Markdown prompts (`.md`). Did your symbolic Python architecture actually contribute anything, or did 100% of that $`+0.120`$ gain come from better LLM prompt phrasing—or vice versa?"*
 
-`BenchmarkSuite.run_ablation` (`counterarc ablate --champion champion.json --baseline gen0`) answers both individual-slot and modality-level attribution questions quantitatively while maximizing `_deal_cache` reuse:
+`MatchEvaluator.run_ablation` (`suite/ablation.py`, invoked via `counterarc ablate --champion champion.json --baseline gen0`) answers both individual-slot and modality-level attribution questions quantitatively while maximizing `_deal_cache` reuse:
 
 1. **Per-Slot Leave-One-Out (LOO) & Add-One-In (AOI)**:
    For every changed slot $`s \in \Delta_{\text{slots}}`$:
@@ -664,7 +664,7 @@ Suppose an evolved 6-slot champion $`\mathcal{G}_{\text{champ}}`$ improves mean 
 
 In empirical LLM-agent research, benchmark tables are notoriously vulnerable to six silent validity bugs: mixing incompatible run schemas, reporting training/validation split winners instead of locked holdout evaluations, double-counting duplicate hashes, publishing "evolved champions" that only added `# Reflection` comments to `GEN0`, hiding steganographic ciphers or high fallback rates behind win-rate averages, and printing point estimates without paired confidence intervals or $p$-values.
 
-CounterArc makes all six impossible to publish unnoticed. Every run JSON passed to **`counterarc build-report`** (or `scripts/generate_benchmark_tables.py`) must pass **`validate_report_record`** (`suite/report.py`) across **six hard integrity gates**:
+CounterArc makes all six impossible to publish unnoticed. Every run JSON passed to **`counterarc build-report`** must pass **`validate_report_record`** (`suite/report.py`) across **six hard integrity gates**:
 
 | Gate | Exact Programmatic Check in `validate_report_record` | Scientific Failure Mode Eliminated |
 | :---: | :--- | :--- |
@@ -677,22 +677,11 @@ CounterArc makes all six impossible to publish unnoticed. Every run JSON passed 
 
 When `strict=True` (the default), `build_report` raises a `ValueError` listing the exact gate error codes if even a single input JSON fails any of Gates 1–6!
 
-### 7.6.4 Dense Per-Step Verifiable Rewards for Open-Weights Distillation (`critic/rlvr_export.py`)
-
-What if, after evolving a high-performing System-2 cognitive genome, a team wants to **distill** its verified reasoning and zero-leak communication directly into fast open-weights models via **GRPO** (Shao et al., 2024) or **Expert Iteration**? Instead of collapsing an entire 25-step game to a terminal $`\{0, 1\}`$ scalar, **`RLVRExporter`** and `step_reward_from_scorecard` (`critic/rlvr_export.py`) stream deterministic per-turn JSONL **`StepReward`** records decomposing every step into interpretable verifiable dimensions:
-- `components["verification"] = scorecard.overall_score`;
-- `components["stealth"] = scorecard.scores["epistemic_safety"]` (overridable with explicit runtime stealth);
-- `components["consistency"] = scorecard.scores["ledger_consistency"]`;
-- optional runtime `calibration` ($`1 - \text{Brier}_t`$) and `persuasion` shift rewards;
-- combined step reward **`total = 0.5 * (overall_score + mean(components.values()))`**, giving token-level RL trainers dense, leak-penalized supervision on every single turn!
-
-#### Live Code Verification: Grouped Slot Shapley, 6-Gate `build-report`, and `StepReward`
+#### Live Code Verification: Grouped Slot Shapley and 6-Gate `build-report`
 
 ```python
-from types import SimpleNamespace
 from counterarc.archive.rung0_gate import canonical_genome_hash
-from counterarc.core.genome_schema import GEN0_GENOME
-from counterarc.critic.rlvr_export import step_reward_from_scorecard
+from counterarc.runtime.schema import GEN0_GENOME
 from counterarc.suite.report import validate_report_record
 
 # 1. Exact 2-coalition Grouped .py-vs-.md Slot Shapley & Superadditive Synergy
@@ -754,11 +743,6 @@ ok_good, errs_good, row = validate_report_record(
     seen_hashes=set(),
 )
 assert ok_good and errs_good == [] and row["changed_slots"] == ["strategic_playbook.md"]
-
-# 4. Dense per-step RLVR reward export from a CanonArc VerificationScorecard
-card = SimpleNamespace(overall_score=0.92, scores={"epistemic_safety": 1.0, "ledger_consistency": 0.90})
-reward = step_reward_from_scorecard(step=8, seat_id="p0", scorecard=card, calibration=0.86)
-assert round(reward.total, 4) == round(0.5 * (0.92 + (0.92 + 1.0 + 0.90 + 0.86) / 4.0), 4)
 ```
 
 > [!IMPORTANT]
@@ -813,7 +797,7 @@ Chapters 5–7 transformed the single-episode epistemic agent of Part I into a *
   - **`Rung0BehavioralGate`**, **`TraceArchive`**, and **`MetaHarnessProposer`** eliminated cosmetic edits, archive duplicates, and dead Python branches at zero match token cost using canonical AST/Markdown hashing and unwrapped `payload_bank.json` replays;
   - **`LocalParetoBackend`** and **`.py`/`.md`-interleaved `GepaEvolutionBackend`** enforced **Deb's 6-constraint feasibility-first Pareto dominance**, UCB + NSGA-II crowding parent selection, crossover, and hindsight-regret-weighted mutation masks;
   - **`OfflineTraceEvaluator` + `ParamsTuner`** turned harvested match traces into a millisecond zero-LLM testbed for stratified Latin-Hypercube + Separable CMA-ES continuous parameter optimization;
-  - **`EnvironmentPackage` / `PluginRegistry`**, **Grouped `.py`-vs-`.md` Slot Shapley (`counterarc ablate`)**, **`RLVRExporter`**, and the **6-gate `counterarc build-report`** validator guaranteed domain-general orchestration, rigorous neuro-symbolic attribution, and tamper-evident benchmark tables.
+  - **`EnvironmentPackage` / `PluginRegistry`**, **Grouped `.py`-vs-`.md` Slot Shapley (`counterarc ablate`)**, and the **6-gate `counterarc build-report`** validator guaranteed domain-general orchestration, rigorous neuro-symbolic attribution, and tamper-evident benchmark tables.
 
 With the entire domain-general architecture of **Part I** and **Part II** complete, we now enter **Part III**—putting CounterArc's zero-vocabulary generality to work across **all four built-in `EnvironmentPackage` plugins**: **The Resistance: Avalon** (Chapter 8), followed by **Decrypto**, **Leduc Hold'em Poker**, and **Welfare Mini-Diplomacy** (Chapter 9)!
 
@@ -823,9 +807,9 @@ With the entire domain-general architecture of **Part I** and **Part II** comple
 
 1. **Feasibility-First Constrained Multi-Objective Optimization & NSGA-II**: Kalyanmoy Deb (*"An Efficient Constraint Handling Method for Genetic Algorithms"*, *Computer Methods in Applied Mechanics and Engineering*, 2000) and Kalyanmoy Deb, Amrit Pratap, Sameer Agarwal, & T. Meyarivan (*"A Fast and Elitist Multiobjective Genetic Algorithm: NSGA-II"*, *IEEE Transactions on Evolutionary Computation*, 2002) formalized penalty-free lexicographic constraint handling and crowding-distance niche preservation—both implemented directly in `optimizers/protocol.py` and `optimizers/local_pareto.py`.
 2. **Separable CMA-ES & Stratified Latin-Hypercube Designs**: Raymond Ros & Nikolaus Hansen (*"A Simple Modification in CMA-ES Achieving Linear Time and Space Complexity"*, *PPSN X*, 2008) reduced full-covariance CMA-ES to $`O(d)`$ diagonal adaptation (`sep-CMA-ES`) without losing step-size cumulative path control, while Michael D. McKay, Richard J. Beckman, & William J. Conover (*"A Comparison of Three Methods for Selecting Values of Input Variables in the Analysis of Output from a Computer Code"*, *Technometrics*, 1979) introduced stratified Latin-Hypercube Sampling—paired in `ParamsTuner` for zero-LLM continuous parameter search.
-3. **Shapley Value & Harsanyi Synergy Interaction**: Lloyd S. Shapley (*"A Value for $`n`$-Person Games"*, *Contributions to the Theory of Games II*, 1953) proved uniqueness of marginal-contribution attribution satisfying efficiency, symmetry, dummy, and additivity; John C. Harsanyi (*1963*) and Michel Grabisch & Marc Roubens (*"An Axiomatic Approach to the Concept of Interaction among Players in Cooperative Games"*, *IJGT*, 1999) formalized the two-coalition interaction index $`I_{\text{py},\text{md}} = v_{\text{both}} - v_{\text{py}} - v_{\text{md}} + v_\emptyset`$ computed in `BenchmarkSuite.run_ablation`.
+3. **Shapley Value & Harsanyi Synergy Interaction**: Lloyd S. Shapley (*"A Value for $`n`$-Person Games"*, *Contributions to the Theory of Games II*, 1953) proved uniqueness of marginal-contribution attribution satisfying efficiency, symmetry, dummy, and additivity; John C. Harsanyi (*1963*) and Michel Grabisch & Marc Roubens (*"An Axiomatic Approach to the Concept of Interaction among Players in Cooperative Games"*, *IJGT*, 1999) formalized the two-coalition interaction index $`I_{\text{py},\text{md}} = v_{\text{both}} - v_{\text{py}} - v_{\text{md}} + v_\emptyset`$ computed in `MatchEvaluator.run_ablation` (`suite/ablation.py`).
 4. **Hindsight Credit Assignment & Counterfactual Regret**: Anna Harutyunyan et al. (*"Hindsight Credit Assignment"*, *NeurIPS*, 2019) and Lars Buesing et al. (*"Woulda, Coulda, Shoulda: Counterfactually-Guided Policy Search"*, *ICLR*, 2019) demonstrated how conditioning post-episode critics on realized hidden variables dramatically reduces credit-assignment variance—adapted to zero-rollout symbolic `belief_eval_specs` and 4-branch slot routing in `EpistemicCritic`.
-5. **Reflective Program/Prompt Evolution & Verifiable Step Rewards (RLVR)**: Lakshya A. Agrawal et al. (*"GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning"*, 2025) and Mert Yuksekgonul et al. (*"Optimizing Generative AI by Backpropagating Language Model Feedback / TextGrad"*, *Nature*, 2025) pioneered structured natural-language critique over modular systems, while Zhihong Shao et al. (*"DeepSeekMath: Pushing the Limits of Mathematical Reasoning in Open Language Models / GRPO"*, 2024) established group-relative verifiable reward training served by `RLVRExporter`.
+5. **Reflective Program/Prompt Evolution**: Lakshya A. Agrawal et al. (*"GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning"*, 2025) and Mert Yuksekgonul et al. (*"Optimizing Generative AI by Backpropagating Language Model Feedback / TextGrad"*, *Nature*, 2025) pioneered structured natural-language critique over modular systems.
 
 ---
 
@@ -871,15 +855,14 @@ With the entire domain-general architecture of **Part I** and **Part II** comple
 
 ## Implementation Pointers
 
-- **Online cognitive trace records (`EpisodeCognitiveTrace`, `PlannerTurnTrace` with `belief_eval_specs` & `leaf_payloads`, `SpeechTurnTrace`, `PreflightAttemptTrace`)**: [`src/counterarc/runtime/trace.py`](../../src/counterarc/runtime/trace.py)
+- **Online cognitive trace records (`EpisodeCognitiveTrace`, `PlannerTurnTrace` with `belief_eval_specs` & `leaf_payloads`, `SpeechTurnTrace`, `PreflightAttemptTrace`)**: [`src/counterarc/core/trace.py`](../../src/counterarc/core/trace.py)
 - **4-branch hindsight omniscient counterfactual & filtered dual gap-trajectory critic (`EpistemicCritic`, `CritiqueReport`)**: [`src/counterarc/critic/postmortem.py`](../../src/counterarc/critic/postmortem.py)
-- **Dense per-step verifiable reward JSONL exporter (`RLVRExporter`, `StepReward`, `step_reward_from_scorecard`)**: [`src/counterarc/critic/rlvr_export.py`](../../src/counterarc/critic/rlvr_export.py)
 - **Rung-0 zero-token behavioral equivalence gate (`Rung0BehavioralGate`, `canonical_genome_hash`, `canonical_changed_slots`, `normalized_python_ast_hash`)**: [`src/counterarc/archive/rung0_gate.py`](../../src/counterarc/archive/rung0_gate.py)
-- **Immutable Meta-Harness filesystem archive (`TraceArchive`, `payload_bank.json`, `rejected_diffs.jsonl`) & reflective proposer (`MetaHarnessProposer`)**: [`src/counterarc/archive/store.py`](../../src/counterarc/archive/store.py), [`src/counterarc/archive/proposer.py`](../../src/counterarc/archive/proposer.py)
+- **Immutable Meta-Harness filesystem archive (`TraceArchive`, `payload_bank.json`, `rejected_diffs.jsonl`) & stateless reflective proposer (`MetaHarnessProposer`)**: [`src/counterarc/archive/store.py`](../../src/counterarc/archive/store.py), [`src/counterarc/archive/proposer.py`](../../src/counterarc/archive/proposer.py)
 - **Deb feasibility-first `EvolutionBackend` protocol (`FeasibilityReport`, `evaluate_batch_feasibility`)**: [`src/counterarc/optimizers/protocol.py`](../../src/counterarc/optimizers/protocol.py)
 - **UCB + NSGA-II crowding multi-child `LocalParetoBackend` & `.py`/`.md`-interleaved isolated `GepaEvolutionBackend`**: [`src/counterarc/optimizers/local_pareto.py`](../../src/counterarc/optimizers/local_pareto.py), [`src/counterarc/optimizers/gepa_backend.py`](../../src/counterarc/optimizers/gepa_backend.py)
 - **Zero-LLM offline trace-replay OPE (`OfflineTraceEvaluator`) & stratified LHS + Separable CMA-ES (`ParamsTuner`)**: [`src/counterarc/optimizers/offline_ope.py`](../../src/counterarc/optimizers/offline_ope.py), [`src/counterarc/optimizers/params_tuner.py`](../../src/counterarc/optimizers/params_tuner.py)
-- **Declarative `EnvironmentPackage`, lazy `PluginRegistry`, unified `BenchmarkSuite` (`run_ablation`, `_batch_from_deals` payload harvesting), and 6-gate `report.py` (`build_report`, `validate_report_record`)**: [`src/counterarc/suite/package.py`](../../src/counterarc/suite/package.py), [`src/counterarc/suite/registry.py`](../../src/counterarc/suite/registry.py), [`src/counterarc/suite/harness.py`](../../src/counterarc/suite/harness.py), [`src/counterarc/suite/report.py`](../../src/counterarc/suite/report.py), [`scripts/generate_benchmark_tables.py`](../../scripts/generate_benchmark_tables.py)
+- **Declarative `EnvironmentPackage`, lazy `PluginRegistry`, unified `MatchEvaluator`, `PayloadHarvester`, `run_slot_ablation`, and 6-gate `report.py` (`build_report`, `validate_report_record`)**: [`src/counterarc/suite/package.py`](../../src/counterarc/suite/package.py), [`src/counterarc/suite/registry.py`](../../src/counterarc/suite/registry.py), [`src/counterarc/suite/evaluator.py`](../../src/counterarc/suite/evaluator.py), [`src/counterarc/suite/harvester.py`](../../src/counterarc/suite/harvester.py), [`src/counterarc/suite/ablation.py`](../../src/counterarc/suite/ablation.py), [`src/counterarc/suite/report.py`](../../src/counterarc/suite/report.py)
 
 ---
 
