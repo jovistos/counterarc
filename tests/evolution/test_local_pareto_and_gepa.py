@@ -559,13 +559,16 @@ def test_gepa_adapter_contract_against_installed_gepa(tmp_path: Path) -> None:
         config=OptimizationConfig(
             generations=1,
             scenarios=("s1",),
+            val_scenarios=("v1",),
             target_slots=("likelihood_modulator.py",),
-            max_metric_calls=4,
+            max_metric_calls=6,
         ),
     )
-    assert len(result.history) >= 1
-    assert result.champion.genome_id
-    assert archive.ledger()
+    assert len(result.history) >= 2
+    assert all(rec.metadata["feasible"] is True for rec in result.history)
+    assert all(rec.archive_ref for rec in result.history)
+    assert result.champion.genome_hash != GEN0_GENOME.genome_hash
+    assert len(archive.ledger()) == len(result.history)
 
 def _leduc_agents_for(env: LeducEnvPlugin) -> dict[str, CounterArcAgent]:
     client = LLMClient(provider="stub")
@@ -945,7 +948,7 @@ def test_gepa_small_valset_feasibility_not_overwritten_by_reflection_minibatch()
     assert backend._feasibility_by_genome_hash[GEN0_GENOME.genome_hash]["feasible"] is False
 
     # Train reflection minibatch (len == 3 >= val_size == 2) passes anti-cipher,
-    # but capture_traces=True MUST NOT overwrite the valset feasibility record.
+    # even if capture_traces=False, and MUST NOT overwrite valset feasibility.
     backend.evaluate_fn = lambda genome, scenarios: BatchEvalResult.from_scenarios(
         genome.genome_id,
         tuple(
@@ -956,3 +959,58 @@ def test_gepa_small_valset_feasibility_not_overwritten_by_reflection_minibatch()
     )
     backend.evaluate(cfg.scenarios, dict(GEN0_GENOME.slots), capture_traces=True)
     assert backend._feasibility_by_genome_hash[GEN0_GENOME.genome_hash]["feasible"] is False
+    backend.evaluate(cfg.scenarios[:2], dict(GEN0_GENOME.slots), capture_traces=False)
+    assert backend._feasibility_by_genome_hash[GEN0_GENOME.genome_hash]["feasible"] is False
+
+
+def test_gepa_valset_feasibility_and_archive_under_default_batch_evaluate_capture_traces(
+    tmp_path: Path,
+) -> None:
+    """``gepa.core.adapter.default_batch_evaluate`` calls ``evaluate(..., capture_traces=True)`` on valset."""
+    archive = TraceArchive(tmp_path)
+    proposer = MetaHarnessProposer(schema=DEFAULT_COGNITIVE_SCHEMA)
+    backend = GepaEvolutionBackend(
+        proposer, archive=archive, schema=DEFAULT_COGNITIVE_SCHEMA
+    )
+    cfg = OptimizationConfig(
+        generations=1,
+        scenarios=({"id": "t0"}, {"id": "t1"}, {"id": "t2"}),
+        val_scenarios=({"id": "v0"}, {"id": "v1"}),
+        metadata={"allow_stub_speech_fallback": True},
+    )
+    backend._config = cfg
+    backend._base_slots = dict(GEN0_GENOME.slots)
+
+    child_genome = GEN0_GENOME.with_slots(
+        {
+            "strategic_playbook.md": (
+                GEN0_GENOME.slots["strategic_playbook.md"] + "\n# evolved child"
+            )
+        },
+        genome_id="child-cand",
+    )
+
+    backend.evaluate_fn = lambda genome, scenarios: BatchEvalResult.from_scenarios(
+        genome.genome_id,
+        tuple(
+            ScenarioResult(scenario_id=f"s{i}", score=0.75, objectives={"u": 0.75})
+            for i in range(len(scenarios))
+        ),
+        metadata={"anti_cipher_passed": True},
+    )
+
+    # Minibatch evaluation with capture_traces=True must NOT record valset feasibility or archive.
+    backend.evaluate(cfg.scenarios[:2], dict(child_genome.slots), capture_traces=True)
+    assert child_genome.genome_hash not in backend._feasibility_by_genome_hash
+    assert archive.ledger() == []
+
+    # Full valset evaluation with capture_traces=True (as invoked by default_batch_evaluate)
+    # MUST record feasibility and write the candidate once to the archive.
+    backend.evaluate(cfg.val_scenarios, dict(child_genome.slots), capture_traces=True)
+    assert (
+        backend._feasibility_by_genome_hash[child_genome.genome_hash]["feasible"]
+        is True
+    )
+    ledger = archive.ledger()
+    assert len(ledger) == 1
+    assert ledger[0]["genome_hash"] == child_genome.genome_hash
