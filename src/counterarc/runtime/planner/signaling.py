@@ -40,6 +40,7 @@ from .leaves import (
     apply_survival_discount,
     bounded_float,
     resolve_belief_leaf_bounds,
+    response_branch_kl_gains,
     subset_threshold_info_gain,
     terminal_utility_bounds,
 )
@@ -421,10 +422,16 @@ class SpeculativeSignalingPlanner:
         action_id: str,
         *,
         branch_probability: float = 1.0,
+        expected_info_gain: float | None = None,
     ) -> float:
         if bool(leaf.get("terminal", False)) or bool(branch.terminal):
             return 0.0
         support = bounded_float(leaf.get("support", 1.0), 1.0, 0.0, 10.0)
+        raw_ig = (
+            leaf.get("expected_info_gain", 0.0)
+            if expected_info_gain is None
+            else expected_info_gain
+        )
         payload = {
             "value": bounded_float(leaf.get("value", 0.0), 0.0),
             "confidence": bounded_float(leaf.get("confidence", 1.0), 1.0, 0.0, 1.0),
@@ -433,9 +440,7 @@ class SpeculativeSignalingPlanner:
             "risk": bounded_float(leaf.get("risk", 0.0), 0.0, 0.0, 2.0),
             "outcome": str(branch.outcome),
             "branch_probability": bounded_float(branch_probability, 1.0, 0.0, 1.0),
-            "expected_info_gain": bounded_float(
-                leaf.get("expected_info_gain", 0.0), 0.0, 0.0, 10.0
-            ),
+            "expected_info_gain": bounded_float(raw_ig, 0.0, 0.0, 1.0),
             "action_id": str(action_id),
             "focal_id": self.focal_id,
             "domain_features": dict(leaf.get("domain_features") or {}),
@@ -484,11 +489,21 @@ class SpeculativeSignalingPlanner:
         self,
         candidate: ActionCandidate,
         op: ActionLikelihoodOp | None = None,
+        *,
+        branches: Sequence[tuple[OutcomeBranchSpec, float]] | None = None,
+        branch_info_gains: Sequence[float] | None = None,
     ) -> tuple[float, float, float, float, float, dict[str, float], float | None]:
         """Unified continuation evaluator for both terminal and non-terminal branches."""
-        branches = self._branch_weights(candidate)
-        if not branches:
+        resolved_branches = (
+            list(branches) if branches is not None else self._branch_weights(candidate)
+        )
+        if not resolved_branches:
             return 0.0, 0.0, 0.0, 0.0, 1.0, {}, None
+        resolved_branch_igs: Sequence[float] = (
+            branch_info_gains
+            if branch_info_gains is not None
+            else self._compute_info_gains(candidate, resolved_branches)[1]
+        )
         risk_cache: dict[tuple[str, ...], float] = {}
         id_risk_sum = 0.0
         id_risk_weight = 0.0
@@ -502,7 +517,12 @@ class SpeculativeSignalingPlanner:
         feature_sums: dict[str, float] = {}
         feature_weights: dict[str, float] = {}
 
-        for branch, weight in branches:
+        for idx, (branch, weight) in enumerate(resolved_branches):
+            branch_ig: float | None = (
+                float(resolved_branch_igs[idx])
+                if idx < len(resolved_branch_igs)
+                else None
+            )
             expected_leaf, worst_leaf, best_leaf = resolve_belief_leaf_bounds(
                 branch, self.tracker.focal_space
             )
@@ -526,16 +546,28 @@ class SpeculativeSignalingPlanner:
                 )
             else:
                 val_exp = self._score_leaf(
-                    expected_leaf, branch, candidate.action_id, branch_probability=w
+                    expected_leaf,
+                    branch,
+                    candidate.action_id,
+                    branch_probability=w,
+                    expected_info_gain=branch_ig,
                 )
                 if worst_leaf == expected_leaf and best_leaf == expected_leaf:
                     val_low = val_high = val_exp
                 else:
                     val_worst = self._score_leaf(
-                        worst_leaf, branch, candidate.action_id, branch_probability=w
+                        worst_leaf,
+                        branch,
+                        candidate.action_id,
+                        branch_probability=w,
+                        expected_info_gain=branch_ig,
                     )
                     val_best = self._score_leaf(
-                        best_leaf, branch, candidate.action_id, branch_probability=w
+                        best_leaf,
+                        branch,
+                        candidate.action_id,
+                        branch_probability=w,
+                        expected_info_gain=branch_ig,
                     )
                     low = min(val_worst, val_best, val_exp)
                     high = max(val_worst, val_best, val_exp)
@@ -585,66 +617,67 @@ class SpeculativeSignalingPlanner:
             avg_id_risk,
         )
 
+    def _compute_info_gains(
+        self,
+        candidate: ActionCandidate,
+        branches: Sequence[tuple[OutcomeBranchSpec, float]],
+    ) -> tuple[float, tuple[float, ...]]:
+        """Computes action-level and per-branch normalized information gains in ``[0, 1]``."""
+        zeros = (0.0,) * len(branches)
+        if candidate.terminal or not branches:
+            return 0.0, zeros
+        if all(bool(branch.terminal) for branch, _weight in branches):
+            return 0.0, zeros
+        focal_entropy = float(self.tracker.entropies().get("focal", 0.0))
+        if focal_entropy <= 1e-9:
+            return 0.0, zeros
+        log_capacity = max(math.log(2.0), float(self.tracker.initial_log_capacity))
+        space = self.tracker.focal_space
+        total_ig = 0.0
+        branch_igs = [0.0] * len(branches)
+
+        for idx, (branch, weight) in enumerate(branches):
+            if branch.terminal:
+                continue
+            if isinstance(branch.leaf, SubsetThresholdLeafSpec):
+                sub_ig = subset_threshold_info_gain(branch.leaf, space, log_capacity)
+                branch_igs[idx] += sub_ig
+                if weight > 1e-12:
+                    total_ig += float(weight) * sub_ig
+
+        obs_indices: list[int] = []
+        likelihood_cols: list[np.ndarray] = []
+        for idx, (branch, _weight) in enumerate(branches):
+            obs_op = branch.observation_op
+            if obs_op is None or str(obs_op.actor_id) not in space.entities:
+                continue
+            _l0, _l1, l2 = self.tracker.raw_likelihood_components(
+                obs_op, space_id="focal"
+            )
+            obs_indices.append(idx)
+            likelihood_cols.append(np.maximum(1e-12, np.asarray(l2, dtype=float)))
+        if len(likelihood_cols) >= 2:
+            world_probs = world_probabilities(space)
+            if float(world_probs.sum()) > 0.0:
+                resp_mi, kl_gains = response_branch_kl_gains(
+                    world_probs, likelihood_cols, log_capacity
+                )
+                total_ig += resp_mi
+                for idx, ig_k in zip(obs_indices, kl_gains, strict=True):
+                    if not branches[idx][0].terminal:
+                        branch_igs[idx] += ig_k
+
+        clamped_branches = tuple(clamp(ig, 0.0, 1.0) for ig in branch_igs)
+        return clamp(total_ig, 0.0, 1.0), clamped_branches
+
     def _expected_info_gain(
         self,
         candidate: ActionCandidate,
         branches: Sequence[tuple[OutcomeBranchSpec, float]],
     ) -> float:
         """Exact normalized Shannon mutual information in ``[0.0, 1.0]``."""
-        if candidate.terminal or not branches:
-            return 0.0
-        if all(bool(branch.terminal) for branch, _weight in branches):
-            return 0.0
-        focal_entropy = float(self.tracker.entropies().get("focal", 0.0))
-        if focal_entropy <= 1e-9:
-            return 0.0
-        log_capacity = max(math.log(2.0), float(self.tracker.initial_log_capacity))
-        space = self.tracker.focal_space
-        total_ig = 0.0
-
-        for branch, weight in branches:
-            if branch.terminal or weight <= 1e-12:
-                continue
-            if isinstance(branch.leaf, SubsetThresholdLeafSpec):
-                total_ig += float(weight) * subset_threshold_info_gain(
-                    branch.leaf, space, log_capacity
-                )
-
-        obs_branches = [
-            branch
-            for branch, _weight in branches
-            if branch.observation_op is not None
-        ]
-        if len(obs_branches) >= 2:
-            likelihood_cols: list[np.ndarray] = []
-            for branch in obs_branches:
-                obs_op = branch.observation_op
-                assert obs_op is not None
-                if str(obs_op.actor_id) not in space.entities:
-                    continue
-                _l0, _l1, l2 = self.tracker.raw_likelihood_components(
-                    obs_op, space_id="focal"
-                )
-                likelihood_cols.append(np.maximum(1e-12, np.asarray(l2, dtype=float)))
-            if len(likelihood_cols) >= 2:
-                world_probs = world_probabilities(space)
-                if float(world_probs.sum()) > 0.0:
-                    mat = np.stack(likelihood_cols, axis=1)
-                    row_sums = mat.sum(axis=1, keepdims=True)
-                    p_resp = mat / np.maximum(row_sums, 1e-12)
-                    p_bar = world_probs @ p_resp
-                    mask_bar = p_bar > 1e-15
-                    h_marg = float(-np.sum(p_bar[mask_bar] * np.log(p_bar[mask_bar])))
-                    safe_resp = np.where(p_resp > 1e-15, p_resp, 1.0)
-                    h_rows = -np.sum(
-                        np.where(p_resp > 1e-15, p_resp * np.log(safe_resp), 0.0),
-                        axis=1,
-                    )
-                    h_cond = float(np.sum(world_probs * h_rows))
-                    resp_mi = (h_marg - h_cond) / log_capacity
-                    total_ig += clamp(resp_mi, 0.0, 1.0)
-
-        return clamp(total_ig, 0.0, 1.0)
+        action_ig, _ = self._compute_info_gains(candidate, branches)
+        return action_ig
 
     def _commitment_breaches(
         self, candidate: ActionCandidate, actor_id: str, step: int
@@ -858,6 +891,7 @@ class SpeculativeSignalingPlanner:
                         -self.exposure_weight * public_exposure + ally_bonus
                     )
                     sig_lower = sig_upper = unconditional_signal
+            info_gain, branch_info_gains = self._compute_info_gains(candidate, branches)
             (
                 continuation,
                 cont_lower,
@@ -866,7 +900,12 @@ class SpeculativeSignalingPlanner:
                 expected_conf,
                 branch_features,
                 identification_risk_val,
-            ) = self._continuation_stats(candidate, op=preview_op)
+            ) = self._continuation_stats(
+                candidate,
+                op=preview_op,
+                branches=branches,
+                branch_info_gains=branch_info_gains,
+            )
             if branch_features:
                 merged_features = dict(candidate_meta["domain_features"])
                 for key, value in branch_features.items():
@@ -877,7 +916,6 @@ class SpeculativeSignalingPlanner:
                 merged_features = dict(candidate_meta["domain_features"])
                 merged_features["identification_risk"] = float(identification_risk_val)
                 candidate_meta["domain_features"] = merged_features
-            info_gain = self._expected_info_gain(candidate, branches)
             voi_bonus = (
                 self.voi_weight * focal_entropy * info_gain
                 if self.voi_weight > 0.0 and focal_entropy > 1e-9 and info_gain > 0.0
