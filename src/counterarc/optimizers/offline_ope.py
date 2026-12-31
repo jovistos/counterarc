@@ -21,7 +21,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from counterarc.core.bayesian import label_space_tempered_update
 from counterarc.core.calibration import multiclass_brier_and_logloss
 from counterarc.core.epistemic_ir import ObservationEvent
-from counterarc.core.genome import GenomeSchema, HarnessGenome, SlotRole
+from counterarc.core.genome import (
+    GenomeSchema,
+    HarnessGenome,
+    SlotRole,
+    slot_references_key,
+)
 from counterarc.core.pareto import ShieldCandidate, credal_pareto_shield
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float
 
@@ -407,7 +412,7 @@ class OfflineTraceEvaluator:
 
         focal_entropy = safe_float(frec.payload.get("focal_entropy", 0.0), 0.0)
         frontier_src = runner.slots.get(slot_name, "")
-        frontier_handles_voi = "expected_info_gain" in frontier_src
+        frontier_handles_voi = slot_references_key(frontier_src, "expected_info_gain")
 
         if actions:
             shield_candidates = [

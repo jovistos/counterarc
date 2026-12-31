@@ -26,7 +26,7 @@ from counterarc.core.epistemic_ir import (
     OutcomeBranchSpec,
     SubsetThresholdLeafSpec,
 )
-from counterarc.core.genome import SlotRole
+from counterarc.core.genome import SlotRole, slot_references_key
 from counterarc.core.pareto import ShieldCandidate, credal_pareto_shield
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float, saturate
 from counterarc.runtime.schema import DEFAULT_COGNITIVE_SCHEMA
@@ -718,7 +718,7 @@ class SpeculativeSignalingPlanner:
             raw_policy=raw,
             focal_entropy=focal_entropy,
             voi_weight=self.voi_weight,
-            frontier_handles_voi="expected_info_gain" in frontier_src,
+            frontier_handles_voi=slot_references_key(frontier_src, "expected_info_gain"),
         )
         by_id = {plan.action_id: plan for plan in plans}
         scored_undominated = tuple(
