@@ -2,7 +2,6 @@
   <img src="docs/assets/counterarc-logo.jpg" alt="CounterArc" width="500" />
 </p>
 
-<h1 align="center">CounterArc</h1>
 
 <p align="center">
   <strong>An epistemic cognitive architecture and game-theoretic evolution lab for LLM agents in hidden-information worlds.</strong>
