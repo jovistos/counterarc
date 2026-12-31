@@ -199,7 +199,8 @@ class LeducholdemDealer:
         self.pot: int = 0
 
     def shuffle(self) -> None:
-        self.np_random.shuffle(self.deck)  # type: ignore[arg-type]
+        deck_view: Any = self.deck
+        self.np_random.shuffle(deck_view)
 
     def deal_card(self) -> Card:
         if not self.deck:

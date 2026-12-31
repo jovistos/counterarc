@@ -27,7 +27,7 @@ def world_probabilities(space: ConstraintSpace) -> np.ndarray:
     total = float(weights.sum())
     if total <= 0.0:
         return np.zeros(space.log_weights.shape, dtype=float)
-    return weights / total
+    return np.asarray(weights / total, dtype=float)
 
 
 def entity_tv(left: Mapping[str, float], right: Mapping[str, float]) -> float:
