@@ -8,15 +8,18 @@
 Samples 4-keyword episodes deterministically from the official 680-word
 ``WORDLIST`` of ``facebookresearch/decrypto`` so that ``train``, ``val``, and
 ``holdout`` splits have strictly disjoint keyword pools (zero keyword leakage
-across splits).
+across splits). Deck loading is backed by
+:class:`counterarc.core.presets.PresetDeckSpec` and :func:`load_deck`.
 """
 
 from __future__ import annotations
 
-import json
 import random
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from counterarc.core.presets import PresetDeckSpec, PresetEntry, load_deck
 
 from .engine import WORDLIST
 
@@ -65,7 +68,7 @@ def generate_presets(
     variant: str | None = None,
     seed: int = 0,
     word_pool: list[str] | None = None,
-) -> list[dict[str, Any]]:
+) -> list[PresetEntry]:
     """Generates deterministic 4-keyword Decrypto presets."""
     n = int(count)
     if n < 0:
@@ -77,7 +80,7 @@ def generate_presets(
     rng = random.Random(int(seed))
     shuffled = list(pool)
     rng.shuffle(shuffled)
-    presets: list[dict[str, Any]] = []
+    presets: list[PresetEntry] = []
     cursor = 0
     for index in range(n):
         if cursor + 4 > len(shuffled):
@@ -98,7 +101,7 @@ def generate_presets(
     return presets
 
 
-def build_split_decks(*, seed: int = 0) -> dict[str, list[dict[str, Any]]]:
+def build_split_decks(*, seed: int = 0) -> dict[str, list[PresetEntry]]:
     """Builds strictly disjoint ``train``, ``val``, and ``holdout`` keyword decks."""
     rng = random.Random(int(seed))
     words = list(WORDLIST)
@@ -114,10 +117,10 @@ def build_split_decks(*, seed: int = 0) -> dict[str, list[dict[str, Any]]]:
         "holdout": words[n_train + n_val :],
     }
 
-    decks: dict[str, list[dict[str, Any]]] = {}
+    decks: dict[str, list[PresetEntry]] = {}
     split_offsets = {"train": 0, "val": 100, "holdout": 200}
     for split_name in SPLIT_NAMES:
-        entries: list[dict[str, Any]] = []
+        entries: list[PresetEntry] = []
         pool = list(pools[split_name])
         cursor = 0
         for variant_idx, (variant_name, count) in enumerate(SPLIT_SIZES[split_name].items()):
@@ -143,10 +146,10 @@ def build_split_decks(*, seed: int = 0) -> dict[str, list[dict[str, Any]]]:
     return decks
 
 
-SPLIT_DECKS: dict[str, list[dict[str, Any]]] = build_split_decks(seed=0)
+SPLIT_DECKS: dict[str, list[PresetEntry]] = build_split_decks(seed=0)
 
 
-def split_deck(split: str, *, seed: int = 0) -> list[dict[str, Any]]:
+def split_deck(split: str, *, seed: int = 0) -> list[PresetEntry]:
     key = str(split).strip().lower()
     if key not in SPLIT_NAMES:
         raise DecryptoPresetError(
@@ -156,39 +159,67 @@ def split_deck(split: str, *, seed: int = 0) -> list[dict[str, Any]]:
     return [dict(item, keywords=list(item["keywords"])) for item in decks[key]]
 
 
-def load_preset_file(path: str | Path) -> list[dict[str, Any]]:
-    """Loads Decrypto presets from a JSON file."""
-    target = Path(path)
-    if not target.is_file():
-        raise FileNotFoundError(f"Decrypto preset file not found: {target}")
-    raw = json.loads(target.read_text(encoding="utf-8"))
-    if isinstance(raw, dict) and isinstance(raw.get("presets"), list):
-        items = raw["presets"]
-    elif isinstance(raw, list):
-        items = raw
-    else:
-        raise DecryptoPresetError(f"Unsupported Decrypto preset file format in {target}")
-    presets: list[dict[str, Any]] = []
-    for index, entry in enumerate(items):
-        if not isinstance(entry, dict):
-            raise DecryptoPresetError(f"Preset #{index} must be a JSON object")
-        keywords = entry.get("keywords")
-        if not isinstance(keywords, list) or len(keywords) != 4:
-            raise DecryptoPresetError(f"Preset #{index} must specify 4 keywords")
-        presets.append(
-            {
-                "variant": str(entry.get("variant", "standard_8t")),
-                "max_turns": int(entry.get("max_turns", 8)),
-                "max_interceptions": int(entry.get("max_interceptions", 2)),
-                "max_miscommunications": int(entry.get("max_miscommunications", 2)),
-                "keywords": [str(w).strip() for w in keywords],
-                "seed": int(entry.get("seed", index)),
-            }
-        )
+def _validate_preset_entry(entry: Mapping[str, Any]) -> PresetEntry:
+    keywords = entry.get("keywords")
+    if not isinstance(keywords, list) or len(keywords) != 4:
+        raise DecryptoPresetError("Decrypto preset must specify 4 keywords")
+    return {
+        "variant": str(entry.get("variant", "standard_8t")),
+        "max_turns": int(entry.get("max_turns", 8)),
+        "max_interceptions": int(entry.get("max_interceptions", 2)),
+        "max_miscommunications": int(entry.get("max_miscommunications", 2)),
+        "keywords": [str(w).strip() for w in keywords],
+        "seed": int(entry.get("seed", 0)),
+    }
+
+
+def _load_variant_deck(
+    variant: str, count: int | None, seed: int
+) -> list[PresetEntry]:
+    return generate_presets(
+        count if count is not None and int(count) > 0 else 2,
+        variant=variant,
+        seed=int(seed),
+    )
+
+
+def default_presets(count: int = 2, seed: int = 0) -> list[PresetEntry]:
+    return generate_presets(int(count), variant="standard_8t", seed=int(seed))
+
+
+DECRYPTO_DECK_SPEC = PresetDeckSpec(
+    env_name="decrypto",
+    split_loaders={
+        split_name: (lambda seed, _name=split_name: split_deck(_name, seed=seed))
+        for split_name in SPLIT_NAMES
+    },
+    variant_names=frozenset(VARIANT_NAMES),
+    variant_loader=_load_variant_deck,
+    default_loader=default_presets,
+    validate_entry=_validate_preset_entry,
+)
+
+
+def load_presets(
+    deck: str, count: int | None = None, seed: int = 0
+) -> list[PresetEntry]:
+    """Loads a Decrypto preset deck by split, variant, or JSON file path."""
+    presets = load_deck(DECRYPTO_DECK_SPEC, deck, count=count, seed=seed)
+    if not presets:
+        raise ValueError(f"deck {deck!r} produced no presets")
     return presets
 
 
+def load_preset_file(path: str | Path) -> list[PresetEntry]:
+    """Loads Decrypto presets from a JSON file via :func:`load_deck`."""
+    target = Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Decrypto preset file not found: {target}")
+    return load_deck(DECRYPTO_DECK_SPEC, str(target), count=None, seed=0)
+
+
 __all__ = [
+    "DECRYPTO_DECK_SPEC",
     "DECRYPTO_VARIANTS",
     "SPLIT_DECKS",
     "SPLIT_NAMES",
@@ -196,8 +227,10 @@ __all__ = [
     "VARIANT_NAMES",
     "DecryptoPresetError",
     "build_split_decks",
+    "default_presets",
     "generate_presets",
     "load_preset_file",
+    "load_presets",
     "resolve_variant",
     "split_deck",
 ]

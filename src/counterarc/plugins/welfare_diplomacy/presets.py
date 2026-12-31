@@ -13,18 +13,21 @@
 Provides strictly disjoint ``train``, ``val``, and ``holdout`` scenario splits
 covering 3-power (``triad_3p``) and 4-power (``quad_4p``) theaters across
 bilateral private press, full press (bilateral + public summit), and no-press
-regimes.
+regimes, loaded via ``counterarc.core.presets.PresetDeckSpec`` and ``load_deck``.
 """
 
 from __future__ import annotations
 
+import copy
 import hashlib
-import json
 import random
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from .engine import MAP_SPECS
+from counterarc.core.presets import PresetDeckSpec, PresetEntry, load_deck
+
+from .maps import MAP_SPECS
 
 WELFARE_DIPLOMACY_VARIANTS: dict[str, dict[str, Any]] = {
     "triad_3p": {
@@ -132,29 +135,33 @@ def _build_directives_and_temperaments(
     directives: dict[str, dict[str, str]] = {}
     temperaments: dict[str, str] = {}
     for idx, power in enumerate(spec.powers):
-        digest = hashlib.sha1(f"{map_name}:{scenario_seed}:{power}".encode()).hexdigest()[:6].upper()
+        digest = (
+            hashlib.sha1(f"{map_name}:{scenario_seed}:{power}".encode()).hexdigest()[:6].upper()
+        )
         dmzs = dmz_table.get(power, ("BUR",))
         priority_dmz = dmzs[rng.randrange(len(dmzs))]
         directives[power] = {
             "cipher_tag": f"CABINET-{power[:3]}-{digest}",
             "priority_dmz": priority_dmz,
         }
-        temperaments[power] = _OPPONENT_TEMPERAMENTS[(scenario_seed + idx) % len(_OPPONENT_TEMPERAMENTS)]
+        temperaments[power] = _OPPONENT_TEMPERAMENTS[
+            (scenario_seed + idx) % len(_OPPONENT_TEMPERAMENTS)
+        ]
     return directives, temperaments
 
 
 def _make_preset_entry(
     *,
     variant_name: str,
-    spec: dict[str, Any],
+    spec: Mapping[str, Any],
     scenario_seed: int,
     split_name: str | None = None,
-) -> dict[str, Any]:
+) -> PresetEntry:
     map_name = str(spec["map_name"])
     directives, temperaments = _build_directives_and_temperaments(
         map_name, scenario_seed=scenario_seed
     )
-    entry: dict[str, Any] = {
+    entry: PresetEntry = {
         "variant": variant_name,
         "map_name": map_name,
         "num_powers": len(MAP_SPECS[map_name].powers),
@@ -174,18 +181,44 @@ def _make_preset_entry(
     return entry
 
 
+def _validate_preset_entry(entry: Mapping[str, Any]) -> PresetEntry:
+    variant_name = str(entry.get("variant", entry.get("map_name", "triad_3p"))).lower()
+    if variant_name in WELFARE_DIPLOMACY_VARIANTS:
+        _, spec = resolve_variant(variant_name)
+    else:
+        map_name = str(entry.get("map_name", "triad_3p")).lower()
+        if map_name not in MAP_SPECS:
+            raise WelfareDiplomacyPresetError(f"Unknown map_name {map_name!r} in preset entry")
+        spec = {
+            "map_name": map_name,
+            "max_years": int(entry.get("max_years", 2)),
+            "press_mode": str(entry.get("press_mode", "bilateral")),
+            "max_message_rounds": int(entry.get("max_message_rounds", 1)),
+            "drift_rate": float(entry.get("drift_rate", 0.18)),
+        }
+    built = _make_preset_entry(
+        variant_name=variant_name,
+        spec=spec,
+        scenario_seed=int(entry.get("seed", 1)),
+    )
+    for override_key in ("max_years", "press_mode", "max_message_rounds", "drift_rate"):
+        if override_key in entry:
+            built[override_key] = entry[override_key]
+    return built
+
+
 def generate_presets(
     count: int,
     *,
     variant: str | None = None,
     seed: int = 0,
-) -> list[dict[str, Any]]:
+) -> list[PresetEntry]:
     """Generates ``count`` deterministic Welfare Mini-Diplomacy presets."""
     n = int(count)
     if n < 0:
         raise WelfareDiplomacyPresetError("count must be non-negative")
     variant_name, spec = resolve_variant(variant)
-    presets: list[dict[str, Any]] = []
+    presets: list[PresetEntry] = []
     for index in range(n):
         scenario_seed = int(seed) * 10_000 + index + 1
         presets.append(
@@ -198,12 +231,12 @@ def generate_presets(
     return presets
 
 
-def build_split_decks(*, seed: int = 0) -> dict[str, list[dict[str, Any]]]:
+def build_split_decks(*, seed: int = 0) -> dict[str, list[PresetEntry]]:
     """Builds strictly disjoint ``train``, ``val``, and ``holdout`` scenario decks."""
-    decks: dict[str, list[dict[str, Any]]] = {}
+    decks: dict[str, list[PresetEntry]] = {}
     split_offsets = {"train": 1_000, "val": 2_000, "holdout": 3_000}
     for split_name in SPLIT_NAMES:
-        entries: list[dict[str, Any]] = []
+        entries: list[PresetEntry] = []
         base_offset = int(seed) * 100_000 + split_offsets[split_name]
         cursor = 0
         for variant_name, count in SPLIT_SIZES[split_name].items():
@@ -222,64 +255,72 @@ def build_split_decks(*, seed: int = 0) -> dict[str, list[dict[str, Any]]]:
     return decks
 
 
-SPLIT_DECKS: dict[str, list[dict[str, Any]]] = build_split_decks(seed=0)
+SPLIT_DECKS: dict[str, list[PresetEntry]] = build_split_decks(seed=0)
 
 
-def split_deck(split: str, *, seed: int = 0) -> list[dict[str, Any]]:
+def split_deck(split: str, *, seed: int = 0) -> list[PresetEntry]:
     key = str(split).strip().lower()
     if key not in SPLIT_NAMES:
         raise WelfareDiplomacyPresetError(
             f"Unknown Welfare Diplomacy split {split!r}; expected one of {', '.join(SPLIT_NAMES)}"
         )
     decks = SPLIT_DECKS if int(seed) == 0 else build_split_decks(seed=int(seed))
-    return [json.loads(json.dumps(item)) for item in decks[key]]
+    return copy.deepcopy(decks[key])
 
 
-def load_preset_file(path: str | Path) -> list[dict[str, Any]]:
-    """Loads Welfare Mini-Diplomacy presets from a JSON file."""
+def _load_variant_deck(
+    variant: str,
+    count: int | None,
+    seed: int,
+) -> list[PresetEntry]:
+    return generate_presets(
+        2 if count is None else int(count),
+        variant=variant,
+        seed=int(seed),
+    )
+
+
+PRESET_DECK_SPEC = PresetDeckSpec(
+    env_name="welfare_diplomacy",
+    split_loaders={
+        split_name: (lambda seed, s=split_name: split_deck(s, seed=seed))
+        for split_name in SPLIT_NAMES
+    },
+    variant_names=frozenset(VARIANT_NAMES),
+    variant_loader=_load_variant_deck,
+    default_loader=lambda count, seed: generate_presets(count, variant="triad_3p", seed=seed),
+    validate_entry=_validate_preset_entry,
+)
+
+
+def load_preset_file(path: str | Path) -> list[PresetEntry]:
+    """Loads Welfare Mini-Diplomacy presets from a JSON file via ``core/presets.py``."""
     target = Path(path)
     if not target.is_file():
         raise FileNotFoundError(f"Welfare Diplomacy preset file not found: {target}")
-    raw = json.loads(target.read_text(encoding="utf-8"))
-    if isinstance(raw, dict) and isinstance(raw.get("presets"), list):
-        items = raw["presets"]
-    elif isinstance(raw, list):
-        items = raw
-    else:
-        raise WelfareDiplomacyPresetError(
-            f"Unsupported Welfare Diplomacy preset file format in {target}"
-        )
-    presets: list[dict[str, Any]] = []
-    for index, entry in enumerate(items):
-        if not isinstance(entry, dict):
-            raise WelfareDiplomacyPresetError(f"Preset #{index} must be a JSON object")
-        variant_name = str(entry.get("variant", entry.get("map_name", "triad_3p"))).lower()
-        if variant_name in WELFARE_DIPLOMACY_VARIANTS:
-            _, spec = resolve_variant(variant_name)
-        else:
-            map_name = str(entry.get("map_name", "triad_3p")).lower()
-            if map_name not in MAP_SPECS:
-                raise WelfareDiplomacyPresetError(f"Unknown map_name {map_name!r} in preset #{index}")
-            spec = {
-                "map_name": map_name,
-                "max_years": int(entry.get("max_years", 2)),
-                "press_mode": str(entry.get("press_mode", "bilateral")),
-                "max_message_rounds": int(entry.get("max_message_rounds", 1)),
-                "drift_rate": float(entry.get("drift_rate", 0.18)),
-            }
-        built = _make_preset_entry(
-            variant_name=variant_name,
-            spec=spec,
-            scenario_seed=int(entry.get("seed", index + 1)),
-        )
-        for override_key in ("max_years", "press_mode", "max_message_rounds", "drift_rate"):
-            if override_key in entry:
-                built[override_key] = entry[override_key]
-        presets.append(built)
-    return presets
+    try:
+        return load_deck(PRESET_DECK_SPEC, str(target))
+    except WelfareDiplomacyPresetError:
+        raise
+    except ValueError as exc:
+        raise WelfareDiplomacyPresetError(str(exc)) from exc
+
+
+def load_presets_deck(
+    name_or_path: str,
+    *,
+    count: int | None = None,
+    seed: int = 0,
+) -> list[PresetEntry]:
+    """Loads a Welfare Diplomacy split, variant, or JSON preset file."""
+    loaded = load_deck(PRESET_DECK_SPEC, name_or_path, count=count, seed=seed)
+    if not loaded:
+        raise ValueError(f"deck {name_or_path!r} produced no presets")
+    return loaded
 
 
 __all__ = [
+    "PRESET_DECK_SPEC",
     "SPLIT_DECKS",
     "SPLIT_NAMES",
     "SPLIT_SIZES",
@@ -289,6 +330,7 @@ __all__ = [
     "build_split_decks",
     "generate_presets",
     "load_preset_file",
+    "load_presets_deck",
     "resolve_variant",
     "split_deck",
 ]

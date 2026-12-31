@@ -1,27 +1,22 @@
-"""Strict action & order-slate parsers for the Welfare Mini-Diplomacy plugin."""
+"""Strict MILA order-slate parsers for the Welfare Mini-Diplomacy plugin."""
 
 from __future__ import annotations
 
-import json
 import re
-from collections.abc import Mapping, Sequence
-from typing import Any
+from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict
 
-_THINK_RE = re.compile(r"<think>.*?</think>", flags=re.IGNORECASE | re.DOTALL)
-_UNCLOSED_THINK_RE = re.compile(r"<think>.*", flags=re.IGNORECASE | re.DOTALL)
+from counterarc.core.json_parse import (
+    extract_first_json_object,
+    strip_reasoning_blocks,
+)
+
+strip_think_blocks = strip_reasoning_blocks
 
 
 class WelfareParseError(ValueError):
     """Raised when raw model output cannot be parsed into a legal order slate."""
-
-
-def strip_think_blocks(raw: str) -> str:
-    """Removes reasoning tags before strict JSON or MILA order parsing."""
-    text = _THINK_RE.sub("", str(raw or ""))
-    text = _UNCLOSED_THINK_RE.sub("", text)
-    return text.strip()
 
 
 def format_slate_action_id(orders: Sequence[str]) -> str:
@@ -37,7 +32,7 @@ def format_slate_action_id(orders: Sequence[str]) -> str:
 
 
 def parse_slate_action_id(action_id: str) -> tuple[str, ...]:
-    """Decodes a slate ``action_id`` (or semicolon/comma MILA string) into MILA orders."""
+    """Decodes a slate ``action_id`` (or semicolon/newline MILA string) into MILA orders."""
     raw = str(action_id or "").strip()
     if not raw:
         return ("WAIVE",)
@@ -51,7 +46,7 @@ def parse_slate_action_id(action_id: str) -> tuple[str, ...]:
 
 
 class OrderSlateOutput(BaseModel):
-    """Validated Welfare Diplomacy action_id and decoded MILA orders."""
+    """Validated Welfare Diplomacy ``action_id`` and decoded MILA orders."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -59,34 +54,19 @@ class OrderSlateOutput(BaseModel):
     orders: tuple[str, ...]
 
 
-def _extract_json_object(raw: str) -> dict[str, Any] | None:
-    clean = strip_think_blocks(raw)
-    try:
-        parsed = json.loads(clean)
-        if isinstance(parsed, Mapping):
-            return dict(parsed)
-    except Exception:
-        pass
-    start = clean.find("{")
-    end = clean.rfind("}")
-    if start >= 0 and end > start:
-        try:
-            parsed = json.loads(clean[start : end + 1])
-            if isinstance(parsed, Mapping):
-                return dict(parsed)
-        except Exception:
-            pass
-    return None
-
-
 def extract_json_action(content: str | None) -> str | None:
     """Extracts an ``action_id`` or ``orders`` list from JSON output."""
     if not content:
         return None
-    clean = strip_think_blocks(content)
-    match = re.search(r"ANSWER:\s*(\{.*\})", clean, re.DOTALL | re.IGNORECASE)
-    candidate_text = match.group(1).strip() if match else clean
-    obj = _extract_json_object(candidate_text)
+    clean = strip_reasoning_blocks(content)
+    answer_match = re.search(r"ANSWER:\s*", clean, re.IGNORECASE)
+    obj = (
+        extract_first_json_object(clean[answer_match.end() :])
+        if answer_match is not None
+        else None
+    )
+    if obj is None:
+        obj = extract_first_json_object(clean)
     if obj is None:
         return None
     for key in ("action_id", "action", "choice", "slate"):
@@ -108,7 +88,7 @@ def parse_action(
 ) -> OrderSlateOutput:
     """Parses an order slate from JSON or MILA text and validates legality."""
     extracted = extract_json_action(raw)
-    candidate = extracted if extracted is not None else strip_think_blocks(raw)
+    candidate = extracted if extracted is not None else strip_reasoning_blocks(raw)
     if not candidate:
         raise WelfareParseError(f"Empty order output {raw!r}")
 

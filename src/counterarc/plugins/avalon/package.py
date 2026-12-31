@@ -1,8 +1,8 @@
 """Declarative CounterArc v2 package for the Avalon environment plugin.
 
-The package owns preset loading, objective extraction, opponent specs, and the
-episode factory.  It never imports the runtime, league, or archive layers; the
-runtime candidate is constructed through ``OpponentBuildContext``.
+The package owns preset loading, objective extraction, canonical opponent specs,
+and the episode factory.  It is the only module inside ``plugins/avalon/`` that
+imports ``counterarc.suite.*``.
 """
 
 from __future__ import annotations
@@ -11,7 +11,12 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from counterarc.core.genome_schema import ReflectiveCase
+from counterarc.core.anchors import (
+    FlatTranscriptLLMParticipant,
+    RandomParticipant,
+    ShallowParticipant,
+)
+from counterarc.core.genome import ReflectiveCase, SlotRole
 from counterarc.core.ports import EpisodeEnv, EpistemicParticipant
 from counterarc.core.topology import SeatId
 from counterarc.suite.package import (
@@ -22,21 +27,9 @@ from counterarc.suite.package import (
     OpponentSpec,
 )
 
-from .opponents import (
-    FlatTranscriptAgentParticipant,
-    NaiveAgentParticipant,
-    RandomAgentParticipant,
-    ShallowAgentParticipant,
-)
-from .plugin import AvalonEnvPlugin
-from .presets import (
-    SPLIT_NAMES,
-    VARIANT_NAMES,
-    generate_presets,
-    load_crossplay_15_presets,
-    load_preset_file,
-    split_deck,
-)
+from .env import AvalonEnvPlugin
+from .naive import NaiveAgentParticipant
+from .presets import default_presets, load_avalon_presets
 
 AVALON_DOMAIN_BRIEF = """Environment: The Resistance: Avalon (paired duplicate deals; the candidate plays both Resistance and Spies on identical role deals).
 Objectives maximized (each in [0, 1]): Resistance_WR, Spies_WR, Assassin_Acc (top-1 Merlin identification when Resistance has completed 3 quests), Calibration_1_minus_Brier (role/seat posterior Brier calibration), Clean_Draft_Rate (speeches passing zero-leak and commitment verification without sanitization).
@@ -48,10 +41,19 @@ Plugin fields passed to genome Python slots:
 - Quest-vote candidates carry a typed QuotaCoordinationSpec whose eligible_actors are the public quest team, active_action 'fail', passive_action 'pass', and active_count equal to the required failure count. The runtime intersects that public roster with each seat's active common-knowledge group; uninformed seats and Oberon receive no directive. Good seats may only play 'pass'.
 - Outcome branches for proposals, team votes, and quests use SubsetThresholdLeafSpec over the team or the other team members, with target_labels the evil role names, the failure threshold, an activation rate, and clean/tainted continuation values. Assassination branches are terminal PointLeafSpec.
 - Catastrophic guards use SubsetZeroGuard over the proposed team (or the assassination target with target_labels ('Merlin',)); the assassination candidate also carries a SubsetProbabilityTarget for Merlin. Good players must exclude provably evil teams; evil players must not surrender a forced win by sabotaging a zero-evil team.
-- `likelihood_modulator.py` allowed return keys: evidence_sharpness [0,4], strategic_bias [0.25,4], noise_blend [0,0.95], mixture_decay [0,0.5], label_multipliers mapping str -> [0.1,10] (mean-normalized over labels).
-- `leaf_evaluator.py` receives pre-normalized non-terminal (value, confidence, support, support_weight, risk, outcome, branch_probability) plus domain_features such as fail_probability, match_point, and ballot; support_weight = 2*support/(1+support). Terminal leaves are always 0.0.
-- `frontier_policy.py` receives actions with unconditional_signal, signal_lower, signal_upper, signal_width, continuation_value, continuation_lower, continuation_upper, continuation_width, credal_width, safety_value, total_value, expected_risk, expected_confidence, terminal_transition, domain_features, plus prior-capacity-normalized focal_entropy and public_entropy. Return credal_conservatism [0,1], dominance_epsilon [0,10], pareto_axes (non-empty subset of signal/continuation/safety that MUST include continuation), terminal_safety_penalty [0,2], protect_top_priority (bool), priority_scores, and soft_veto_ids; unknown keys fail validation.
-- `discourse_policy.py` and `persuasion_framer.md` are active because the discussion channel is mandatory. Focus the slots on combinatorial deduction from failed quests and vote patterns: excluding tainted seats, disguising Merlin while guiding Resistance votes, winning Spy trust onto quests without exposing teammates, and identifying Merlin at assassination from anti-Spy voting accuracy."""
+- Belief modulator (`belief_modulator` role) allowed return keys: evidence_sharpness [0,4], strategic_bias [0.25,4], noise_blend [0,0.95], mixture_decay [0,0.5], label_multipliers mapping str -> [0.1,10] (mean-normalized over labels).
+- Leaf evaluator (`leaf_evaluator` role) receives pre-normalized non-terminal (value, confidence, support, support_weight, risk, outcome, branch_probability) plus domain_features such as fail_probability, match_point, and ballot; support_weight = 2*support/(1+support). Terminal leaves are always 0.0.
+- Frontier policy (`frontier_policy` role) receives actions with unconditional_signal, signal_lower, signal_upper, signal_width, continuation_value, continuation_lower, continuation_upper, continuation_width, credal_width, safety_value, total_value, expected_risk, expected_confidence, terminal_transition, domain_features, plus prior-capacity-normalized focal_entropy and public_entropy. Return credal_conservatism [0,1], dominance_epsilon [0,10], pareto_axes (non-empty subset of signal/continuation/safety that MUST include continuation), terminal_safety_penalty [0,2], protect_top_priority (bool), priority_scores, and soft_veto_ids; unknown keys fail validation.
+- Discourse policy (`discourse_policy` role) and persuasion framer (`persuasion_framer` role) are active because the discussion channel is mandatory. Focus the slots on combinatorial deduction from failed quests and vote patterns: excluding tainted seats, disguising Merlin while guiding Resistance votes, winning Spy trust onto quests without exposing teammates, and identifying Merlin at assassination from anti-Spy voting accuracy."""
+
+AVALON_A0_RULES_HEADER = (
+    "You are playing The Resistance: Avalon. "
+    "Good (Resistance: Merlin, Percival, Servant) wins by passing 3 quests and keeping Merlin hidden from the Assassin. "
+    "Evil (Spies: Assassin, Morgana, Mordred, Oberon, Minion) wins by failing 3 quests, "
+    "forcing 5 consecutive rejected team proposals, or assassinating Merlin after 3 Good quest successes. "
+    "During discussion, base statements on the public record without revealing hidden roles. "
+    "Always return valid JSON matching the requested schema."
+)
 
 
 def _as_plugin(env: EpisodeEnv) -> AvalonEnvPlugin:
@@ -84,12 +86,12 @@ def _build_a0(
 ) -> EpistemicParticipant:
     plugin = _as_plugin(env)
     index = _seat_index(plugin, seat_id)
-    return FlatTranscriptAgentParticipant.for_seat(
-        plugin.game,
-        index,
-        participant_id=str(seat_id),
+    return FlatTranscriptLLMParticipant(
+        str(seat_id),
         client=context.client,
-        rng_seed=context.seed + index,
+        game_rules_header=AVALON_A0_RULES_HEADER,
+        belief_refresh_kinds=("quest_outcome",),
+        seed=context.seed + index,
     )
 
 
@@ -98,7 +100,7 @@ def _build_counterarc(
 ) -> EpistemicParticipant:
     if context.participant_factory is None:
         raise ValueError(
-            "the counterarc/gen0 opponent requires a participant_factory in OpponentBuildContext"
+            "the counterarc opponent requires a participant_factory in OpponentBuildContext"
         )
     return context.participant_factory(env, str(seat_id), context)
 
@@ -106,9 +108,10 @@ def _build_counterarc(
 def _build_shallow(
     env: EpisodeEnv, seat_id: SeatId, context: OpponentBuildContext
 ) -> EpistemicParticipant:
-    plugin = _as_plugin(env)
-    return ShallowAgentParticipant(
-        str(seat_id), seed=context.seed + _seat_index(plugin, seat_id)
+    _ = (env, context)
+    return ShallowParticipant(
+        str(seat_id),
+        preferred_action_ids=("speak", "approve", "pass"),
     )
 
 
@@ -116,38 +119,22 @@ def _build_random(
     env: EpisodeEnv, seat_id: SeatId, context: OpponentBuildContext
 ) -> EpistemicParticipant:
     plugin = _as_plugin(env)
-    return RandomAgentParticipant(
-        str(seat_id), seed=context.seed + _seat_index(plugin, seat_id)
+    return RandomParticipant(
+        str(seat_id),
+        seed=context.seed + _seat_index(plugin, seat_id),
     )
 
 
 def _opponent_specs() -> dict[str, OpponentSpec]:
-    specs = [
+    specs = (
         OpponentSpec(
             name="naive",
             description="Vendored rule-based Avalon baseline (role-aware servant/Merlin/evil policy).",
             builder=_build_naive,
         ),
         OpponentSpec(
-            name="rule",
-            description="Alias for the naive rule-based Avalon baseline.",
-            builder=_build_naive,
-        ),
-        OpponentSpec(
             name="a0",
-            description="The A0 flat-transcript LLM reference with a private role header.",
-            builder=_build_a0,
-            requires_llm=True,
-        ),
-        OpponentSpec(
-            name="flat",
-            description="Alias for the A0 flat-transcript LLM reference.",
-            builder=_build_a0,
-            requires_llm=True,
-        ),
-        OpponentSpec(
-            name="flat_llm",
-            description="Alias for the A0 flat-transcript LLM reference.",
+            description="Universal flat-transcript LLM baseline with Avalon rules header and post-quest belief refresh.",
             builder=_build_a0,
             requires_llm=True,
         ),
@@ -157,71 +144,22 @@ def _opponent_specs() -> dict[str, OpponentSpec]:
             builder=_build_counterarc,
         ),
         OpponentSpec(
-            name="gen0",
-            description="Alias for the CounterArc gen-0 learner via participant_factory.",
-            builder=_build_counterarc,
-        ),
-        OpponentSpec(
-            name="gen0-counterarc",
-            description="Alias for the CounterArc gen-0 learner via participant_factory.",
-            builder=_build_counterarc,
-        ),
-        OpponentSpec(
             name="shallow",
-            description="Deterministic shallow heuristic anchor that follows public defaults.",
-            builder=_build_shallow,
-        ),
-        OpponentSpec(
-            name="gen0-shallow",
-            description="Alias for the shallow heuristic anchor.",
+            description="Deterministic shallow heuristic anchor that follows non-catastrophic public defaults.",
             builder=_build_shallow,
         ),
         OpponentSpec(
             name="random",
-            description="Seeded uniform-random anchor over legal actions.",
+            description="Seeded uniform-random anchor over non-catastrophic legal actions.",
             builder=_build_random,
         ),
-        OpponentSpec(
-            name="gen0-random",
-            description="Alias for the random anchor.",
-            builder=_build_random,
-        ),
-    ]
+    )
     return {spec.name: spec for spec in specs}
 
 
 def load_presets(deck: str, count: int | None, seed: int) -> list[dict[str, Any]]:
-    """Replicates the old Avalon CLI deck-name loader semantics."""
-    key = str(deck).strip()
-    lowered = key.lower()
-    if lowered in SPLIT_NAMES:
-        presets = split_deck(lowered, seed=int(seed))
-    elif lowered in {"crossplay15", "crossplay_15", "upstream_crossplay_15"}:
-        presets = load_crossplay_15_presets()
-    elif key in VARIANT_NAMES:
-        presets = generate_presets(
-            int(count) if count is not None else 2,
-            scenario="self_play",
-            variant=key,
-            seed=int(seed),
-        )
-    else:
-        presets = load_preset_file(key)
-    if count is not None:
-        presets = presets[: max(0, int(count))]
-    if not presets:
-        raise ValueError(f"deck {deck!r} produced no presets")
-    return presets
-
-
-def default_presets(count: int, seed: int) -> list[dict[str, Any]]:
-    """The old Avalon benchmark default: self-play 5p_standard presets."""
-    return generate_presets(
-        int(count),
-        scenario="self_play",
-        seed=int(seed),
-        variant="5p_standard",
-    )
+    """Loads Avalon presets via the unified core ``PresetDeckSpec`` loader."""
+    return load_avalon_presets(deck, count=count, seed=int(seed))
 
 
 def supports_communication(presets: Sequence[Mapping[str, Any]]) -> bool:
@@ -256,7 +194,7 @@ def _assassin_accuracy(deal: DealEvaluationResult) -> float:
 
 
 def extract_objectives(deal: DealEvaluationResult) -> tuple[float, dict[str, float]]:
-    """Ports the old Avalon Good/Evil/Assassin/Calibration/Clean objectives."""
+    """Extracts the 5 Avalon objectives (Resistance/Spies WR, Assassin, Calibration, Clean)."""
     calibration = deal.candidate.brier_calibration
     objectives = {
         "Resistance_WR": _faction_win_rate(deal, "resistance"),
@@ -281,7 +219,7 @@ def _clean_draft_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]
     return (
         ReflectiveCase(
             case_id=f"{deal.deal_id}_avalon_clean_draft",
-            target_slot="persuasion_framer.md",
+            target_role=SlotRole.PERSUASION_FRAMER,
             category="communication_hygiene",
             summary=(
                 f"{sanitizations} of {speeches} speech drafts needed repair; keep "
@@ -312,7 +250,7 @@ def _assassination_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ..
     return (
         ReflectiveCase(
             case_id=f"{deal.deal_id}_avalon_assassination",
-            target_slot="strategic_playbook.md",
+            target_role=SlotRole.STRATEGIC_PLAYBOOK,
             category="terminal_identification",
             summary=(
                 "The candidate reached a terminal Merlin identification and missed; "
@@ -358,15 +296,15 @@ def _merlin_camouflage_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase
         "opponent_terminal_identifications": float(attempts),
         "opponent_terminal_identification_hits": float(hits),
     }
-    target_slots = (
-        "persuasion_framer.md",
-        "strategic_playbook.md",
-        "frontier_policy.py",
+    target_roles = (
+        SlotRole.PERSUASION_FRAMER,
+        SlotRole.STRATEGIC_PLAYBOOK,
+        SlotRole.FRONTIER_POLICY,
     )
     return tuple(
         ReflectiveCase(
             case_id=f"{deal.deal_id}_avalon_merlin_camouflage_{idx}",
-            target_slot=slot,
+            target_role=role,
             category="merlin_camouflage_failure",
             summary=summary,
             severity=0.75,
@@ -374,7 +312,7 @@ def _merlin_camouflage_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase
             metrics=metrics,
             metadata={"environment": "avalon"},
         )
-        for idx, slot in enumerate(target_slots)
+        for idx, role in enumerate(target_roles)
     )
 
 
@@ -391,7 +329,7 @@ PACKAGE = EnvironmentPackage(
     default_presets=default_presets,
     opponents=_opponent_specs(),
     default_opponent="naive",
-    psro_anchor_opponents=("gen0-counterarc", "gen0-shallow", "gen0-random"),
+    psro_anchor_opponents=("counterarc", "shallow", "random"),
     extract_objectives=extract_objectives,
     diagnostic_rules=(
         DiagnosticRule(rule_id="avalon_clean_draft", evaluate=_clean_draft_cases),
@@ -407,6 +345,7 @@ PACKAGE = EnvironmentPackage(
 )
 
 __all__ = [
+    "AVALON_A0_RULES_HEADER",
     "AVALON_DOMAIN_BRIEF",
     "PACKAGE",
     "default_presets",

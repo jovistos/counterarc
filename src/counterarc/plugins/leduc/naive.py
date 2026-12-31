@@ -23,56 +23,26 @@
 #   Commit:     d7d0a957baf4cc7225a50522adb0164bf130a9d0
 #   Upstream file: rlcard/models/leducholdem_rule_models.py
 #     - LeducHoldemRuleAgentV1 (aggressive raise > call > check > fold)
-#     - LeducHoldemRuleAgentV2 (note: upstream V2 checks hand[0] == 'K' even
-#       though Card.get_index() returns suit+rank like 'SK'; corrected here to
-#       check rank index hand[1] and upgraded with POV-strict pot-odds logic).
+#     - LeducHoldemRuleAgentV2 (corrected rank indexing + POV-strict pot-odds)
 #   Paper: Zha et al. (2019), "RLCard: A Toolkit for Reinforcement Learning in
 #          Card Games." arXiv:1910.04376.
 
-"""Self-contained Leduc Hold'em v2 anchors for external cross-play.
-
-* ``NaiveLeducOpponent`` / ``NaiveLeducParticipant`` provide deterministic
-  offline baselines:
-  - ``style="pot_odds"`` (default): POV-strict exact combinatorics equity vs
-    pot odds, never folding when ``check`` is legal.
-  - ``style="rlcard_v1"``: exact upstream ``LeducHoldemRuleAgentV1``.
-* ``FlatTranscriptLeducOpponent`` / ``FlatTranscriptLeducParticipant`` (``A0``)
-  wrap a flat rolling transcript LLM prompt without CounterArc's belief engine.
-* ``CFRLeducOpponent`` / ``CFRLeducParticipant`` sample the exact tabular
-  CFR+ Nash equilibrium.
-* ``SimpleLeducParticipant`` (``shallow`` / ``random``) are lightweight
-  deterministic anchors.
-
-Every participant implements the v2 ``EpistemicParticipant`` protocol through
-``BaseParticipantMixin`` and emits a typed utterance on communication stages.
-"""
+"""Domain-specific offline Leduc Hold'em opponents (pot-odds, RLCard V1, CFR+)."""
 
 from __future__ import annotations
 
-import json
 import random
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from counterarc.core.channels import StageSpec, TurnDecision, UtteranceSubmission
 from counterarc.core.epistemic_ir import ActionCandidate, ObservationEvent
-from counterarc.core.llm import LLMClient
 from counterarc.core.ports import BaseParticipantMixin, TurnContext
 
 from .cfr import get_solved_cfr, leduc_infoset_key
 from .engine import Card
-from .plugin import pov_showdown_equity
-from .sanitizer import LeducDraftSanitizer, render_safe_table_talk
-from .schemas import LeducParseError, parse_action
-
-_SYSTEM_BASE = (
-    "You are playing 2-player Leduc Hold'em Poker. The deck has 6 cards: "
-    "J, Q, K of Spades and Hearts. Each player receives 1 private hole card. "
-    "Round 0 has blinds (SB=1, BB=2) and raise size 2; Round 1 reveals 1 public "
-    "community card and doubles raise size to 4 (max 2 raises per round). "
-    "Matching the public card rank makes a pair and beats any high card; "
-    "otherwise K > Q > J, and ties split the pot."
-)
+from .epistemics import pov_showdown_equity
+from .sanitizer import render_safe_table_talk
 
 
 def _is_communication_stage(stage: StageSpec) -> bool:
@@ -161,7 +131,7 @@ class NaiveLeducOpponent:
             return legal[0]
 
         card = Card.from_index(hole_card)
-        rank = card.rank  # Explicitly index rank (hand[1] in RLCard suit+rank index).
+        rank = card.rank
         pub_rank = Card.from_index(public_card).rank if public_card is not None else None
         eq = pov_showdown_equity(card.get_index(), public_card)
         pot_odds = float(to_call) / float(pot + to_call) if to_call > 0 else 0.0
@@ -253,191 +223,29 @@ class NaiveLeducParticipant(BaseParticipantMixin):
         )
 
 
-class FlatTranscriptLeducOpponent:
-    """Flat-prompt LLM baseline (``A0``) without CounterArc belief tracking."""
+class RLCardV1Participant(NaiveLeducParticipant):
+    """Exact upstream ``LeducHoldemRuleAgentV1`` participant adapter."""
 
-    def __init__(
-        self,
-        *,
-        client: Any,
-        rng_seed: int = 0,
-    ) -> None:
-        self.client = client
-        self._fallback = NaiveLeducOpponent(style="pot_odds", rng_seed=rng_seed)
-        self.transcript: list[str] = []
-
-    def _client_is_stub(self) -> bool:
-        client = self.client
-        if client is None:
-            return True
-        if isinstance(client, LLMClient):
-            return bool(client.is_stub) and client.stub_responder is None
-        return False
-
-    def observe_summary(self, summary: str) -> None:
-        clean = str(summary or "").strip()
-        if clean:
-            self.transcript.append(clean)
-            if len(self.transcript) > 40:
-                del self.transcript[: len(self.transcript) - 40]
-
-    def choose_action(
-        self,
-        legal_actions: Sequence[str],
-        *,
-        hole_card: str | None,
-        public_card: str | None,
-        round_idx: int,
-        pot: int,
-        to_call: int,
-        raise_amount: int,
-    ) -> str:
-        if self._client_is_stub():
-            return self._fallback.choose_action(
-                legal_actions,
-                hole_card=hole_card,
-                public_card=public_card,
-                pot=pot,
-                to_call=to_call,
-            )
-        history_block = "\n".join(self.transcript[-16:]) or "(none yet)"
-        pub_str = public_card if public_card is not None else "none yet"
-        prompt = (
-            f"Round {round_idx}. Your private hole card: {hole_card}.\n"
-            f"Public card: {pub_str}. Pot: {pot}, to_call: {to_call}, raise_amount: {raise_amount}.\n"
-            f"Recent public log:\n{history_block}\n"
-            f"Legal actions: {', '.join(legal_actions)}.\n"
-            'Return strict JSON: {"action_id": "..."}.'
+    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
+        super().__init__(
+            str(participant_id),
+            NaiveLeducOpponent(style="rlcard_v1", rng_seed=rng_seed),
         )
-        try:
-            with self.client.stage("a0_leduc"):
-                raw, _usage = self.client.call_json_api(
-                    prompt, system_prompt=_SYSTEM_BASE, temperature=0.0
-                )
-            return parse_action(raw, legal_actions=legal_actions).action
-        except (LeducParseError, Exception):  # noqa: BLE001 - safe fallback
-            return self._fallback.choose_action(
-                legal_actions,
-                hole_card=hole_card,
-                public_card=public_card,
-                pot=pot,
-                to_call=to_call,
-            )
-
-    def generate_table_talk(
-        self,
-        *,
-        hole_card: str | None,
-        public_card: str | None,
-        round_idx: int,
-        step: int,
-    ) -> str:
-        if self._client_is_stub():
-            return render_safe_table_talk(turn=round_idx * 5 + step)
-        sanitizer = LeducDraftSanitizer(secret_card=hole_card, turn=round_idx * 5 + step)
-        prompt = (
-            f"Round {round_idx} table talk. Public card: {public_card or 'none'}.\n"
-            "Write one short natural sentence of poker table talk without revealing your hole card.\n"
-            'Return strict JSON: {"speech": "..."}.'
-        )
-        try:
-            with self.client.stage("a0_leduc_talk"):
-                raw, _usage = self.client.call_json_api(
-                    prompt, system_prompt=_SYSTEM_BASE, temperature=0.4
-                )
-            parsed = json.loads(raw) if isinstance(raw, str) else {}
-            speech = str(parsed.get("speech", "")).strip() if isinstance(parsed, Mapping) else ""
-            return sanitizer.sanitize_unconditional(speech)
-        except Exception:  # noqa: BLE001 - safe fallback
-            return render_safe_table_talk(turn=round_idx * 5 + step)
-
-
-class FlatTranscriptLeducParticipant(BaseParticipantMixin):
-    """v2 ``EpistemicParticipant`` adapter for the ``A0`` Leduc LLM baseline."""
-
-    def __init__(
-        self,
-        participant_id: str,
-        opponent: FlatTranscriptLeducOpponent,
-    ) -> None:
-        self.participant_id = str(participant_id)
-        self.opponent = opponent
-        self._hole_card: str | None = None
-        self._public_card: str | None = None
 
     @classmethod
     def for_seat(
         cls,
         seat_id: str,
         *,
-        client: Any | None = None,
+        style: str = "rlcard_v1",
         rng_seed: int = 0,
-    ) -> FlatTranscriptLeducParticipant:
-        return cls(
-            str(seat_id),
-            FlatTranscriptLeducOpponent(client=client, rng_seed=rng_seed),
-        )
-
-    def observe(self, events: Sequence[ObservationEvent]) -> None:
-        for event in events:
-            if event.scope == "public" and event.summary:
-                self.opponent.observe_summary(str(event.summary))
-            kind = str(event.kind)
-            metadata = event.metadata
-            if kind == "private_hole_card" and isinstance(metadata.get("card"), str):
-                self._hole_card = str(metadata["card"])
-            elif kind == "public_card_reveal" and isinstance(
-                metadata.get("public_card"), str
-            ):
-                self._public_card = str(metadata["public_card"])
-
-    def decide(
-        self,
-        stage: StageSpec,
-        legal_actions: Sequence[ActionCandidate],
-        *,
-        context: TurnContext,
-    ) -> TurnDecision:
-        round_idx = _round_idx(stage)
-        if _is_communication_stage(stage):
-            speech = self.opponent.generate_table_talk(
-                hole_card=self._hole_card,
-                public_card=self._public_card,
-                round_idx=round_idx,
-                step=int(stage.step),
-            )
-            speech = _sanitize_text(context, speech)
-            return _speech_decision(self.participant_id, stage, legal_actions, speech)
-        legal_ids = [str(candidate.action_id) for candidate in legal_actions]
-        pub = stage.domain_context.get("public_card", self._public_card)
-        chosen = self.opponent.choose_action(
-            legal_ids,
-            hole_card=self._hole_card,
-            public_card=str(pub) if pub is not None else None,
-            round_idx=round_idx,
-            pot=int(stage.domain_context.get("pot", 3)),
-            to_call=int(stage.domain_context.get("to_call", 0)),
-            raise_amount=int(stage.domain_context.get("raise_amount", 2)),
-        )
-        return TurnDecision(
-            actor_id=self.participant_id,
-            stage_id=stage.stage_id,
-            action_id=chosen,
-            metadata={"action": chosen},
-        )
-
-
-A0LeducOpponent = FlatTranscriptLeducOpponent
-A0LeducParticipant = FlatTranscriptLeducParticipant
+    ) -> RLCardV1Participant:
+        _ = style
+        return cls(str(seat_id), rng_seed=rng_seed)
 
 
 class CFRLeducOpponent:
-    """Exact tabular CFR+ Nash equilibrium opponent for 2-player Leduc Hold'em.
-
-    Tracks the canonical betting infoset strictly from public observations and
-    its own hole card, sampling actions from the solved CFR+ average strategy
-    so the policy is unexploitable (NashConv < 2 mbb/hand on standard rules).
-    """
+    """Exact tabular CFR+ Nash equilibrium opponent for 2-player Leduc Hold'em."""
 
     def __init__(
         self,
@@ -496,7 +304,7 @@ class CFRLeducOpponent:
             public_rank=pub_rank,
             round_actions=round_actions,
         )
-        return self._ensure_solver().action_probs(key, legal_actions)
+        return dict(self._ensure_solver().action_probs(key, legal_actions))
 
     def choose_action(
         self,
@@ -528,7 +336,7 @@ class CFRLeducOpponent:
         return legal[-1]
 
 
-class CFRLeducParticipant(BaseParticipantMixin):
+class CFRPlusLeducParticipant(BaseParticipantMixin):
     """v2 ``EpistemicParticipant`` adapter wrapping :class:`CFRLeducOpponent`."""
 
     def __init__(
@@ -554,7 +362,7 @@ class CFRLeducParticipant(BaseParticipantMixin):
         allowed_raise_num: int = 2,
         iterations: int = 1200,
         rng_seed: int = 0,
-    ) -> CFRLeducParticipant:
+    ) -> CFRPlusLeducParticipant:
         return cls(
             str(seat_id),
             CFRLeducOpponent(
@@ -631,78 +439,13 @@ class CFRLeducParticipant(BaseParticipantMixin):
         )
 
 
-class SimpleLeducParticipant(BaseParticipantMixin):
-    """Lightweight deterministic anchor used by ``shallow`` and ``random``."""
-
-    def __init__(
-        self,
-        participant_id: str,
-        *,
-        kind: str = "shallow",
-        rng_seed: int = 0,
-    ) -> None:
-        clean_kind = str(kind).strip().lower()
-        if clean_kind not in {"shallow", "random"}:
-            raise ValueError(
-                f"Unknown SimpleLeducParticipant kind {kind!r}; expected 'shallow' or 'random'"
-            )
-        self.participant_id = str(participant_id)
-        self.kind = clean_kind
-        self.seed = int(rng_seed)
-        self.transcript: list[str] = []
-
-    def observe(self, events: Sequence[ObservationEvent]) -> None:
-        for event in events:
-            if event.scope == "public" and event.summary:
-                self.transcript.append(str(event.summary))
-
-    def decide(
-        self,
-        stage: StageSpec,
-        legal_actions: Sequence[ActionCandidate],
-        *,
-        context: TurnContext,
-    ) -> TurnDecision:
-        if _is_communication_stage(stage):
-            text = _sanitize_text(context, _safe_speech(stage))
-            return _speech_decision(self.participant_id, stage, legal_actions, text)
-        ids = [str(candidate.action_id) for candidate in legal_actions]
-        if self.kind == "random":
-            rng = random.Random(self.seed + len(self.transcript) + len(stage.stage_id))
-            action_id = rng.choice(ids) if ids else ""
-        else:
-            action_id = "check" if "check" in ids else ("call" if "call" in ids else ids[0])
-        return TurnDecision(
-            actor_id=self.participant_id,
-            stage_id=stage.stage_id,
-            action_id=action_id,
-        )
-
-
-class ShallowLeducParticipant(SimpleLeducParticipant):
-    """Deterministic check-or-call anchor."""
-
-    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
-        super().__init__(participant_id, kind="shallow", rng_seed=rng_seed)
-
-
-class RandomLeducParticipant(SimpleLeducParticipant):
-    """Deterministic pseudo-random legal-action anchor."""
-
-    def __init__(self, participant_id: str, *, rng_seed: int = 0) -> None:
-        super().__init__(participant_id, kind="random", rng_seed=rng_seed)
-
+CFRLeducParticipant = CFRPlusLeducParticipant
 
 __all__ = [
-    "A0LeducOpponent",
-    "A0LeducParticipant",
     "CFRLeducOpponent",
     "CFRLeducParticipant",
-    "FlatTranscriptLeducOpponent",
-    "FlatTranscriptLeducParticipant",
+    "CFRPlusLeducParticipant",
     "NaiveLeducOpponent",
     "NaiveLeducParticipant",
-    "RandomLeducParticipant",
-    "ShallowLeducParticipant",
-    "SimpleLeducParticipant",
+    "RLCardV1Participant",
 ]

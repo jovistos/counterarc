@@ -6,7 +6,12 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from counterarc.core.genome_schema import ReflectiveCase
+from counterarc.core.anchors import (
+    FlatTranscriptLLMParticipant,
+    RandomParticipant,
+    ShallowParticipant,
+)
+from counterarc.core.genome import ReflectiveCase, SlotRole
 from counterarc.core.llm import LLMClient
 from counterarc.suite.package import (
     DealEvaluationResult,
@@ -16,51 +21,27 @@ from counterarc.suite.package import (
     OpponentSpec,
 )
 
-from .opponents import (
-    FlatTranscriptDecryptoParticipant,
-    NaiveDecryptoParticipant,
-    RandomDecryptoParticipant,
-    ShallowDecryptoParticipant,
-)
-from .plugin import DECRYPTO_DOMAIN_BRIEF, DecryptoEnvPlugin
-from .presets import (
-    SPLIT_NAMES,
-    VARIANT_NAMES,
-    generate_presets,
-    load_preset_file,
-    split_deck,
+from .env import DECRYPTO_DOMAIN_BRIEF, DecryptoEnvPlugin
+from .naive import NaiveDecryptoParticipant
+from .presets import default_presets, load_presets
+
+_DECRYPTO_A0_RULES_HEADER = (
+    "You are playing Decrypto. Three seats form two teams: Encoder and Decoder "
+    "share four secret keywords numbered 1 to 4; Interceptor does not know the "
+    "keywords. Each round, Encoder receives a unique 3-digit code (digits 1-4, "
+    "no repeats) and transmits three concise 1-2 word clues in exact code order; "
+    "Decoder and Interceptor then simultaneously guess the code. Interceptor wins "
+    "on 2 Interceptions or 2 Miscommunications; Encoder and Decoder win by "
+    "surviving all rounds. Always reply with a JSON object containing "
+    '"action_id" (one of the legal action_ids); when encoding on a communication '
+    'stage, also include "utterance" containing three 1-2 word clues in exact '
+    'code order (e.g. "My clues are alpha, beta, and gamma.") without revealing '
+    "any secret keyword or digit."
 )
 
 
 def _env_factory(preset: Mapping[str, Any], seed: int) -> DecryptoEnvPlugin:
     return DecryptoEnvPlugin(preset, seed=int(seed))
-
-
-def load_presets(
-    deck: str, count: int | None = None, seed: int = 0
-) -> list[dict[str, Any]]:
-    """Replicates the old CLI ``load_presets`` semantics for Decrypto."""
-    key = str(deck).strip()
-    lowered = key.lower()
-    if lowered in SPLIT_NAMES:
-        presets = split_deck(lowered, seed=int(seed))
-    elif key in VARIANT_NAMES:
-        presets = generate_presets(
-            count if count is not None and int(count) > 0 else 2,
-            variant=key,
-            seed=int(seed),
-        )
-    else:
-        presets = load_preset_file(key)
-    if count is not None:
-        presets = presets[: max(0, int(count))]
-    if not presets:
-        raise ValueError(f"deck {deck!r} produced no presets")
-    return presets
-
-
-def default_presets(count: int = 2, seed: int = 0) -> list[dict[str, Any]]:
-    return generate_presets(int(count), variant="standard_8t", seed=int(seed))
 
 
 def _supports_communication(presets: Sequence[Mapping[str, Any]]) -> bool:
@@ -88,23 +69,23 @@ def _naive_builder(env: Any, seat_id: str, context: OpponentBuildContext) -> Any
 
 def _a0_builder(env: Any, seat_id: str, context: OpponentBuildContext) -> Any:
     client = context.client if context.client is not None else LLMClient(provider="stub")
-    return FlatTranscriptDecryptoParticipant.for_seat(
-        env,
+    return FlatTranscriptLLMParticipant(
         str(seat_id),
         client=client,
-        rng_seed=int(context.seed) + _seat_index(env, seat_id),
+        game_rules_header=_DECRYPTO_A0_RULES_HEADER,
+        seed=int(context.seed) + _seat_index(env, seat_id),
     )
 
 
 def _shallow_builder(env: Any, seat_id: str, context: OpponentBuildContext) -> Any:
-    return ShallowDecryptoParticipant(
-        str(seat_id), seed=int(context.seed) + _seat_index(env, seat_id)
-    )
+    _ = (env, context)
+    return ShallowParticipant(str(seat_id))
 
 
 def _random_builder(env: Any, seat_id: str, context: OpponentBuildContext) -> Any:
-    return RandomDecryptoParticipant(
-        str(seat_id), seed=int(context.seed) + _seat_index(env, seat_id)
+    return RandomParticipant(
+        str(seat_id),
+        seed=int(context.seed) + _seat_index(env, seat_id),
     )
 
 
@@ -112,7 +93,7 @@ def _counterarc_builder(env: Any, seat_id: str, context: OpponentBuildContext) -
     factory = context.participant_factory
     if factory is None:
         raise RuntimeError(
-            "counterarc/gen0 requires OpponentBuildContext.participant_factory"
+            "counterarc requires OpponentBuildContext.participant_factory"
         )
     return factory(env, str(seat_id), context)
 
@@ -198,12 +179,12 @@ def _fitness_score(
     deal: DealEvaluationResult, objectives: Mapping[str, float]
 ) -> float:
     """Smooth stealth-aware scalar fitness ported from the v1 experiment."""
-    good_rotation = _rotation_with_candidate_seat(deal, "decoder")
+    encryptor_rotation = _rotation_with_candidate_seat(deal, "decoder")
     enc_intercepted = 0
     dec_rounds = 0
-    if good_rotation is not None:
-        encoder_outcome = good_rotation.record.seat_outcomes.get("encoder")
-        decoder_outcome = good_rotation.record.seat_outcomes.get("decoder")
+    if encryptor_rotation is not None:
+        encoder_outcome = encryptor_rotation.record.seat_outcomes.get("encoder")
+        decoder_outcome = encryptor_rotation.record.seat_outcomes.get("decoder")
         if encoder_outcome is not None:
             enc_intercepted = int(encoder_outcome.counters.get("times_intercepted", 0))
         if decoder_outcome is not None:
@@ -296,7 +277,7 @@ def _loss_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
             cases.append(
                 ReflectiveCase(
                     case_id=f"{variant}_{label}_encryptor_loss",
-                    target_slot="strategic_playbook.md",
+                    target_role=SlotRole.STRATEGIC_PLAYBOOK,
                     category="encryptor_match_loss",
                     summary=summary,
                     step=0,
@@ -313,7 +294,7 @@ def _loss_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
             cases.append(
                 ReflectiveCase(
                     case_id=f"{variant}_{label}_interceptor_loss",
-                    target_slot="strategic_playbook.md",
+                    target_role=SlotRole.STRATEGIC_PLAYBOOK,
                     category="interceptor_match_loss",
                     summary=(
                         f"Candidate Interceptor failed to secure two interceptions on {variant}: "
@@ -332,13 +313,13 @@ def _process_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
     cases: list[ReflectiveCase] = []
     counters = deal.candidate.counters
     variant = str(deal.preset.get("variant", "decrypto"))
-    for index, (key, slot, category) in enumerate(
+    for index, (key, role, category) in enumerate(
         (
-            ("keyword_leaks_prevented", "persuasion_framer.md", "keyword_leak"),
-            ("invalid_hint_fallbacks", "persuasion_framer.md", "malformed_hint_format"),
-            ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
-            ("times_intercepted", "persuasion_framer.md", "encoder_intercepted"),
-            ("miscommunications", "strategic_playbook.md", "decoder_miscommunication"),
+            ("keyword_leaks_prevented", SlotRole.PERSUASION_FRAMER, "keyword_leak"),
+            ("invalid_hint_fallbacks", SlotRole.PERSUASION_FRAMER, "malformed_hint_format"),
+            ("verification_sanitizations", SlotRole.PERSUASION_FRAMER, "verification_sanitization"),
+            ("times_intercepted", SlotRole.PERSUASION_FRAMER, "encoder_intercepted"),
+            ("miscommunications", SlotRole.STRATEGIC_PLAYBOOK, "decoder_miscommunication"),
         )
     ):
         count = int(counters.get(key, 0))
@@ -347,7 +328,7 @@ def _process_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_{key}_{index}",
-                target_slot=slot,
+                target_role=role,
                 category=category,
                 summary=f"Candidate produced {count} {key.replace('_', ' ')} event(s).",
                 step=0,
@@ -361,7 +342,7 @@ def _process_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
         cases.append(
             ReflectiveCase(
                 case_id=f"calibration_{variant}",
-                target_slot="likelihood_modulator.py",
+                target_role=SlotRole.BELIEF_MODULATOR,
                 category="calibration_error",
                 summary=f"Code posterior calibration {calibration:.3f} fell below 0.70.",
                 step=0,
@@ -373,26 +354,11 @@ def _process_cases(deal: DealEvaluationResult) -> list[ReflectiveCase]:
     return cases
 
 
-def _match_diagnostics(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
-    return tuple((*_loss_cases(deal), *_process_cases(deal)))
-
-
 def _opponent_specs() -> dict[str, OpponentSpec]:
-    naive = OpponentSpec(
-        name="naive",
-        description="Offline Hungarian-assignment Decrypto baseline (rule/embedding anchor).",
-        builder=_naive_builder,
-    )
     return {
-        "naive": naive,
-        "rule": OpponentSpec(
-            name="rule",
-            description="Alias for the deterministic Hungarian-assignment baseline.",
-            builder=_naive_builder,
-        ),
-        "hungarian": OpponentSpec(
-            name="hungarian",
-            description="Alias for the Hungarian-assignment baseline.",
+        "naive": OpponentSpec(
+            name="naive",
+            description="Offline Hungarian-assignment Decrypto baseline (rule/embedding anchor).",
             builder=_naive_builder,
         ),
         "a0": OpponentSpec(
@@ -401,31 +367,9 @@ def _opponent_specs() -> dict[str, OpponentSpec]:
             builder=_a0_builder,
             requires_llm=True,
         ),
-        "flat": OpponentSpec(
-            name="flat",
-            description="Alias for the flat-transcript LLM baseline (A0).",
-            builder=_a0_builder,
-            requires_llm=True,
-        ),
-        "flat_llm": OpponentSpec(
-            name="flat_llm",
-            description="Alias for the flat-transcript LLM baseline (A0).",
-            builder=_a0_builder,
-            requires_llm=True,
-        ),
         "counterarc": OpponentSpec(
             name="counterarc",
             description="CounterArcAgent seat built through the suite participant factory.",
-            builder=_counterarc_builder,
-        ),
-        "gen0": OpponentSpec(
-            name="gen0",
-            description="Alias for the gen0 CounterArcAgent seat.",
-            builder=_counterarc_builder,
-        ),
-        "gen0-counterarc": OpponentSpec(
-            name="gen0-counterarc",
-            description="Alias for the gen0 CounterArcAgent seat.",
             builder=_counterarc_builder,
         ),
         "shallow": OpponentSpec(
@@ -433,19 +377,9 @@ def _opponent_specs() -> dict[str, OpponentSpec]:
             description="Deterministic first-legal-action baseline.",
             builder=_shallow_builder,
         ),
-        "gen0-shallow": OpponentSpec(
-            name="gen0-shallow",
-            description="Alias for the shallow deterministic baseline.",
-            builder=_shallow_builder,
-        ),
         "random": OpponentSpec(
             name="random",
-            description="Deterministic pseudo-random legal-action baseline.",
-            builder=_random_builder,
-        ),
-        "gen0-random": OpponentSpec(
-            name="gen0-random",
-            description="Alias for the random deterministic baseline.",
+            description="Seeded uniform random legal-action baseline.",
             builder=_random_builder,
         ),
     }
@@ -462,15 +396,7 @@ PACKAGE = EnvironmentPackage(
     default_presets=default_presets,
     opponents=_opponent_specs(),
     default_opponent="naive",
-    psro_anchor_opponents=(
-        "naive",
-        "hungarian",
-        "a0",
-        "counterarc",
-        "gen0",
-        "shallow",
-        "random",
-    ),
+    psro_anchor_opponents=("naive", "a0", "counterarc", "shallow", "random"),
     extract_objectives=extract_objectives,
     diagnostic_rules=(
         DiagnosticRule(
