@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -136,6 +137,25 @@ _INTERLEAVED_ROLE_ORDER: tuple[SlotRole, ...] = (
 )
 
 
+def _normalize_for_identity(value: Any) -> Any:
+    if hasattr(value, "model_dump") and callable(value.model_dump):
+        return _normalize_for_identity(value.model_dump(mode="json"))
+    if isinstance(value, Mapping):
+        return {str(k): _normalize_for_identity(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_for_identity(item) for item in value]
+    return value
+
+
+def _scenario_identity(scenario: Any) -> str:
+    try:
+        return json.dumps(
+            _normalize_for_identity(scenario), sort_keys=True, default=str
+        )
+    except TypeError:
+        return repr(scenario)
+
+
 def _deterministic_iteration_index(raw_id: Any) -> int:
     if isinstance(raw_id, int) and not isinstance(raw_id, bool):
         return abs(raw_id) % 10_000
@@ -173,6 +193,7 @@ class GepaEvolutionBackend:
         # between ``evaluate()`` and ``_records_from_gepa_result()`` regardless of
         # GEPA's transient candidate IDs.
         self._feasibility_by_genome_hash: dict[str, dict[str, Any]] = {}
+        self._archive_ref_by_genome_hash: dict[str, str] = {}
         if archive is not None:
             indices: list[int] = []
             for row in archive.ledger():
@@ -294,7 +315,11 @@ class GepaEvolutionBackend:
                 for scenario in scenarios
             ]
         self._record_evaluation(
-            evaluated, genome, generation, capture_traces=capture_traces
+            evaluated,
+            genome,
+            generation,
+            batch=batch,
+            capture_traces=capture_traces,
         )
         return cls(
             outputs=outputs,
@@ -304,12 +329,40 @@ class GepaEvolutionBackend:
             num_metric_calls=len(scenarios),
         )
 
+    def _is_full_val_eval(
+        self,
+        evaluated: BatchEvalResult,
+        *,
+        batch: Sequence[Any] | None = None,
+        capture_traces: bool = False,
+    ) -> bool:
+        if self._config is None:
+            return (not capture_traces) and bool(evaluated.scenarios)
+        expected_val = self._config.val_scenarios or self._config.scenarios
+        if not expected_val:
+            return not capture_traces
+        if batch is None:
+            return (not capture_traces) and (
+                len(evaluated.scenarios) >= len(expected_val)
+            )
+        if len(batch) != len(expected_val) or len(evaluated.scenarios) < len(
+            expected_val
+        ):
+            return False
+        batch_ids = tuple(_scenario_identity(item) for item in batch)
+        val_ids = tuple(_scenario_identity(item) for item in expected_val)
+        train_ids = {_scenario_identity(item) for item in self._config.scenarios}
+        if train_ids.isdisjoint(val_ids):
+            return Counter(batch_ids) == Counter(val_ids)
+        return batch_ids == val_ids
+
     def _record_evaluation(
         self,
         evaluated: BatchEvalResult,
         genome: HarnessGenome,
         generation: int,
         *,
+        batch: Sequence[Any] | None = None,
         capture_traces: bool = False,
     ) -> None:
         allow_stub_fb = bool(
@@ -320,13 +373,8 @@ class GepaEvolutionBackend:
         feasibility = evaluate_batch_feasibility(
             evaluated, allow_stub_speech_fallback=allow_stub_fb
         )
-        val_size = (
-            len(self._config.val_scenarios or self._config.scenarios)
-            if self._config is not None
-            else 0
-        )
-        is_full_val_eval = (not capture_traces) and (
-            val_size <= 0 or len(evaluated.scenarios) >= val_size
+        is_full_val_eval = self._is_full_val_eval(
+            evaluated, batch=batch, capture_traces=capture_traces
         )
         # Record feasibility keyed by canonical genome_hash only on full valset
         # evaluations so trainset reflection minibatches never overwrite valset
@@ -348,18 +396,19 @@ class GepaEvolutionBackend:
                 "primary_score": float(evaluated.primary_score),
                 "objectives": dict(evaluated.aggregate_objectives),
                 "feasible": bool(feasibility.feasible),
+                "is_val_eval": bool(is_full_val_eval),
             }
             with eval_log.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry, sort_keys=True) + "\n")
         except OSError:
             pass
-        if not is_full_val_eval:
+        if not is_full_val_eval or genome.genome_hash in self._archive_ref_by_genome_hash:
             return
         objectives = dict(evaluated.aggregate_objectives)
         if not objectives:
             objectives = {"score": float(evaluated.primary_score)}
         try:
-            self.archive.write_candidate(
+            ref = self.archive.write_candidate(
                 genome,
                 generation=generation,
                 index=self._archive_index,
@@ -375,6 +424,9 @@ class GepaEvolutionBackend:
                     **dict(evaluated.metadata),
                 },
                 overwrite=False,
+            )
+            self._archive_ref_by_genome_hash[genome.genome_hash] = str(
+                ref.directory
             )
         except FileExistsError:
             pass
@@ -510,6 +562,7 @@ class GepaEvolutionBackend:
         self.evaluate_fn = evaluate
         self._config = config
         self._base_slots = dict(initial_genome.slots)
+        self._archive_ref_by_genome_hash = {}
         if not config.scenarios:
             raise ValueError("GEPA optimization requires at least one scenario")
         optimize = _gepa_optimize()
@@ -639,6 +692,9 @@ class GepaEvolutionBackend:
                     score=score,
                     generation=index,
                     parent_ids=parent_ids,
+                    archive_ref=self._archive_ref_by_genome_hash.get(
+                        genome.genome_hash
+                    ),
                     metadata={
                         "backend": "gepa",
                         "feasible": bool(feas_info.get("feasible", False)),
