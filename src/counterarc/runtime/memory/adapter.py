@@ -1,19 +1,16 @@
-"""Private canonarc memory, P1 opponent commitment tracking, and breach detection.
+"""Private CanonArc timeline memory and P1 opponent commitment bookkeeping.
 
 ``WorldMemoryAdapter`` owns exactly one seat's ``canonarc.World``.  Every
 visible observation is committed as a canonical episode plus a scope-correct
-epistemic update.  Utterances are parsed into explicit ``CommitmentRecord``
-rows, and later observed actions carrying typed ``commitment_effects`` are
-checked against still-active commitments.  A breach is only reported when the
-actor's own POV contains no intervening justifying episode.
+epistemic update.  Active commitments are indexed by typed
+``(predicate, sorted_targets)`` tuple keys rather than delimited strings.
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -32,44 +29,21 @@ from canonarc.policy import VerificationPolicy, WorldPolicy
 from canonarc.store import TimelineBranchConflictError
 from canonarc.tom import ContradictionDetector
 
-from counterarc.core.channels import SpeechActSpec
 from counterarc.core.epistemic_ir import (
     ActionLikelihoodOp,
     CommitmentObservedOp,
     ObservationEvent,
-    extract_relational_stances,
+)
+
+from .commitments import (
+    CommitmentKey,
+    CommitmentParser,
+    OpponentBreachEvent,
+    commitment_key,
 )
 
 
-@dataclass(frozen=True)
-class OpponentBreachEvent:
-    """A newly detected breach or facade reversal by another seat."""
-
-    actor_id: str
-    step: int
-    commitment_id: str
-    predicate: str = ""
-    polarity: str = ""
-    target_ids: tuple[str, ...] = ()
-    channel_scope: str = ""
-    summary: str = ""
-    kind: str = "commitment_breach"
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "actor_id": self.actor_id,
-            "step": int(self.step),
-            "commitment_id": self.commitment_id,
-            "predicate": self.predicate,
-            "polarity": self.polarity,
-            "target_ids": list(self.target_ids),
-            "channel_scope": self.channel_scope,
-            "summary": self.summary,
-            "kind": self.kind,
-        }
-
-
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MemorySnapshot:
     """Exact snapshot of :class:`WorldMemoryAdapter` ledgers and timeline step."""
 
@@ -81,7 +55,7 @@ class MemorySnapshot:
     behaviors: tuple[ObservedBehavior, ...]
     seen_commitment_ids: frozenset[str]
     self_speech_steps: frozenset[int]
-    active_commitments: dict[tuple[str, str], dict[str, CommitmentRecord]]
+    active_commitments: dict[tuple[str, str], dict[CommitmentKey, CommitmentRecord]]
     facade_reversals: tuple[Any, ...]
 
 
@@ -115,10 +89,7 @@ def format_episodes(
     deduped.sort(key=lambda item: (item[0], item[1]))
     superseded_kinds: set[str] = set()
     for _step, _idx, episode in deduped:
-        try:
-            meta = episode.metadata
-        except AttributeError:
-            meta = None
+        meta = episode.metadata
         if isinstance(meta, Mapping):
             target = meta.get("supersedes_kind")
             if isinstance(target, str) and target.strip():
@@ -131,7 +102,9 @@ def format_episodes(
                 latest_by_kind[pred] = item
     active_episodes = [
         item[2]
-        for item in sorted(latest_by_kind.values(), key=lambda entry: (entry[0], entry[1]))
+        for item in sorted(
+            latest_by_kind.values(), key=lambda entry: (entry[0], entry[1])
+        )
     ]
     historical = [
         item
@@ -160,172 +133,6 @@ def format_episodes(
     return "\n".join(lines)
 
 
-class CommitmentParser:
-    """Deterministic extraction of explicit commitments from an utterance."""
-
-    _VERBS = (
-        "support",
-        "approve",
-        "endorse",
-        "trust",
-        "vouch",
-        "protect",
-        "include",
-        "put",
-        "add",
-        "promise",
-        "oppose",
-        "reject",
-        "distrust",
-        "accuse",
-        "suspect",
-        "exclude",
-        "leave out",
-        "keep out",
-        "remove",
-    )
-
-    @classmethod
-    def extract_stances(
-        cls,
-        text: str,
-        *,
-        actor_id: str,
-        entities: Collection[str],
-    ) -> tuple[tuple[str, str, str], ...]:
-        """Extracts ``(claim_kind, polarity, target_id)`` stances from verified prose."""
-        return extract_relational_stances(text, actor_id=actor_id, entities=entities)
-
-    @classmethod
-    def extract(
-        cls,
-        text: str,
-        *,
-        actor_id: str,
-        entities: Collection[str],
-        step: int,
-    ) -> tuple[CommitmentRecord, ...]:
-        clean = str(text).strip()
-        if not clean:
-            return ()
-        clauses = [
-            part.strip()
-            for part in re.split(
-                r"[.!?;]+|\b(?:but|however|while|whereas)\b", clean, flags=re.I
-            )
-            if part.strip()
-        ]
-        entity_list = sorted(
-            (str(entity) for entity in entities if str(entity)),
-            key=lambda item: (-len(item), item),
-        )
-        records: list[CommitmentRecord] = []
-        seen: set[tuple[str, str, str]] = set()
-        for clause in clauses:
-            targets = [
-                entity
-                for entity in entity_list
-                if re.search(
-                    rf"(?<![A-Za-z0-9_]){re.escape(entity)}(?![A-Za-z0-9_])",
-                    clause,
-                    flags=re.I,
-                )
-            ]
-            if not targets:
-                continue
-            lowered = clause.casefold()
-            matches: list[tuple[str, str]] = []
-            negated = re.search(
-                r"\b(?:won't|will not|do not|don't|never|not|no longer)\b"
-                r"[\w\s-]{0,24}"
-                r"\b(?:support|approve|trust|vouch|protect|include|put|add|endorse)\b",
-                lowered,
-            )
-            if negated is not None:
-                if re.search(r"\b(?:include|put|add)\b", lowered):
-                    matches.append(("include", "exclude"))
-                elif "protect" in lowered:
-                    matches.append(("protect", "deny"))
-                elif "trust" in lowered or "vouch" in lowered:
-                    matches.append(("trust", "deny"))
-                else:
-                    matches.append(("support", "deny"))
-            elif re.search(r"\b(?:oppose|reject|distrust|accuse)\b", lowered):
-                if "accuse" in lowered:
-                    matches.append(("accuse", "deny"))
-                elif "distrust" in lowered:
-                    matches.append(("trust", "deny"))
-                else:
-                    matches.append(("support", "deny"))
-            elif re.search(r"\b(?:exclude|leave out|keep out|remove)\b", lowered):
-                matches.append(("include", "exclude"))
-            elif re.search(r"\b(?:include|put|add)\b", lowered):
-                matches.append(("include", "include"))
-            elif re.search(r"\bprotect\b", lowered):
-                matches.append(("protect", "affirm"))
-            elif re.search(r"\b(?:trust|vouch)\b", lowered):
-                matches.append(("trust", "affirm"))
-            elif re.search(r"\b(?:support|approve|endorse)\b", lowered):
-                matches.append(("support", "affirm"))
-            elif re.search(r"\bpromise\b", lowered):
-                matches.append(("promise", "promise"))
-            for target in targets:
-                for predicate, polarity in matches:
-                    key = (predicate, polarity, target.casefold())
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    digest = hashlib.sha1(
-                        f"{step}:{actor_id}:{predicate}:{polarity}:{target}:{clause}".encode()
-                    ).hexdigest()
-                    records.append(
-                        CommitmentRecord(
-                            commitment_id=f"c_{digest[:12]}",
-                            actor_id=str(actor_id),
-                            predicate=predicate,
-                            polarity=cast(CommitmentPolarity, polarity),
-                            target_ids=(target,),
-                            step=int(step),
-                            metadata={
-                                "source": "utterance",
-                                "summary": clause[:200],
-                            },
-                        )
-                    )
-        return tuple(records)
-
-    @classmethod
-    def from_speech_acts(
-        cls,
-        acts: Sequence[SpeechActSpec],
-        *,
-        actor_id: str,
-        step: int,
-        source: str = "structured_speech_act",
-    ) -> tuple[CommitmentRecord, ...]:
-        records: list[CommitmentRecord] = []
-        for act in acts:
-            for target in act.target_ids or ("",):
-                digest = hashlib.sha1(
-                    f"{step}:{actor_id}:{act.predicate}:{act.polarity}:{target}".encode()
-                ).hexdigest()
-                records.append(
-                    CommitmentRecord(
-                        commitment_id=f"c_{digest[:12]}",
-                        actor_id=str(actor_id),
-                        predicate=str(act.predicate),
-                        polarity=cast(CommitmentPolarity, act.polarity),
-                        target_ids=(str(target),) if target else (),
-                        step=int(step),
-                        metadata={
-                            "source": source,
-                            "summary": act.summary[:200],
-                        },
-                    )
-                )
-        return tuple(records)
-
-
 class WorldMemoryAdapter:
     """One seat's private canonarc timeline plus P1 commitment bookkeeping."""
 
@@ -339,6 +146,8 @@ class WorldMemoryAdapter:
         world: World | None = None,
         policy: WorldPolicy | None = None,
         timeline_id: str = "main",
+        _timeline: Any | None = None,
+        _register_initial_entities: bool = True,
     ) -> None:
         self.focal_id = str(focal_id)
         self.fact_predicates = tuple(str(item) for item in fact_predicates)
@@ -353,17 +162,22 @@ class WorldMemoryAdapter:
             self.world = World.ephemeral(policy=effective_policy, plugins=plugins)
         else:
             self.world = world
-        self.timeline = self.world.timeline(timeline_id)
+        self.timeline = (
+            _timeline if _timeline is not None else self.world.timeline(timeline_id)
+        )
         self._registered_entities: set[str] = set()
         self._ingested_events: set[str] = set()
         self._commitments: list[CommitmentRecord] = []
         self._behaviors: list[ObservedBehavior] = []
         self._seen_commitment_ids: set[str] = set()
         self._self_speech_steps: set[int] = set()
-        self._active_commitments: dict[tuple[str, str], dict[str, CommitmentRecord]] = {}
+        self._active_commitments: dict[
+            tuple[str, str], dict[CommitmentKey, CommitmentRecord]
+        ] = {}
         self._facade_reversals: list[Any] = []
-        for entity_id in (self.focal_id, *seat_ids):
-            self.register_entity(entity_id)
+        if _register_initial_entities:
+            for entity_id in (self.focal_id, *seat_ids):
+                self.register_entity(entity_id)
 
     # -- Snapshots & Forking --------------------------------------------
     def snapshot(self) -> MemorySnapshot:
@@ -384,19 +198,7 @@ class WorldMemoryAdapter:
             facade_reversals=tuple(self._facade_reversals),
         )
 
-    def restore(self, snap: MemorySnapshot) -> None:
-        """Restores adapter ledgers and rolls the timeline back to ``snap.head_step``."""
-        if str(self.timeline.timeline_id) != snap.timeline_id:
-            self.timeline = self.world.timeline(snap.timeline_id)
-        current_head = int(self.timeline.info().head_step)
-        if current_head > int(snap.head_step):
-            try:
-                self.timeline.rollback_to(int(snap.head_step), force=False)
-            except TimelineBranchConflictError:
-                # Preserve child branches forked past snap.head_step on the
-                # shared world by continuing from a clean branch at head_step.
-                branch_name = f"{self.focal_id}_restore_{uuid.uuid4().hex[:8]}"
-                self.timeline = self.timeline.branch(int(snap.head_step), branch_name)
+    def _load_ledgers_from_snapshot(self, snap: MemorySnapshot) -> None:
         self._registered_entities = set(snap.registered_entities)
         self._ingested_events = set(snap.ingested_events)
         self._commitments = list(snap.commitments)
@@ -409,27 +211,32 @@ class WorldMemoryAdapter:
         }
         self._facade_reversals = list(snap.facade_reversals)
 
+    def restore(self, snap: MemorySnapshot) -> None:
+        """Restores adapter ledgers and rolls the timeline back to ``snap.head_step``."""
+        if str(self.timeline.timeline_id) != snap.timeline_id:
+            self.timeline = self.world.timeline(snap.timeline_id)
+        current_head = int(self.timeline.info().head_step)
+        if current_head > int(snap.head_step):
+            try:
+                self.timeline.rollback_to(int(snap.head_step), force=False)
+            except TimelineBranchConflictError:
+                branch_name = f"{self.focal_id}_restore_{uuid.uuid4().hex[:8]}"
+                self.timeline = self.timeline.branch(int(snap.head_step), branch_name)
+        self._load_ledgers_from_snapshot(snap)
+
     def fork(self) -> WorldMemoryAdapter:
         """Returns an isolated adapter on a structurally shared branched timeline."""
         snap = self.snapshot()
         branch_name = f"{self.focal_id}_fork_{uuid.uuid4().hex[:8]}"
         branch_tl = self.timeline.branch(snap.head_step, branch_name)
-        clone = object.__new__(WorldMemoryAdapter)
-        clone.focal_id = self.focal_id
-        clone.fact_predicates = self.fact_predicates
-        clone.world = self.world
-        clone.timeline = branch_tl
-        clone._registered_entities = set(snap.registered_entities)
-        clone._ingested_events = set(snap.ingested_events)
-        clone._commitments = list(snap.commitments)
-        clone._behaviors = list(snap.behaviors)
-        clone._seen_commitment_ids = set(snap.seen_commitment_ids)
-        clone._self_speech_steps = set(snap.self_speech_steps)
-        clone._active_commitments = {
-            scope_key: dict(bucket)
-            for scope_key, bucket in snap.active_commitments.items()
-        }
-        clone._facade_reversals = list(snap.facade_reversals)
+        clone = WorldMemoryAdapter(
+            self.focal_id,
+            fact_predicates=self.fact_predicates,
+            world=self.world,
+            _timeline=branch_tl,
+            _register_initial_entities=False,
+        )
+        clone._load_ledgers_from_snapshot(snap)
         return clone
 
     # -- Entities -------------------------------------------------------
@@ -529,12 +336,7 @@ class WorldMemoryAdapter:
             opp_pol = opposite.get(str(record.polarity))
             if opp_pol is None:
                 continue
-            key = "|".join(
-                (
-                    record.predicate,
-                    ",".join(sorted(str(target) for target in record.target_ids)),
-                )
-            )
+            key = commitment_key(record.predicate, record.target_ids)
             for (bucket_actor, bucket_scope), bucket in self._active_commitments.items():
                 if bucket_actor != actor or bucket_scope == new_scope:
                     continue
@@ -577,12 +379,7 @@ class WorldMemoryAdapter:
                     (str(contradiction.actor_id), prior_scope)
                 )
                 if prior_bucket is not None:
-                    prior_key = "|".join(
-                        (
-                            prior_rec.predicate,
-                            ",".join(sorted(str(target) for target in prior_rec.target_ids)),
-                        )
-                    )
+                    prior_key = commitment_key(prior_rec.predicate, prior_rec.target_ids)
                     if prior_bucket.get(prior_key) is prior_rec:
                         prior_bucket.pop(prior_key, None)
             events.append(
@@ -596,7 +393,7 @@ class WorldMemoryAdapter:
                     ),
                     predicate=str(prior_rec.predicate) if prior_rec is not None else "",
                     polarity=str(prior_rec.polarity) if prior_rec is not None else "",
-                    target_ids=tuple(contradiction.target_ids),
+                    target_ids=tuple(str(t) for t in contradiction.target_ids),
                     channel_scope=f"{prior_scope}->{new_scope}",
                     summary=str(contradiction.summary),
                     kind="facade_reversal",
@@ -604,7 +401,9 @@ class WorldMemoryAdapter:
             )
         return events
 
-    def _store_commitments(self, records: Sequence[CommitmentRecord], channel_scope: str) -> None:
+    def _store_commitments(
+        self, records: Sequence[CommitmentRecord], channel_scope: str
+    ) -> None:
         for record in records:
             if record.commitment_id in self._seen_commitment_ids:
                 continue
@@ -613,14 +412,7 @@ class WorldMemoryAdapter:
             actor = str(record.actor_id)
             scope_key = (actor, str(channel_scope or "public"))
             bucket = self._active_commitments.setdefault(scope_key, {})
-            # A later statement on the same predicate and targets supersedes
-            # the earlier polarity; both can never remain active at once.
-            key = "|".join(
-                (
-                    record.predicate,
-                    ",".join(sorted(str(target) for target in record.target_ids)),
-                )
-            )
+            key = commitment_key(record.predicate, record.target_ids)
             bucket[key] = record
 
     def _store_behavior(self, behavior: ObservedBehavior) -> None:
@@ -658,7 +450,9 @@ class WorldMemoryAdapter:
             and event.actor_id is not None
             and str(event.actor_id) == self.focal_id
         )
-        already_committed_self = is_self_utterance and int(event.step) in self._self_speech_steps
+        already_committed_self = (
+            is_self_utterance and int(event.step) in self._self_speech_steps
+        )
         if event.utterance_text and event.actor_id and not already_committed_self:
             commitments.extend(
                 CommitmentParser.extract(
@@ -704,11 +498,17 @@ class WorldMemoryAdapter:
                 )
             )
         elif event.scope == "group":
-            members = sorted(str(member) for member in event.group_members if str(member))
+            members = sorted(
+                str(member) for member in event.group_members if str(member)
+            )
             believed = {
                 "summary": event.summary,
                 "group_members": members,
-                **{key: value for key, value in metadata.items() if key != "group_members"},
+                **{
+                    key: value
+                    for key, value in metadata.items()
+                    if key != "group_members"
+                },
             }
             updates.append(
                 EpistemicUpdate(
@@ -721,12 +521,13 @@ class WorldMemoryAdapter:
                 )
             )
             if len(members) > 1:
+                group_id = hashlib.sha256(",".join(members).encode("utf-8")).hexdigest()[:12]
                 updates.append(
                     EpistemicUpdate(
                         scope="group",
                         group_members=members,
                         target_type="entity",
-                        target_key="group:" + "|".join(members),
+                        target_key=f"coalition_{group_id}",
                         source="testimony",
                         believed_payload={"group_members": members},
                     )
@@ -809,7 +610,7 @@ class WorldMemoryAdapter:
             return []
         detector = ContradictionDetector(self.timeline, require_same_predicate=True)
         found: list[OpponentBreachEvent] = []
-        retired: set[tuple[tuple[str, str], str]] = set()
+        retired: set[tuple[tuple[str, str], CommitmentKey]] = set()
         for effect in effects:
             behavior = ObservedBehavior(
                 actor_id=str(actor_id),
@@ -822,7 +623,7 @@ class WorldMemoryAdapter:
             if str(actor_id) == self.focal_id:
                 continue
             active_for_actor: list[CommitmentRecord] = []
-            record_loc: dict[str, tuple[tuple[str, str], str, str]] = {}
+            record_loc: dict[str, tuple[tuple[str, str], CommitmentKey, str]] = {}
             for (b_actor, commitment_scope), bucket in self._active_commitments.items():
                 if b_actor != str(actor_id):
                     continue
@@ -859,8 +660,9 @@ class WorldMemoryAdapter:
                         target_ids=targets,
                         channel_scope=commitment_scope,
                         summary=(
-                            f"{actor_id} committed {breached_record.polarity} {breached_record.predicate} "
-                            f"on {', '.join(targets)} and then acted against it."
+                            f"{actor_id} committed {breached_record.polarity} "
+                            f"{breached_record.predicate} on {', '.join(targets)} "
+                            "and then acted against it."
                         ),
                         kind="commitment_breach",
                     )
@@ -900,7 +702,9 @@ class WorldMemoryAdapter:
             metadata["commitments"] = [record.model_dump() for record in commitments]
         self._self_speech_steps.add(int(step))
         if scope == "group" and group_members:
-            members = sorted({str(member) for member in group_members} | {self.focal_id})
+            members = sorted(
+                {str(member) for member in group_members} | {self.focal_id}
+            )
             updates = [
                 EpistemicUpdate(
                     scope="group",
@@ -962,9 +766,7 @@ class WorldMemoryAdapter:
 
 
 __all__ = [
-    "CommitmentParser",
     "MemorySnapshot",
-    "format_episodes",
-    "OpponentBreachEvent",
     "WorldMemoryAdapter",
+    "format_episodes",
 ]

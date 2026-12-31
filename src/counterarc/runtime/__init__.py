@@ -2,52 +2,67 @@
 
 from __future__ import annotations
 
-from .agent import CounterArcAgent
-from .belief_tracker import (
-    VALID_GROUP_SPACE_MODES,
-    ActionObservation,
-    ActorBeliefState,
-    GroupSpaceKind,
-    GroupSpaceMode,
-    GroupSpaceRole,
-    GroupSpaceSpec,
-    HeterogeneousBeliefTracker,
-    TrackerBeliefView,
-    belief_shift,
-    normalize_group_space_mode,
-)
-from .coordinator import CoordinationPlan, SymmetryCoordinator
-from .genome import (
-    DEFAULT_COGNITIVE_SCHEMA,
-    GEN0_GENOME,
-    GENOME_SLOT_NAMES,
-    HarnessGenome,
-)
-from .memory import CommitmentParser, OpponentBreachEvent, WorldMemoryAdapter
-from .persuasion import (
-    CrediblePersuasionFramer,
-    DiscoursePosture,
-    GoalOption,
-    PersuasionBrief,
-)
-from .planner import PlannedAction, PlanningResult, SpeculativeSignalingPlanner
-from .selector import FrontierActionSelector, SelectionResult
-from .speech import SpeechOutcome, VerifiedSpeechPipeline
-from .trace import (
+from counterarc.core.genome import HarnessGenome
+from counterarc.core.trace import (
     EpisodeCognitiveTrace,
     PlannerTurnTrace,
     PreflightAttemptTrace,
     SpeechTurnTrace,
 )
 
+from .agent import AgentConfig, CounterArcAgent
+from .coordinator import CoordinationPlan, SymmetryCoordinator
+from .memory import (
+    CommitmentKey,
+    CommitmentParser,
+    MemorySnapshot,
+    OpponentBreachEvent,
+    WorldMemoryAdapter,
+    format_episodes,
+)
+from .persuasion import (
+    DISCOURSE_MODE_INSTRUCTIONS,
+    CrediblePersuasionFramer,
+    DiscoursePosture,
+    GoalOption,
+    PersuasionBrief,
+)
+from .planner import PlannedAction, PlanningResult, SpeculativeSignalingPlanner
+from .schema import (
+    DEFAULT_COGNITIVE_SCHEMA,
+    GEN0_GENOME,
+    GENOME_SLOT_NAMES,
+)
+from .selector import FrontierActionSelector, SelectionResult
+from .speech import SpeechDraft, SpeechOutcome, VerifiedSpeechPipeline
+from .tom import (
+    VALID_GROUP_SPACE_MODES,
+    ActorBeliefState,
+    GroupSpaceKind,
+    GroupSpaceMode,
+    GroupSpaceRole,
+    GroupSpaceSpec,
+    HeterogeneousBeliefTracker,
+    ManagedBeliefSpace,
+    SpeechEpistemicAppraisal,
+    TrackerBeliefView,
+    TrackerSnapshot,
+    UtterancePreview,
+    belief_shift,
+    identification_risk,
+    normalize_group_space_mode,
+)
+
 __all__ = [
-    "ActionObservation",
     "ActorBeliefState",
-    "CoordinationPlan",
+    "AgentConfig",
+    "CommitmentKey",
     "CommitmentParser",
+    "CoordinationPlan",
     "CounterArcAgent",
     "CrediblePersuasionFramer",
     "DEFAULT_COGNITIVE_SCHEMA",
+    "DISCOURSE_MODE_INSTRUCTIONS",
     "DiscoursePosture",
     "EpisodeCognitiveTrace",
     "FrontierActionSelector",
@@ -60,21 +75,29 @@ __all__ = [
     "GroupSpaceSpec",
     "HarnessGenome",
     "HeterogeneousBeliefTracker",
+    "ManagedBeliefSpace",
+    "MemorySnapshot",
     "OpponentBreachEvent",
+    "PersuasionBrief",
+    "PlannedAction",
     "PlannerTurnTrace",
     "PlanningResult",
-    "PlannedAction",
-    "PersuasionBrief",
     "PreflightAttemptTrace",
     "SelectionResult",
+    "SpeechDraft",
+    "SpeechEpistemicAppraisal",
     "SpeechOutcome",
     "SpeechTurnTrace",
     "SpeculativeSignalingPlanner",
     "SymmetryCoordinator",
     "TrackerBeliefView",
+    "TrackerSnapshot",
+    "UtterancePreview",
     "VALID_GROUP_SPACE_MODES",
     "VerifiedSpeechPipeline",
     "WorldMemoryAdapter",
     "belief_shift",
+    "format_episodes",
+    "identification_risk",
     "normalize_group_space_mode",
 ]
