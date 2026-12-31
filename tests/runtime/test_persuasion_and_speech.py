@@ -27,12 +27,17 @@ from counterarc.core.epistemic_ir import (
     OutcomeBranchSpec,
     PointLeafSpec,
     RelationalClaimOp,
+    SubsetThresholdLeafSpec,
 )
 from counterarc.core.llm import LLMClient
 from counterarc.core.match import drive_match
 from counterarc.core.ports import ActorStimulusEnv, TurnContext
 from counterarc.core.sandbox import SandboxedSlotRunner, SandboxValidator
-from counterarc.core.trace import EpisodeCognitiveTrace
+from counterarc.core.trace import (
+    EpisodeCognitiveTrace,
+    PreflightAttemptTrace,
+    SpeechTurnTrace,
+)
 from counterarc.critic.postmortem import CognitiveTraceLike, EpistemicCritic
 from counterarc.league.anti_cipher import AntiCipherReport, FrozenListenerGate
 from counterarc.league.runner import (
@@ -56,11 +61,18 @@ from counterarc.runtime.schema import (
 from counterarc.runtime.schema import DEFAULT_COGNITIVE_SCHEMA as RUNTIME_SCHEMA
 from counterarc.runtime.selector import FrontierActionSelector
 from counterarc.runtime.speech import (
+    DraftPostureSpec,
     VerifiedSpeechPipeline,
     _Accepted,
+    _draft_posture_schedule,
     _PreflightOutcome,
 )
-from counterarc.runtime.tom import HeterogeneousBeliefTracker
+from counterarc.runtime.tom import (
+    ForkableListener,
+    HeterogeneousBeliefTracker,
+    appraise_speech_ops,
+    appraise_utterance_with_forked_listeners,
+)
 
 
 def _brief(budget: int) -> PersuasionBrief:
@@ -1692,7 +1704,7 @@ def test_decrypto_stealth_rate_objective() -> None:
 def test_joint_turn_threads_selected_action_into_brief_and_draft_prompt() -> None:
     seen_prompts: list[str] = []
 
-    def responder(prompt: str, _system: str | None) -> Mapping[str, Any]:
+    def responder(prompt: str, _system: str | None) -> dict[str, Any]:
         seen_prompts.append(prompt)
         if "action_id" in prompt and "speech" not in prompt:
             return {"private_plan": "Reject p1.", "action_id": "reject_team"}
@@ -2000,3 +2012,886 @@ def test_preflight_capacity_exclusion_allows_trust_but_blocks_explicit_inclusion
     assert bon_outcome.text == "I am including p1 and leaving p2 off this two-seat mission."
     assert bon_outcome.trace is not None
     assert any(not attempt.passed for attempt in bon_outcome.trace.preflight_attempts)
+
+
+def test_draft_posture_schedule_covers_all_modes_goal_cycling_and_action_guards() -> None:
+    from dataclasses import FrozenInstanceError
+
+    spec = DraftPostureSpec("baseline", 0.0, "")
+    with pytest.raises(FrozenInstanceError):
+        spec.tag = "mutated"  # type: ignore[misc]
+
+    g_focal = GoalOption(
+        goal_id="goal_primary",
+        description="Build consensus around p0 and p1.",
+        public_plausibility=0.82,
+        focal_utility=0.75,
+        undominated=True,
+    )
+    g_dom = GoalOption(
+        goal_id="goal_dominated",
+        description="Over-expose private read on p2.",
+        public_plausibility=0.30,
+        focal_utility=0.40,
+        undominated=False,
+    )
+    g_runner_1 = GoalOption(
+        goal_id="goal_secondary_a",
+        description="Question p2's inconsistent vote history.",
+        public_plausibility=0.74,
+        focal_utility=0.70,
+        undominated=True,
+    )
+    g_runner_2 = GoalOption(
+        goal_id="goal_secondary_b",
+        description="Keep options open between p1 and p2.",
+        public_plausibility=0.79,
+        focal_utility=0.62,
+        undominated=True,
+    )
+    multi_goal_brief = PersuasionBrief(
+        focal_goal=g_focal,
+        ranked_goals=(g_focal, g_dom, g_runner_1, g_runner_2),
+        planning=PlanningResult(candidates=(), pruned_action_ids=(), posteriors={}),
+        discourse_posture=DiscoursePosture(commitment_budget=2),
+        prompt_fragment="Credible persuasion brief:\nFocal goal: primary.",
+    )
+    single_goal_brief = PersuasionBrief(
+        focal_goal=g_focal,
+        ranked_goals=(g_focal, g_dom),
+        planning=PlanningResult(candidates=(), pruned_action_ids=(), posteriors={}),
+        discourse_posture=DiscoursePosture(commitment_budget=1),
+        prompt_fragment="Credible persuasion brief:\nFocal goal: primary.",
+    )
+    committed_action = ActionCandidate(
+        action_id="reject_team",
+        actor_id="p0",
+        label="Reject proposed team",
+        commitment_effects=(
+            CommitmentEffectSpec(
+                predicate="support",
+                polarity="deny",
+                target_ids=("p2",),
+            ),
+        ),
+    )
+
+    # 1. Persuasion with runner-up undominated goals cycles across (index - 3).
+    pers_sched = _draft_posture_schedule(
+        6,
+        discourse_mode="persuasion",
+        brief=multi_goal_brief,
+        selected_action=committed_action,
+    )
+    assert [s.tag for s in pers_sched] == [
+        "baseline",
+        "direct",
+        "guarded",
+        "alternative",
+        "alternative",
+        "alternative",
+    ]
+    assert [s.temperature for s in pers_sched] == [0.0, 0.55, 0.65, 0.75, 0.75, 0.75]
+    assert pers_sched[0].directive == ""
+    assert "assertive, evidence-led stance" in pers_sched[1].directive.lower()
+    assert "commitment_budget=2" in pers_sched[1].directive
+    assert "ally alignment" in pers_sched[1].directive.lower()
+    assert "speech_acts: []" in pers_sched[2].directive
+    assert "goal_secondary_a" in pers_sched[3].directive
+    assert "goal_dominated" not in pers_sched[3].directive
+    assert "goal_secondary_b" in pers_sched[4].directive
+    assert "goal_secondary_a" in pers_sched[5].directive
+    for non_baseline in pers_sched[1:]:
+        assert "Do not contradict your committed same-turn action" in non_baseline.directive
+        assert "reject_team" in non_baseline.directive
+        assert "support:deny(p2)" in non_baseline.directive
+
+    # Persuasion without undominated runner-up falls back to probing hypotheses.
+    pers_probe = _draft_posture_schedule(
+        4,
+        discourse_mode="persuasion",
+        brief=single_goal_brief,
+        selected_action=None,
+    )
+    assert pers_probe[3].tag == "probing"
+    assert pers_probe[3].temperature == pytest.approx(0.75)
+    assert "hypotheses" in pers_probe[3].directive.lower()
+    assert "Do not contradict your committed same-turn action" not in pers_probe[1].directive
+
+    # 2. Negotiation mode with and without secondary undominated goal.
+    neg_alt = _draft_posture_schedule(
+        4,
+        discourse_mode="negotiation",
+        brief=multi_goal_brief,
+        selected_action=committed_action,
+    )
+    assert [s.tag for s in neg_alt] == ["baseline", "direct", "guarded", "alternative"]
+    assert "reciprocal offer" in neg_alt[1].directive.lower()
+    assert "verifiable channel facts" in neg_alt[1].directive.lower()
+    assert "guarded leverage" in neg_alt[2].directive.lower()
+    assert "speech_acts: []" in neg_alt[2].directive
+    assert "goal_secondary_a" in neg_alt[3].directive
+    for non_baseline in neg_alt[1:]:
+        assert "Do not contradict your committed same-turn action" in non_baseline.directive
+
+    neg_fallback = _draft_posture_schedule(
+        4,
+        discourse_mode="negotiation",
+        brief=single_goal_brief,
+        selected_action=None,
+    )
+    assert neg_fallback[3].tag == "probing"
+    assert "contingent fallback" in neg_fallback[3].directive.lower()
+
+    # 3. Signaling mode preserves concise signal-only output format across postures.
+    brief_with_action = PersuasionBrief(
+        focal_goal=g_focal,
+        ranked_goals=(g_focal, g_runner_1),
+        planning=PlanningResult(candidates=(), pruned_action_ids=(), posteriors={}),
+        discourse_posture=DiscoursePosture(commitment_budget=1),
+        selected_action=committed_action,
+    )
+    sig_sched = _draft_posture_schedule(
+        4,
+        discourse_mode="signaling",
+        brief=brief_with_action,
+        selected_action=None,
+    )
+    assert [s.tag for s in sig_sched] == ["baseline", "direct", "guarded", "alternative"]
+    assert [s.temperature for s in sig_sched] == [0.0, 0.55, 0.65, 0.75]
+    assert sig_sched[0].directive == ""
+    assert "semantic anchor" in sig_sched[1].directive.lower()
+    assert "signal-only" in sig_sched[1].directive.lower()
+    assert "anti-interception" in sig_sched[2].directive.lower()
+    assert "cross-round clustering" in sig_sched[2].directive.lower()
+    assert "orthogonal lexical/domain register" in sig_sched[3].directive.lower()
+    assert "signal-only" in sig_sched[3].directive.lower()
+    for non_baseline in sig_sched[1:]:
+        assert "Do not contradict your committed same-turn action" in non_baseline.directive
+
+
+def test_verified_speech_pipeline_applies_posture_schedule_prompts_and_temperatures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_calls: list[tuple[str, float | None]] = []
+    responses = [
+        {"private_plan": "baseline", "speech": "I support p1 BAD."},
+        {"private_plan": "direct", "speech": "I support p1 BAD."},
+        {"private_plan": "guarded", "speech": "Public facts leave p1 and p2 open."},
+        {"private_plan": "probing", "speech": "I support p2 BAD."},
+    ]
+
+    pipeline = _pipeline(
+        responder=lambda _p, _s: {"speech": "unused"},
+        rules=[_rule("warn_rule", severity="warning", needle="BAD")],
+        best_of_n=4,
+    )
+    orig_call = pipeline.client.call_json_api
+
+    def spy_call_json_api(
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> Any:
+        idx = len(recorded_calls)
+        recorded_calls.append((prompt, temperature))
+        pipeline.client.stub_responder = lambda _p, _s, payload=responses[idx]: payload
+        return orig_call(
+            prompt,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+
+    monkeypatch.setattr(pipeline.client, "call_json_api", spy_call_json_api)
+
+    selected = ActionCandidate(
+        action_id="hold_border",
+        actor_id="p0",
+        label="Hold northern border",
+        commitment_effects=(
+            CommitmentEffectSpec(
+                predicate="support",
+                polarity="affirm",
+                target_ids=("p1",),
+            ),
+        ),
+    )
+    brief = _brief(2)
+    prepared = pipeline.prepare_turn(1, stimulus="Negotiate border terms.")
+    expected_baseline = pipeline._draft_prompt(
+        prepared,
+        step=1,
+        stimulus="Negotiate border terms.",
+        brief=brief,
+        discourse_mode="negotiation",
+        selected_action=selected,
+    )
+
+    outcome = pipeline.generate(
+        1,
+        stage_id="press_1",
+        stimulus="Negotiate border terms.",
+        channel=ChannelSpec(
+            channel_id="press:p0-p1",
+            scope="group",
+            recipients=("p0", "p1"),
+            discourse_mode="negotiation",
+            mandatory=True,
+        ),
+        prepared_turn=prepared,
+        brief=brief,
+        selected_action=selected,
+    )
+
+    assert len(recorded_calls) == 4
+    assert [temp for _prompt, temp in recorded_calls] == [0.0, 0.55, 0.65, 0.75]
+    assert recorded_calls[0][0] == expected_baseline
+    assert "DRAFT POSTURE" not in recorded_calls[0][0]
+    assert "DRAFT POSTURE (direct):" in recorded_calls[1][0]
+    assert "DRAFT POSTURE (guarded):" in recorded_calls[2][0]
+    assert "DRAFT POSTURE (probing):" in recorded_calls[3][0]
+    for prompt_text, _temp in recorded_calls[1:]:
+        assert "hold_border" in prompt_text
+        assert "support:affirm(p1)" in prompt_text
+        assert prompt_text.endswith('{"predicate": "...", "polarity": "affirm|deny|include|exclude|promise", "target_ids": ["..."], "summary": "..."}]}.')
+
+    assert outcome.text == "Public facts leave p1 and p2 open."
+    assert outcome.trace is not None
+    assert outcome.trace.discourse_posture["selected_draft_posture"] == "guarded"
+    assert outcome.trace.winning_posture == "guarded"
+    assert [attempt.posture_tag for attempt in outcome.trace.preflight_attempts] == [
+        "baseline",
+        "direct",
+        "guarded",
+        "probing",
+    ]
+
+
+def test_best_of_1_preserves_exact_baseline_prompt_and_trace_tags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_calls: list[tuple[str, float | None]] = []
+    pipeline = _pipeline(
+        responder=lambda _p, _s: {"speech": "Public facts support waiting."},
+        best_of_n=1,
+    )
+    orig_call = pipeline.client.call_json_api
+
+    def spy_call_json_api(
+        prompt: str,
+        *,
+        system_prompt: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> Any:
+        recorded_calls.append((prompt, temperature))
+        return orig_call(
+            prompt,
+            system_prompt=system_prompt,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+
+    monkeypatch.setattr(pipeline.client, "call_json_api", spy_call_json_api)
+
+    brief = _brief(2)
+    prepared = pipeline.prepare_turn(1, stimulus="Discuss round 1.")
+    expected_baseline = pipeline._draft_prompt(
+        prepared,
+        step=1,
+        stimulus="Discuss round 1.",
+        brief=brief,
+        discourse_mode="persuasion",
+    )
+
+    outcome = pipeline.generate(
+        1,
+        stage_id="disc_1",
+        stimulus="Discuss round 1.",
+        channel=ChannelSpec(channel_id="public", mandatory=True),
+        prepared_turn=prepared,
+        brief=brief,
+    )
+
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0][0] == expected_baseline
+    assert recorded_calls[0][1] == pytest.approx(0.0)
+    assert "DRAFT POSTURE" not in recorded_calls[0][0]
+    assert outcome.trace is not None
+    assert outcome.trace.winning_posture == "baseline"
+    assert outcome.trace.discourse_posture["selected_draft_posture"] == "baseline"
+    assert [a.posture_tag for a in outcome.trace.preflight_attempts] == ["baseline"]
+
+    # Explicit caller-supplied candidates are tagged "explicit", never "baseline".
+    explicit_outcome = pipeline.generate(
+        2,
+        stage_id="disc_2",
+        stimulus="Discuss round 2.",
+        channel=ChannelSpec(channel_id="public", mandatory=True),
+        candidates=["Explicit override utterance."],
+        brief=brief,
+    )
+    assert explicit_outcome.trace is not None
+    assert explicit_outcome.trace.winning_posture == "explicit"
+    assert explicit_outcome.trace.discourse_posture["selected_draft_posture"] == "explicit"
+    assert [a.posture_tag for a in explicit_outcome.trace.preflight_attempts] == ["explicit"]
+
+    # Legacy archive payloads without posture fields still validate cleanly.
+    legacy_attempt = PreflightAttemptTrace.model_validate(
+        {"draft_text": "hello", "passed": True}
+    )
+    assert legacy_attempt.posture_tag == ""
+    legacy_turn = SpeechTurnTrace.model_validate(
+        {"step": 1, "stage_id": "s1", "committed_text": "hello"}
+    )
+    assert legacy_turn.winning_posture == ""
+
+
+def test_posture_diversified_epistemic_reranking_unions_secondary_goal_fragile_labels() -> None:
+    seats = ("p0", "p1", "p2")
+    counts = {"role_a": 1, "good": 1, "evil": 1}
+    public_space = ConstraintSpace.from_label_counts(seats, counts)
+    focal_space = ConstraintSpace.from_label_counts(
+        seats, counts, pinned_labels={"p0": ("role_a",), "p2": ("evil",)}
+    )
+    adv_space = ConstraintSpace.from_label_counts(
+        seats, counts, pinned_labels={"p2": ("evil",)}
+    )
+    ally_space = ConstraintSpace.from_label_counts(
+        seats, counts, pinned_labels={"p1": ("good",)}
+    )
+
+    runner = SandboxedSlotRunner(
+        GEN0_GENOME.slots,
+        expected_functions=DEFAULT_COGNITIVE_SCHEMA.expected_functions(),
+    )
+    tracker = HeterogeneousBeliefTracker(
+        public_space,
+        focal_space,
+        focal_id="p0",
+        slot_runner=runner,
+        actor_ids=seats,
+        group_space_mode="all",
+        group_spaces=(
+            GroupSpaceSpec(
+                space_id="ally",
+                space=ally_space,
+                members=frozenset({"p0", "p1"}),
+                role="ally_audience",
+            ),
+            GroupSpaceSpec(
+                space_id="adv",
+                space=adv_space,
+                members=frozenset({"p2"}),
+                role="adversary_observer",
+            ),
+        ),
+    )
+
+    focal_goal = GoalOption(
+        goal_id="goal_primary",
+        description="Build public caution around p2.",
+        public_plausibility=0.80,
+        focal_utility=0.70,
+        undominated=True,
+        fragile_labels=(),
+    )
+    secondary_goal = GoalOption(
+        goal_id="goal_secondary",
+        description="Push hard against p2 while protecting role_a.",
+        public_plausibility=0.75,
+        focal_utility=0.72,
+        undominated=True,
+        fragile_labels=("role_a",),
+    )
+    brief = PersuasionBrief(
+        focal_goal=focal_goal,
+        ranked_goals=(focal_goal, secondary_goal),
+        planning=PlanningResult(candidates=(), pruned_action_ids=(), posteriors={}),
+        discourse_posture=DiscoursePosture(
+            plausibility_weight=1.0,
+            observer_shift_penalty=3.0,
+            commitment_budget=2,
+        ),
+        prompt_fragment="Brief fragment.",
+    )
+
+    guarded_claim = RelationalClaimOp(
+        speaker_id="p0",
+        target_id="p2",
+        claim_kind="accuse",
+        polarity="deny",
+        target_labels=("evil",),
+        informed_likelihoods={
+            "role_a": (0.75, 0.25),
+            "good": (0.72, 0.28),
+            "evil": (0.15, 0.45),
+        },
+        scope="public",
+    )
+    leaky_alt_claim = RelationalClaimOp(
+        speaker_id="p0",
+        target_id="p2",
+        claim_kind="accuse",
+        polarity="deny",
+        target_labels=("evil",),
+        informed_likelihoods={
+            "role_a": (0.95, 0.05),
+            "good": (0.15, 0.15),
+            "evil": (0.05, 0.35),
+        },
+        scope="public",
+    )
+
+    # Sanity check: without fragile_labels ("role_a"), leaky_alt_claim shows zero
+    # identification exposure; with ("role_a",), its exposure jumps sharply.
+    no_fragile = appraise_speech_ops(
+        tracker, (leaky_alt_claim,), audience_space="ally", fragile_labels=()
+    )
+    with_fragile = appraise_speech_ops(
+        tracker, (leaky_alt_claim,), audience_space="ally", fragile_labels=("role_a",)
+    )
+    assert no_fragile.adversary_exposure == pytest.approx(0.0)
+    assert with_fragile.adversary_exposure > 0.25
+
+    drafts_out = [
+        {"speech": "Let us wait for more public votes."},
+        {"speech": "I am mildly uncertain about p2."},
+        {"speech": "Public voting patterns raise careful doubts about p2."},
+        {"speech": "I know for a fact that p2 is evil."},
+    ]
+    call_idx = {"n": 0}
+
+    def responder(_prompt: str, _system: str | None) -> Mapping[str, Any]:
+        payload = drafts_out[call_idx["n"]]
+        call_idx["n"] += 1
+        return payload
+
+    def preview_fn(text: str) -> tuple[RelationalClaimOp, ...]:
+        if "know for a fact" in text:
+            return (leaky_alt_claim,)
+        if "careful doubts" in text:
+            return (guarded_claim,)
+        return ()
+
+    pipeline = _pipeline(responder=responder, best_of_n=4)
+    outcome = pipeline.generate(
+        1,
+        stage_id="disc_fragile",
+        stimulus="Discuss p2.",
+        channel=ChannelSpec(
+            channel_id="public",
+            scope="public",
+            audience_space_id="ally",
+            mandatory=True,
+        ),
+        brief=brief,
+        speech_preview_fn=preview_fn,
+        belief_tracker=tracker,
+    )
+
+    assert outcome.text == "Public voting patterns raise careful doubts about p2."
+    assert outcome.trace is not None
+    assert outcome.trace.winning_posture == "guarded"
+    assert outcome.trace.discourse_posture["selected_draft_posture"] == "guarded"
+    assert [attempt.posture_tag for attempt in outcome.trace.preflight_attempts] == [
+        "baseline",
+        "direct",
+        "guarded",
+        "alternative",
+    ]
+
+
+def test_preflight_deduplicates_identical_draft_verifications_across_postures() -> None:
+    calls = {"n": 0}
+
+    def counting_check(ctx: Any) -> Sequence[VerificationIssue]:
+        calls["n"] += 1
+        if "SECRET" in ctx.target_text:
+            return [
+                VerificationIssue(
+                    rule_id="counting_rule",
+                    code="secret_leak",
+                    dimension="epistemic_safety",
+                    severity="error",
+                    message="secret leaked",
+                    span="SECRET",
+                )
+            ]
+        return []
+
+    rule = CallableVerificationRule(
+        "counting_rule", counting_check, dimension="epistemic_safety"
+    )
+
+    # Identical passing text across two postures: rule runs once, both attempts recorded.
+    pass_pipeline = _pipeline(
+        responder=lambda _p, _s: {"speech": "Public evidence favors patience."},
+        rules=[rule],
+        best_of_n=2,
+    )
+    pass_outcome = pass_pipeline.generate(
+        1,
+        stage_id="dedup_pass",
+        stimulus="Discuss.",
+        channel=ChannelSpec(channel_id="public", mandatory=True),
+        brief=_brief(2),
+    )
+    assert calls["n"] == 1
+    assert pass_outcome.trace is not None
+    assert [a.posture_tag for a in pass_outcome.trace.preflight_attempts] == [
+        "baseline",
+        "direct",
+    ]
+
+    # Identical failing text across two postures: fails once + fallback verified once = +2 calls.
+    calls["n"] = 0
+    fail_pipeline = _pipeline(
+        responder=lambda _p, _s: {"speech": "SECRET private note."},
+        rules=[rule],
+        best_of_n=2,
+    )
+    fail_outcome = fail_pipeline.generate(
+        1,
+        stage_id="dedup_fail",
+        stimulus="Discuss.",
+        channel=ChannelSpec(channel_id="public", mandatory=True),
+        brief=_brief(2),
+    )
+    assert calls["n"] == 2
+    assert fail_outcome.sanitized is True
+    assert fail_outcome.trace is not None
+    assert [a.posture_tag for a in fail_outcome.trace.preflight_attempts] == [
+        "baseline",
+        "baseline",
+        "direct",
+        "direct",
+    ]
+
+
+def test_forked_listener_appraisal_seam_reranks_multi_step_listener_frontier_shift() -> None:
+    seats = ("p0", "p1", "p2")
+    counts = {"role_a": 1, "good": 1, "evil": 1}
+    public_space = ConstraintSpace.from_label_counts(seats, counts)
+    p0_focal = ConstraintSpace.from_label_counts(
+        seats, counts, pinned_labels={"p0": ("role_a",), "p2": ("evil",)}
+    )
+    p1_focal = ConstraintSpace.from_label_counts(
+        seats, counts, pinned_labels={"p1": ("good",)}
+    )
+    p2_focal = ConstraintSpace.from_label_counts(
+        seats, counts, pinned_labels={"p2": ("evil",)}
+    )
+
+    runner = SandboxedSlotRunner(
+        GEN0_GENOME.slots,
+        expected_functions=DEFAULT_COGNITIVE_SCHEMA.expected_functions(),
+    )
+    speaker_tracker = HeterogeneousBeliefTracker(
+        public_space,
+        p0_focal,
+        focal_id="p0",
+        slot_runner=runner,
+        actor_ids=seats,
+    )
+    ally_client = LLMClient("stub")
+    adv_client = LLMClient("stub")
+    ally = CounterArcAgent(
+        "p1",
+        genome=GEN0_GENOME,
+        client=ally_client,
+        seat_ids=seats,
+        use_llm_for_actions=False,
+    )
+    ally.initialize_epistemics(
+        EpistemicSeed(public_space=public_space, focal_space=p1_focal)
+    )
+    adversary = CounterArcAgent(
+        "p2",
+        genome=GEN0_GENOME,
+        client=adv_client,
+        seat_ids=seats,
+        use_llm_for_actions=False,
+    )
+    adversary.initialize_epistemics(
+        EpistemicSeed(public_space=public_space, focal_space=p2_focal)
+    )
+    assert isinstance(ally, ForkableListener)
+    assert isinstance(adversary, ForkableListener)
+    assert ally.belief_tracker is not None
+    assert adversary.belief_tracker is not None
+    assert ally.planner is not None
+    assert adversary.planner is not None
+
+    ally_marginals_before = ally.belief_tracker.focal_space.marginals()
+    adv_marginals_before = adversary.belief_tracker.focal_space.marginals()
+    ally_head_before = ally.memory.timeline.info().head_step
+    adv_head_before = adversary.memory.timeline.info().head_step
+    ally_leafs_before = ally.planner.last_leaf_payloads
+    adv_leafs_before = adversary.planner.last_leaf_payloads
+
+    ally_next_actions = (
+        ActionCandidate(
+            action_id="cooperate_with_p0",
+            actor_id="p1",
+            label="Cooperate with p0 against p2",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    outcome="success",
+                    probability=1.0,
+                    leaf=SubsetThresholdLeafSpec(
+                        entities=("p2",),
+                        target_labels=("evil",),
+                        threshold_count=1,
+                        activation_rate=1.0,
+                        below_threshold_value=0.0,
+                        above_threshold_value=1.0,
+                    ),
+                ),
+            ),
+        ),
+        ActionCandidate(
+            action_id="stall_vote",
+            actor_id="p1",
+            label="Stall and distrust everyone",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    outcome="neutral",
+                    probability=1.0,
+                    leaf=PointLeafSpec(value=0.5),
+                ),
+            ),
+        ),
+    )
+    adv_next_actions = (
+        ActionCandidate(
+            action_id="assassinate_p0",
+            actor_id="p2",
+            label="Target p0 as role_a",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    outcome="hit",
+                    probability=1.0,
+                    leaf=SubsetThresholdLeafSpec(
+                        entities=("p0",),
+                        target_labels=("role_a",),
+                        threshold_count=1,
+                        activation_rate=1.0,
+                        below_threshold_value=0.0,
+                        above_threshold_value=1.0,
+                    ),
+                ),
+            ),
+        ),
+        ActionCandidate(
+            action_id="assassinate_p1",
+            actor_id="p2",
+            label="Target p1 as role_a",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    outcome="hit",
+                    probability=1.0,
+                    leaf=SubsetThresholdLeafSpec(
+                        entities=("p1",),
+                        target_labels=("role_a",),
+                        threshold_count=1,
+                        activation_rate=1.0,
+                        below_threshold_value=0.0,
+                        above_threshold_value=1.0,
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    guarded_claim = RelationalClaimOp(
+        speaker_id="p0",
+        target_id="p2",
+        claim_kind="accuse",
+        polarity="deny",
+        target_labels=("evil",),
+        informed_likelihoods={
+            "role_a": (0.75, 0.25),
+            "good": (0.72, 0.28),
+            "evil": (0.15, 0.45),
+        },
+        scope="public",
+    )
+    leaky_claim = RelationalClaimOp(
+        speaker_id="p0",
+        target_id="p2",
+        claim_kind="accuse",
+        polarity="deny",
+        target_labels=("evil",),
+        informed_likelihoods={
+            "role_a": (0.95, 0.05),
+            "good": (0.15, 0.15),
+            "evil": (0.05, 0.35),
+        },
+        scope="public",
+    )
+
+    def ops_for_draft(text: str) -> tuple[RelationalClaimOp, ...]:
+        if "certain p2 is evil" in text:
+            return (leaky_claim,)
+        if "public evidence points to p2" in text:
+            return (guarded_claim,)
+        return ()
+
+    drafts_out = [
+        {"speech": "Let us observe more before deciding."},
+        {"speech": "I am certain p2 is evil."},
+        {"speech": "The public evidence points to p2 as the risk."},
+    ]
+    call_idx = {"n": 0}
+
+    def responder(_prompt: str, _system: str | None) -> Mapping[str, Any]:
+        payload = drafts_out[call_idx["n"]]
+        call_idx["n"] += 1
+        return payload
+
+    pre_cache: dict[str, Any] = {}
+    listeners: Mapping[str, ForkableListener] = {"p1": ally, "p2": adversary}
+
+    def appraisal_fn(draft_text: str) -> Any:
+        return appraise_utterance_with_forked_listeners(
+            speaker_tracker,
+            listeners,
+            speaker_id="p0",
+            draft_text=draft_text,
+            step=1,
+            channel_id="public",
+            scope="public",
+            epistemic_ops=ops_for_draft(draft_text),
+            ally_ids=("p1",),
+            adversary_ids=("p2",),
+            fragile_labels=("role_a",),
+            listener_next_actions={"p1": ally_next_actions, "p2": adv_next_actions},
+            ally_preferred_actions={"p1": ("cooperate_with_p0",)},
+            adversary_feared_actions={"p2": ("assassinate_p0",)},
+            pre_planning_cache=pre_cache,
+        )
+
+    # Confirm the forked listener appraisal distinguishes inert, leaky, and guarded drafts.
+    inert_app = appraisal_fn(drafts_out[0]["speech"])
+    leaky_app = appraisal_fn(drafts_out[1]["speech"])
+    guarded_app = appraisal_fn(drafts_out[2]["speech"])
+    assert inert_app.ally_alignment == pytest.approx(0.0)
+    assert guarded_app.ally_alignment > 0.0
+    assert leaky_app.adversary_exposure > guarded_app.adversary_exposure + 0.15
+
+    brief = PersuasionBrief(
+        focal_goal=None,
+        ranked_goals=(),
+        planning=PlanningResult(candidates=(), pruned_action_ids=(), posteriors={}),
+        discourse_posture=DiscoursePosture(
+            plausibility_weight=1.5,
+            observer_shift_penalty=2.5,
+            commitment_budget=2,
+        ),
+        prompt_fragment="",
+    )
+    pipeline = _pipeline(responder=responder, best_of_n=3)
+    outcome = pipeline.generate(
+        1,
+        stage_id="forked_listener_rerank",
+        stimulus="Speak to the table.",
+        channel=ChannelSpec(channel_id="public", scope="public", mandatory=True),
+        brief=brief,
+        speech_appraisal_fn=appraisal_fn,
+    )
+
+    assert outcome.text == "The public evidence points to p2 as the risk."
+    assert outcome.trace is not None
+    assert outcome.trace.winning_posture == "guarded"
+    assert outcome.trace.discourse_posture["selected_draft_posture"] == "guarded"
+    assert [a.posture_tag for a in outcome.trace.preflight_attempts] == [
+        "baseline",
+        "direct",
+        "guarded",
+    ]
+    assert ally_client.total_usage.api_calls == 0
+    assert adv_client.total_usage.api_calls == 0
+    assert ally.belief_tracker.focal_space.marginals() == ally_marginals_before
+    assert adversary.belief_tracker.focal_space.marginals() == adv_marginals_before
+    assert ally.memory.timeline.info().head_step == ally_head_before
+    assert adversary.memory.timeline.info().head_step == adv_head_before
+    assert ally.planner.last_leaf_payloads == ally_leafs_before
+    assert adversary.planner.last_leaf_payloads == adv_leafs_before
+
+    # Mixed-scope regression (e.g. Decrypto): group-scoped ally ops inside a public
+    # speech turn must reach authorized ally p1 but NEVER leak to adversary p2's fork.
+    ally_ident_actions = (
+        ActionCandidate(
+            action_id="trust_p0_as_role_a",
+            actor_id="p1",
+            label="Align with p0 as role_a",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    outcome="aligned",
+                    probability=1.0,
+                    leaf=SubsetThresholdLeafSpec(
+                        entities=("p0",),
+                        target_labels=("role_a",),
+                        threshold_count=1,
+                        activation_rate=1.0,
+                        below_threshold_value=0.0,
+                        above_threshold_value=1.0,
+                    ),
+                ),
+            ),
+        ),
+        ActionCandidate(
+            action_id="hedge_p0",
+            actor_id="p1",
+            label="Hedge",
+            outcome_branches=(
+                OutcomeBranchSpec(
+                    outcome="neutral",
+                    probability=1.0,
+                    leaf=PointLeafSpec(value=0.5),
+                ),
+            ),
+        ),
+    )
+    mixed_ops: tuple[ActionLikelihoodOp, ...] = (
+        ActionLikelihoodOp(
+            actor_id="p0",
+            action="broadcast",
+            legal_actions=("broadcast",),
+            public_label_likelihoods={"role_a": 1.0, "good": 1.0, "evil": 1.0},
+            scope="public",
+            force_likelihood_update=True,
+        ),
+        ActionLikelihoodOp(
+            actor_id="p0",
+            action="team_channel_clue",
+            legal_actions=("team_channel_clue",),
+            public_label_likelihoods={"role_a": 0.98, "good": 0.01, "evil": 0.01},
+            scope="group",
+            group_members=("p0", "p1"),
+            force_likelihood_update=True,
+        ),
+    )
+    mixed_appraisal = appraise_utterance_with_forked_listeners(
+        speaker_tracker,
+        listeners,
+        speaker_id="p0",
+        draft_text="Mixed-scope broadcast clue.",
+        step=2,
+        channel_id="public",
+        scope="public",
+        epistemic_ops=mixed_ops,
+        ally_ids=("p1",),
+        adversary_ids=("p2",),
+        fragile_labels=("role_a",),
+        listener_next_actions={"p1": ally_ident_actions, "p2": adv_next_actions},
+        ally_preferred_actions={"p1": ("trust_p0_as_role_a",)},
+        adversary_feared_actions={"p2": ("assassinate_p0",)},
+    )
+    assert mixed_appraisal.ally_alignment > 0.04
+    assert mixed_appraisal.adversary_exposure == pytest.approx(0.0, abs=1e-9)
+    assert mixed_appraisal.identification_delta == pytest.approx(0.0, abs=1e-9)
