@@ -1,35 +1,58 @@
 """Bounded best-response unilateral regret (approx NashConv) over a move deck.
 
 The evaluator records the baseline profile utility for every faction, searches
-a small set of mutated best responses through a structural mutation proposer (or
-a custom mutator), and reports per-faction regret in normalized and raw units.
+a bounded set of sandbox-validated, canonically distinct best-response mutants
+through a :class:`~counterarc.core.ports.GenomeProposer` (or custom mutator),
+and selects ``best_response_genome`` on held-out utilities whenever
+``evaluate_heldout`` is supplied.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from scipy.stats import spearmanr
 
-from counterarc.core.genome_schema import HarnessGenome, ReflectiveCase
+from counterarc.core.genome import (
+    GenomeSchema,
+    HarnessGenome,
+    ReflectiveCase,
+    SlotRole,
+)
+from counterarc.core.ports import GenomeProposer
+from counterarc.core.sandbox import SandboxValidator
 
 from .runner import EvaluationSummary, PopulationAggregate
 
 
-@dataclass(frozen=True)
-class OpponentTendencyDossier:
+class OpponentTendencyDossier(BaseModel):
     """Compact summary of a target policy's exploitable tendencies."""
 
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     target_genome_id: str
-    faction_utilities: Mapping[str, float] = field(default_factory=dict)
+    faction_utilities: dict[str, float] = Field(default_factory=dict)
     weakest_faction: str = ""
-    fallback_rates: Mapping[str, float] = field(default_factory=dict)
-    brier_scores: Mapping[str, float] = field(default_factory=dict)
-    clean_speech_rates: Mapping[str, float] = field(default_factory=dict)
+    fallback_rates: dict[str, float] = Field(default_factory=dict)
+    brier_scores: dict[str, float] = Field(default_factory=dict)
+    clean_speech_rates: dict[str, float] = Field(default_factory=dict)
     anti_cipher_violations: tuple[str, ...] = ()
+
+    @field_validator(
+        "faction_utilities",
+        "fallback_rates",
+        "brier_scores",
+        "clean_speech_rates",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_float_map(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
     @classmethod
     def from_summary(
@@ -68,28 +91,26 @@ class OpponentTendencyDossier:
         )
 
     def to_adversarial_cases(
-        self, target_slots: Sequence[str]
+        self,
+        target_slots: Sequence[str] = (),
+        *,
+        schema: GenomeSchema | None = None,
     ) -> tuple[ReflectiveCase, ...]:
-        """Build targeted adversarial ``ReflectiveCase`` prompts from the dossier."""
+        """Builds role-targeted adversarial ``ReflectiveCase`` prompts from the dossier."""
         slots = tuple(str(s) for s in target_slots)
-        if not slots:
+        if not slots and schema is None:
             return ()
+
+        def _slot_for(role: SlotRole) -> str:
+            if schema is not None:
+                if schema.has_role(role):
+                    spec = schema.slot_for_role(role)
+                    if not slots or spec.name in slots:
+                        return spec.name
+                return slots[0] if slots else ""
+            return slots[0] if len(slots) == 1 else ""
+
         cases: list[ReflectiveCase] = []
-        belief_slot = (
-            "likelihood_modulator.py"
-            if "likelihood_modulator.py" in slots
-            else slots[0]
-        )
-        value_slot = (
-            "leaf_evaluator.py"
-            if "leaf_evaluator.py" in slots
-            else slots[0]
-        )
-        frontier_slot = (
-            "frontier_policy.py"
-            if "frontier_policy.py" in slots
-            else slots[0]
-        )
         if self.brier_scores:
             worst_faction, worst_brier = max(
                 self.brier_scores.items(), key=lambda item: (item[1], item[0])
@@ -98,7 +119,8 @@ class OpponentTendencyDossier:
                 ReflectiveCase(
                     case_id=f"adv_brier_{worst_faction}",
                     step=0,
-                    target_slot=belief_slot,
+                    target_role=SlotRole.BELIEF_MODULATOR,
+                    target_slot=_slot_for(SlotRole.BELIEF_MODULATOR),
                     category="adversarial_belief_exploit",
                     severity=min(1.0, max(0.3, worst_brier)),
                     summary=(
@@ -114,7 +136,8 @@ class OpponentTendencyDossier:
                 ReflectiveCase(
                     case_id=f"adv_faction_{self.weakest_faction}",
                     step=0,
-                    target_slot=value_slot,
+                    target_role=SlotRole.LEAF_EVALUATOR,
+                    target_slot=_slot_for(SlotRole.LEAF_EVALUATOR),
                     category="adversarial_valuation_exploit",
                     severity=min(1.0, max(0.35, 1.0 - weak_u)),
                     summary=(
@@ -133,7 +156,8 @@ class OpponentTendencyDossier:
                     ReflectiveCase(
                         case_id=f"adv_frontier_{worst_f}",
                         step=0,
-                        target_slot=frontier_slot,
+                        target_role=SlotRole.FRONTIER_POLICY,
+                        target_slot=_slot_for(SlotRole.FRONTIER_POLICY),
                         category="adversarial_frontier_exploit",
                         severity=min(1.0, max(0.3, 1.0 - worst_clean)),
                         summary=(
@@ -144,17 +168,6 @@ class OpponentTendencyDossier:
                     )
                 )
         return tuple(cases)
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "target_genome_id": self.target_genome_id,
-            "faction_utilities": dict(self.faction_utilities),
-            "weakest_faction": self.weakest_faction,
-            "fallback_rates": dict(self.fallback_rates),
-            "brier_scores": dict(self.brier_scores),
-            "clean_speech_rates": dict(self.clean_speech_rates),
-            "anti_cipher_violations": list(self.anti_cipher_violations),
-        }
 
 
 def spearman_rank_calibration(
@@ -175,100 +188,63 @@ def spearman_rank_calibration(
     return 0.0 if not np.isfinite(corr) else corr
 
 
-@runtime_checkable
-class MutationProposer(Protocol):
-    """Structural proposer used to generate best-response mutations."""
-
-    def propose(
-        self,
-        *,
-        genome: HarnessGenome,
-        cases: Sequence[ReflectiveCase],
-        target_slots: Sequence[str],
-        generation: int = 0,
-    ) -> Mapping[str, str]: ...
-
-
-@dataclass(frozen=True)
-class RegretReport:
+class RegretReport(BaseModel):
     """Per-faction unilateral regret diagnostics for one profile."""
 
-    baseline_utilities: Mapping[str, float] = field(default_factory=dict)
-    baseline_utilities_raw: Mapping[str, float] = field(default_factory=dict)
-    best_response_utilities: Mapping[str, float] = field(default_factory=dict)
-    best_response_utilities_raw: Mapping[str, float] = field(default_factory=dict)
-    regret_by_faction: Mapping[str, float] = field(default_factory=dict)
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    baseline_utilities: dict[str, float] = Field(default_factory=dict)
+    baseline_utilities_raw: dict[str, float] = Field(default_factory=dict)
+    best_response_utilities: dict[str, float] = Field(default_factory=dict)
+    best_response_utilities_raw: dict[str, float] = Field(default_factory=dict)
+    regret_by_faction: dict[str, float] = Field(default_factory=dict)
     approx_nash_conv: float = 0.0
     approx_nash_conv_raw: float = 0.0
-    best_response_policy_ids: Mapping[str, str] = field(default_factory=dict)
+    best_response_policy_ids: dict[str, str] = Field(default_factory=dict)
     mutant_genome_ids: tuple[str, ...] = ()
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-    best_genome_by_faction: Mapping[str, HarnessGenome] = field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    best_genome_by_faction: dict[str, HarnessGenome] = Field(default_factory=dict)
     best_response_genome: HarnessGenome | None = None
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "baseline_utilities", {str(k): float(v) for k, v in self.baseline_utilities.items()}
-        )
-        object.__setattr__(
-            self,
-            "baseline_utilities_raw",
-            {str(k): float(v) for k, v in self.baseline_utilities_raw.items()},
-        )
-        object.__setattr__(
-            self,
-            "best_response_utilities",
-            {str(k): float(v) for k, v in self.best_response_utilities.items()},
-        )
-        object.__setattr__(
-            self,
-            "best_response_utilities_raw",
-            {str(k): float(v) for k, v in self.best_response_utilities_raw.items()},
-        )
-        object.__setattr__(
-            self, "regret_by_faction", {str(k): float(v) for k, v in self.regret_by_faction.items()}
-        )
-        object.__setattr__(
-            self,
-            "best_response_policy_ids",
-            {str(k): str(v) for k, v in self.best_response_policy_ids.items()},
-        )
-        object.__setattr__(
-            self,
-            "best_genome_by_faction",
-            {str(k): v for k, v in self.best_genome_by_faction.items()},
-        )
-        object.__setattr__(
-            self, "mutant_genome_ids", tuple(str(item) for item in self.mutant_genome_ids)
-        )
-        object.__setattr__(self, "metadata", dict(self.metadata))
+    @field_validator(
+        "baseline_utilities",
+        "baseline_utilities_raw",
+        "best_response_utilities",
+        "best_response_utilities_raw",
+        "regret_by_faction",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_float_dict(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "baseline_utilities": dict(self.baseline_utilities),
-            "baseline_utilities_raw": dict(self.baseline_utilities_raw),
-            "best_response_utilities": dict(self.best_response_utilities),
-            "best_response_utilities_raw": dict(self.best_response_utilities_raw),
-            "regret_by_faction": dict(self.regret_by_faction),
-            "approx_nash_conv": float(self.approx_nash_conv),
-            "approx_nash_conv_raw": float(self.approx_nash_conv_raw),
-            "best_response_policy_ids": dict(self.best_response_policy_ids),
-            "best_genome_by_faction": {
-                str(faction): genome.to_dict()
-                for faction, genome in self.best_genome_by_faction.items()
-            },
-            "best_response_genome": (
-                self.best_response_genome.to_dict()
-                if self.best_response_genome is not None
-                else None
-            ),
-            "mutant_genome_ids": list(self.mutant_genome_ids),
-            "metadata": dict(self.metadata),
-        }
+    @field_validator("best_response_policy_ids", mode="before")
+    @classmethod
+    def _coerce_str_dict(cls, value: Any) -> dict[str, str]:
+        if isinstance(value, Mapping):
+            return {str(k): str(v) for k, v in value.items()}
+        return {}
+
+    @field_validator("best_genome_by_faction", mode="before")
+    @classmethod
+    def _coerce_genome_dict(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return {str(k): v for k, v in value.items()}
+        return {}
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _coerce_meta(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
 
 
 ProfileEvaluator = Callable[[HarnessGenome], EvaluationSummary]
 Mutator = Callable[[HarnessGenome, int], HarnessGenome]
+Rung0CheckFn = Callable[[HarnessGenome, HarnessGenome], bool]
 
 
 class UnilateralRegretEvaluator:
@@ -278,16 +254,71 @@ class UnilateralRegretEvaluator:
         self,
         evaluate_profile: ProfileEvaluator,
         *,
-        proposer: MutationProposer | None = None,
+        proposer: GenomeProposer | None = None,
         mutator: Mutator | None = None,
+        schema: GenomeSchema | None = None,
+        sandbox: SandboxValidator | None = None,
+        rung0_validator: Rung0CheckFn | None = None,
         target_slots: Sequence[str] = (),
         max_mutations: int = 4,
+        archive: Any | None = None,
     ) -> None:
         self.evaluate_profile = evaluate_profile
         self.proposer = proposer
         self.mutator = mutator
+        self.schema = schema
+        self.sandbox = sandbox or SandboxValidator()
+        self.rung0_validator = rung0_validator
         self.target_slots = tuple(str(slot) for slot in target_slots)
         self.max_mutations = max(1, int(max_mutations))
+        self.archive = archive
+
+    def _validate_mutant(
+        self, baseline: HarnessGenome, mutant: HarnessGenome
+    ) -> bool:
+        """Validates every changed Python slot and optional Rung-0 gate."""
+        for slot, text in mutant.slots.items():
+            if text == baseline.slots.get(slot):
+                continue
+            is_py = (
+                self.schema.slot(slot).is_python
+                if self.schema is not None and slot in self.schema.slots
+                else (
+                    mutant.slot_kinds.get(slot) or baseline.slot_kinds.get(slot)
+                )
+                == "python"
+            )
+            if not is_py:
+                continue
+            if self.schema is not None and slot in self.schema.slots:
+                res = self.sandbox.validate_runtime(self.schema.slot(slot), str(text))
+            else:
+                res = self.sandbox.validate(str(text))
+            if not res.ok:
+                return False
+        if self.rung0_validator is not None:
+            try:
+                if not bool(self.rung0_validator(baseline, mutant)):
+                    return False
+            except Exception:  # noqa: BLE001
+                return False
+        return True
+
+    def _filter_mutations(
+        self,
+        baseline: HarnessGenome,
+        candidates: Sequence[HarnessGenome],
+    ) -> tuple[HarnessGenome, ...]:
+        seen_hashes: set[str] = {baseline.genome_hash}
+        accepted: list[HarnessGenome] = []
+        for mutant in candidates:
+            if mutant.genome_hash in seen_hashes:
+                continue
+            if not self._validate_mutant(baseline, mutant):
+                continue
+            seen_hashes.add(mutant.genome_hash)
+            accepted.append(mutant)
+        return tuple(accepted)
 
     def _generate_mutations(
         self,
@@ -295,7 +326,7 @@ class UnilateralRegretEvaluator:
         *,
         cases: Sequence[ReflectiveCase] = (),
     ) -> tuple[HarnessGenome, ...]:
-        mutations: list[HarnessGenome] = []
+        raw_mutations: list[HarnessGenome] = []
         for index in range(self.max_mutations):
             generated: HarnessGenome | None = None
             if self.mutator is not None:
@@ -312,12 +343,14 @@ class UnilateralRegretEvaluator:
                     else ()
                 )
                 try:
-                    updates = self.proposer.propose(
-                        genome=baseline,
+                    batch = self.proposer.propose(
+                        baseline,
                         cases=cases,
                         target_slots=slots,
                         generation=index,
+                        archive=self.archive,
                     )
+                    updates = batch.updates
                 except (KeyError, TypeError, ValueError):
                     updates = {}
                 if updates:
@@ -327,9 +360,9 @@ class UnilateralRegretEvaluator:
                         generation=baseline.generation + 1,
                         parent_ids=(baseline.genome_id,),
                     )
-            if generated is not None and generated.genome_id != baseline.genome_id:
-                mutations.append(generated)
-        return tuple(mutations)
+            if generated is not None and generated.genome_hash != baseline.genome_hash:
+                raw_mutations.append(generated)
+        return self._filter_mutations(baseline, raw_mutations)
 
     def evaluate(
         self,
@@ -342,7 +375,9 @@ class UnilateralRegretEvaluator:
         dossier = OpponentTendencyDossier.from_summary(
             baseline_genome.genome_id, baseline_summary
         )
-        adversarial_cases = dossier.to_adversarial_cases(self.target_slots)
+        adversarial_cases = dossier.to_adversarial_cases(
+            self.target_slots, schema=self.schema
+        )
         baseline_utilities = {
             str(faction): float(aggregate.mean_normalized_utility)
             for faction, aggregate in baseline_summary.candidate_by_faction.items()
@@ -352,9 +387,12 @@ class UnilateralRegretEvaluator:
             for faction, aggregate in baseline_summary.candidate_by_faction.items()
         }
         if mutations is None:
-            mutations = self._generate_mutations(
+            active_mutations = self._generate_mutations(
                 baseline_genome, cases=adversarial_cases
             )
+        else:
+            active_mutations = self._filter_mutations(baseline_genome, mutations)
+
         best_utilities = dict(baseline_utilities)
         best_raw = dict(baseline_raw)
         best_ids: dict[str, str] = {
@@ -365,7 +403,7 @@ class UnilateralRegretEvaluator:
         }
         best_response_genome = baseline_genome
         best_response_score = sum(baseline_utilities.values())
-        for mutant in mutations:
+        for mutant in active_mutations:
             summary = self.evaluate_profile(mutant)
             mutant_utilities: dict[str, float] = {}
             for faction, aggregate in summary.candidate_by_faction.items():
@@ -389,8 +427,8 @@ class UnilateralRegretEvaluator:
             for faction in best_utilities
         }
         metadata: dict[str, Any] = {
-            "mutations_evaluated": len(mutations),
-            "opponent_dossier": dossier.as_dict(),
+            "mutations_evaluated": len(active_mutations),
+            "opponent_dossier": dossier.model_dump(mode="json"),
             "adversarial_cases_count": len(adversarial_cases),
             "heldout_validated": evaluate_heldout is not None,
             "in_sample_regret_by_faction": dict(in_sample_regret),
@@ -398,8 +436,9 @@ class UnilateralRegretEvaluator:
         }
 
         if evaluate_heldout is not None:
-            # Re-evaluate baseline and selected per-faction best responses on the
-            # held-out split to eliminate positive max-noise selection bias.
+            # Re-evaluate baseline and candidate best responses on the held-out
+            # split to eliminate in-sample selection bias in regret AND
+            # ``best_response_genome`` selection.
             ho_base_summary = evaluate_heldout(baseline_genome)
             ho_base_u = {
                 str(faction): float(aggregate.mean_normalized_utility)
@@ -409,23 +448,58 @@ class UnilateralRegretEvaluator:
                 str(faction): float(aggregate.mean_raw_utility)
                 for faction, aggregate in ho_base_summary.candidate_by_faction.items()
             }
+            base_hash = baseline_genome.genome_hash
             ho_eval_cache: dict[str, EvaluationSummary] = {
-                baseline_genome.genome_id: ho_base_summary
+                base_hash: ho_base_summary
             }
             ho_best_u = dict(ho_base_u)
             ho_best_raw = dict(ho_base_raw)
+            ho_best_ids: dict[str, str] = {
+                faction: baseline_genome.genome_id for faction in ho_base_u
+            }
+            ho_best_genomes: dict[str, HarnessGenome] = {
+                faction: baseline_genome for faction in ho_base_u
+            }
+
+            candidate_pool: dict[str, HarnessGenome] = {
+                g.genome_hash: g for g in (*best_genomes.values(), best_response_genome)
+            }
+            for ghash, cand_genome in candidate_pool.items():
+                if ghash not in ho_eval_cache:
+                    ho_eval_cache[ghash] = evaluate_heldout(cand_genome)
+
             for faction, br_genome in best_genomes.items():
-                if br_genome.genome_id not in ho_eval_cache:
-                    ho_eval_cache[br_genome.genome_id] = evaluate_heldout(br_genome)
-                ho_summary = ho_eval_cache[br_genome.genome_id]
+                ho_summary = ho_eval_cache[br_genome.genome_hash]
                 agg = ho_summary.candidate_by_faction.get(faction)
-                if agg is not None:
+                if agg is not None and float(agg.mean_normalized_utility) > ho_best_u.get(
+                    faction, float("-inf")
+                ):
                     ho_best_u[faction] = float(agg.mean_normalized_utility)
                     ho_best_raw[faction] = float(agg.mean_raw_utility)
+                    ho_best_ids[faction] = br_genome.genome_id
+                    ho_best_genomes[faction] = br_genome
+
+            best_ho_genome = baseline_genome
+            best_ho_score = sum(ho_base_u.values())
+            for ghash, cand_genome in candidate_pool.items():
+                if ghash == base_hash:
+                    continue
+                ho_summary = ho_eval_cache[ghash]
+                cand_score = sum(
+                    float(agg.mean_normalized_utility)
+                    for agg in ho_summary.candidate_by_faction.values()
+                )
+                if cand_score > best_ho_score:
+                    best_ho_score = cand_score
+                    best_ho_genome = cand_genome
+
             baseline_utilities = ho_base_u
             baseline_raw = ho_base_raw
             best_utilities = ho_best_u
             best_raw = ho_best_raw
+            best_ids = ho_best_ids
+            best_genomes = ho_best_genomes
+            best_response_genome = best_ho_genome
 
         regret = {
             faction: max(
@@ -448,19 +522,18 @@ class UnilateralRegretEvaluator:
             best_response_policy_ids=best_ids,
             best_genome_by_faction=best_genomes,
             best_response_genome=best_response_genome,
-            mutant_genome_ids=tuple(
-                mutant.genome_id for mutant in mutations
-            ),
+            mutant_genome_ids=tuple(mutant.genome_id for mutant in active_mutations),
             metadata=metadata,
         )
 
 
 __all__ = [
+    "GenomeProposer",
     "Mutator",
-    "MutationProposer",
     "OpponentTendencyDossier",
     "ProfileEvaluator",
     "RegretReport",
+    "Rung0CheckFn",
     "UnilateralRegretEvaluator",
     "spearman_rank_calibration",
 ]

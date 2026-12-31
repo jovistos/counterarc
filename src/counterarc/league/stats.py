@@ -5,10 +5,10 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict
 from scipy.stats import binomtest
 
 
@@ -89,9 +89,10 @@ def paired_sign_flip_p(
     return float((extreme + 1) / (count + 1))
 
 
-@dataclass(frozen=True)
-class PairedComparisonReport:
+class PairedComparisonReport(BaseModel):
     """Paired deal-level statistical comparison between candidate A and B."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     deals: int
     mean_utility_delta: float
@@ -99,16 +100,6 @@ class PairedComparisonReport:
     ci_high: float
     sign_flip_p: float
     mcnemar_p: float
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "deals": int(self.deals),
-            "mean_utility_delta": float(self.mean_utility_delta),
-            "ci_low": float(self.ci_low),
-            "ci_high": float(self.ci_high),
-            "sign_flip_p": float(self.sign_flip_p),
-            "mcnemar_p": float(self.mcnemar_p),
-        }
 
 
 def compare_deal_outcomes(
@@ -208,9 +199,10 @@ def studentized_bootstrap_ci(
     return (mean_delta, mean_delta - t_high * se, mean_delta - t_low * se)
 
 
-@dataclass(frozen=True)
-class PairedRaceDecision:
+class PairedRaceDecision(BaseModel):
     """Sequential paired racing (SPRT-style) stopping verdict."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     status: Literal["continue", "accept", "reject"]
     deals_evaluated: int
@@ -221,19 +213,6 @@ class PairedRaceDecision:
     radius: float
     min_effect: float
     method: str = "empirical_bernstein"
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "deals_evaluated": int(self.deals_evaluated),
-            "stage": int(self.stage),
-            "mean_delta": float(self.mean_delta),
-            "lcb": float(self.lcb),
-            "ucb": float(self.ucb),
-            "radius": float(self.radius),
-            "min_effect": float(self.min_effect),
-            "method": self.method,
-        }
 
 
 def evaluate_paired_race(

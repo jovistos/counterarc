@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
+
 from counterarc.core.channels import SeatOutcome
+from counterarc.core.config import compute_deal_seed
 from counterarc.core.match import MatchRecord, drive_match
 from counterarc.core.ports import EpisodeEnv, EpistemicParticipant
 from counterarc.core.topology import FactionId, GameTopology, SeatId
@@ -36,31 +38,38 @@ ParticipantBuilder = Callable[[EpisodeEnv, SeatRoleAssignment, int], EpistemicPa
 CounterProvider = Callable[[EpistemicParticipant], Mapping[str, int]]
 
 
-@dataclass(frozen=True)
-class PopulationAggregate:
+class PopulationAggregate(BaseModel):
     """Domain-neutral aggregate of strictly owned seats' outcomes."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     games: int = 0
     wins: int = 0
     losses: int = 0
     draws: int = 0
-    raw_utility_sum: float = 0.0
-    normalized_utility_sum: float = 0.0
-    counters: Mapping[str, int] = field(default_factory=dict)
-    sums: Mapping[str, float] = field(default_factory=dict)
-    brier_count: int = 0
-    brier_sum: float = 0.0
-    side_brier_count: int = 0
-    side_brier_sum: float = 0.0
-    log_loss_sum: float = 0.0
+    raw_utility_sum: float = Field(default=0.0, exclude=True)
+    normalized_utility_sum: float = Field(default=0.0, exclude=True)
+    counters: dict[str, int] = Field(default_factory=dict)
+    sums: dict[str, float] = Field(default_factory=dict)
+    brier_count: int = Field(default=0, exclude=True)
+    brier_sum: float = Field(default=0.0, exclude=True)
+    side_brier_count: int = Field(default=0, exclude=True)
+    side_brier_sum: float = Field(default=0.0, exclude=True)
+    log_loss_sum: float = Field(default=0.0, exclude=True)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self, "counters", {str(k): int(v) for k, v in dict(self.counters).items()}
-        )
-        object.__setattr__(
-            self, "sums", {str(k): float(v) for k, v in dict(self.sums).items()}
-        )
+    @field_validator("counters", mode="before")
+    @classmethod
+    def _coerce_counters(cls, value: Any) -> dict[str, int]:
+        if isinstance(value, Mapping):
+            return {str(k): int(v) for k, v in value.items()}
+        return {}
+
+    @field_validator("sums", mode="before")
+    @classmethod
+    def _coerce_sums(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
     @classmethod
     def from_outcomes(cls, outcomes: Sequence[SeatOutcome]) -> PopulationAggregate:
@@ -118,18 +127,22 @@ class PopulationAggregate:
             log_loss_sum=self.log_loss_sum + other.log_loss_sum,
         )
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def win_rate(self) -> float:
         return self.wins / self.games if self.games else 0.0
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def mean_raw_utility(self) -> float:
         return self.raw_utility_sum / self.games if self.games else 0.0
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def mean_normalized_utility(self) -> float:
         return self.normalized_utility_sum / self.games if self.games else 0.0
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def side_brier_score(self) -> float | None:
         return (
@@ -138,21 +151,25 @@ class PopulationAggregate:
             else None
         )
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def brier_score(self) -> float | None:
         if self.brier_count:
             return self.brier_sum / self.brier_count
         return self.side_brier_score
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def brier_calibration(self) -> float | None:
         score = self.brier_score
         return None if score is None else max(0.0, min(1.0, 1.0 - score))
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def log_loss(self) -> float | None:
         return self.log_loss_sum / self.brier_count if self.brier_count else None
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def clean_speech_rate(self) -> float:
         speeches = int(self.counters.get("speeches", 0))
@@ -163,6 +180,7 @@ class PopulationAggregate:
         bad = min(speeches, sanitizations + fallbacks)
         return max(0.0, min(1.0, 1.0 - bad / speeches))
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def speech_fallback_rate(self) -> float:
         speeches = int(self.counters.get("speeches", 0))
@@ -171,33 +189,17 @@ class PopulationAggregate:
             return 0.0
         return max(0.0, min(1.0, fallbacks / speeches))
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "games": self.games,
-            "wins": self.wins,
-            "losses": self.losses,
-            "draws": self.draws,
-            "win_rate": self.win_rate,
-            "mean_raw_utility": self.mean_raw_utility,
-            "mean_normalized_utility": self.mean_normalized_utility,
-            "counters": dict(self.counters),
-            "sums": dict(self.sums),
-            "brier_score": self.brier_score,
-            "side_brier_score": self.side_brier_score,
-            "brier_calibration": self.brier_calibration,
-            "log_loss": self.log_loss,
-            "clean_speech_rate": self.clean_speech_rate,
-            "speech_fallback_rate": self.speech_fallback_rate,
-        }
 
-
-@dataclass(frozen=True)
-class RotationGameRecord:
+class RotationGameRecord(BaseModel):
     """One match under one topology rotation."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
 
     rotation_index: int
     assignments: tuple[SeatRoleAssignment, ...]
-    record: MatchRecord
+    record: MatchRecord = Field(exclude=True)
     candidate_seats: tuple[SeatId, ...]
     opponent_seats: tuple[SeatId, ...]
     candidate_faction: FactionId
@@ -210,88 +212,70 @@ class RotationGameRecord:
     def outcomes(self) -> Mapping[SeatId, SeatOutcome]:
         return self.record.seat_outcomes
 
-    def as_dict(self) -> dict[str, Any]:
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def utterances(self) -> int:
+        return int(self.anti_cipher.utterance_count)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def candidate_outcomes(self) -> dict[str, dict[str, Any]]:
         return {
-            "rotation_index": int(self.rotation_index),
-            "assignments": [
-                {
-                    "seat_id": item.seat_id,
-                    "faction_id": item.faction_id,
-                    "owner": item.owner,
-                    "policy_id": item.policy_id,
-                }
-                for item in self.assignments
-            ],
-            "candidate_seats": list(self.candidate_seats),
-            "opponent_seats": list(self.opponent_seats),
-            "candidate_faction": self.candidate_faction,
-            "candidate_win": bool(self.candidate_win),
-            "opponent_win": bool(self.opponent_win),
-            "utterances": int(self.anti_cipher.utterance_count),
-            "anti_cipher": self.anti_cipher.as_dict(),
-            "candidate_outcomes": {
-                seat: self.record.seat_outcomes[seat].model_dump()
-                for seat in self.candidate_seats
-                if seat in self.record.seat_outcomes
-            },
-            "opponent_outcomes": {
-                seat: self.record.seat_outcomes[seat].model_dump()
-                for seat in self.opponent_seats
-                if seat in self.record.seat_outcomes
-            },
-            "seed": int(self.seed),
+            seat: self.record.seat_outcomes[seat].model_dump()
+            for seat in self.candidate_seats
+            if seat in self.record.seat_outcomes
+        }
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def opponent_outcomes(self) -> dict[str, dict[str, Any]]:
+        return {
+            seat: self.record.seat_outcomes[seat].model_dump()
+            for seat in self.opponent_seats
+            if seat in self.record.seat_outcomes
         }
 
 
-@dataclass(frozen=True)
-class DealEvaluationResult:
+class DealEvaluationResult(BaseModel):
     """All rotations of one preset's deal."""
 
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
+
     deal_id: str
-    preset: Mapping[str, Any]
+    preset: dict[str, Any]
     topology: GameTopology
     rotations: tuple[RotationGameRecord, ...]
     candidate: PopulationAggregate
     opponent: PopulationAggregate
-    candidate_by_faction: Mapping[FactionId, PopulationAggregate]
+    candidate_by_faction: dict[FactionId, PopulationAggregate]
     utility_delta: float
     anti_cipher: AntiCipherReport
-    opponent_by_faction: Mapping[FactionId, PopulationAggregate] = field(
+    opponent_by_faction: dict[FactionId, PopulationAggregate] = Field(
         default_factory=dict
     )
     preset_index: int = 0
     opponent_policy_id: str = ""
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "deal_id": self.deal_id,
-            "preset": dict(self.preset),
-            "topology": self.topology.model_dump(),
-            "rotations": [rotation.as_dict() for rotation in self.rotations],
-            "candidate": self.candidate.as_dict(),
-            "opponent": self.opponent.as_dict(),
-            "candidate_by_faction": {
-                str(faction): aggregate.as_dict()
-                for faction, aggregate in self.candidate_by_faction.items()
-            },
-            "opponent_by_faction": {
-                str(faction): aggregate.as_dict()
-                for faction, aggregate in self.opponent_by_faction.items()
-            },
-            "utility_delta": float(self.utility_delta),
-            "anti_cipher": self.anti_cipher.as_dict(),
-            "preset_index": int(self.preset_index),
-            "opponent_policy_id": str(self.opponent_policy_id),
-        }
+    @field_validator("preset", mode="before")
+    @classmethod
+    def _coerce_preset(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
 
 
-@dataclass(frozen=True)
-class EvaluationSummary:
+class EvaluationSummary(BaseModel):
     """Aggregate evaluation over all deals in a cross-play or PSRO step."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
 
     candidate: PopulationAggregate
     opponent: PopulationAggregate
-    candidate_by_faction: Mapping[FactionId, PopulationAggregate]
+    candidate_by_faction: dict[FactionId, PopulationAggregate]
     mcnemar_p: float
     sign_flip_p: float
     utility_delta_ci: tuple[float, float, float]
@@ -300,7 +284,7 @@ class EvaluationSummary:
     anti_cipher_violations: tuple[str, ...]
     anti_cipher_applicable: bool = False
     deals: tuple[DealEvaluationResult, ...] = ()
-    opponent_by_faction: Mapping[FactionId, PopulationAggregate] = field(
+    opponent_by_faction: dict[FactionId, PopulationAggregate] = Field(
         default_factory=dict
     )
     tokens_per_deal: float = 0.0
@@ -310,6 +294,7 @@ class EvaluationSummary:
     def utility_delta(self) -> float:
         return float(self.utility_delta_ci[0])
 
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def efficiency_neg_log_tokens(self) -> float:
         return -math.log(max(1.0, float(self.tokens_per_deal)))
@@ -320,10 +305,11 @@ class EvaluationSummary:
         tokens_per_deal: float,
         wall_time_s_per_deal: float,
     ) -> EvaluationSummary:
-        return replace(
-            self,
-            tokens_per_deal=max(0.0, float(tokens_per_deal)),
-            wall_time_s_per_deal=max(0.0, float(wall_time_s_per_deal)),
+        return self.model_copy(
+            update={
+                "tokens_per_deal": max(0.0, float(tokens_per_deal)),
+                "wall_time_s_per_deal": max(0.0, float(wall_time_s_per_deal)),
+            }
         )
 
     @classmethod
@@ -392,33 +378,6 @@ class EvaluationSummary:
             opponent_by_faction=opponent_by_faction,
         )
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "candidate": self.candidate.as_dict(),
-            "opponent": self.opponent.as_dict(),
-            "candidate_by_faction": {
-                str(faction): aggregate.as_dict()
-                for faction, aggregate in self.candidate_by_faction.items()
-            },
-            "opponent_by_faction": {
-                str(faction): aggregate.as_dict()
-                for faction, aggregate in self.opponent_by_faction.items()
-            },
-            "mcnemar_p": float(self.mcnemar_p),
-            "sign_flip_p": float(self.sign_flip_p),
-            "utility_delta_ci": list(self.utility_delta_ci),
-            "anti_cipher": {
-                "passed": bool(self.anti_cipher_passed),
-                "applicable": bool(self.anti_cipher_applicable),
-                "score": float(self.anti_cipher_score),
-                "violations": list(self.anti_cipher_violations),
-            },
-            "tokens_per_deal": float(self.tokens_per_deal),
-            "wall_time_s_per_deal": float(self.wall_time_s_per_deal),
-            "efficiency_neg_log_tokens": float(self.efficiency_neg_log_tokens),
-            "deals": [deal.as_dict() for deal in self.deals],
-        }
-
 
 def _combine_anti_cipher(reports: Sequence[AntiCipherReport]) -> AntiCipherReport:
     applicable = [report for report in reports if report.applicable]
@@ -467,7 +426,7 @@ class DuplicateMatchRunner:
         self.max_parallel_actors = max(1, int(max_parallel_actors))
 
     def deal_seed(self, deal_index: int) -> int:
-        return self.base_seed * 100_003 + int(deal_index) * 997
+        return compute_deal_seed(self.base_seed, deal_index)
 
     def _merge_agent_counters(
         self,
@@ -541,7 +500,7 @@ class DuplicateMatchRunner:
             merged_outcomes = self._merge_agent_counters(
                 record.seat_outcomes, agents
             )
-            record = replace(record, seat_outcomes=merged_outcomes)
+            record = record.model_copy(update={"seat_outcomes": merged_outcomes})
             candidate_seats = rotation_candidate_seats(assignments)
             opponent_seats = rotation_opponent_seats(assignments)
             public_texts = tuple(
@@ -600,19 +559,27 @@ class DuplicateMatchRunner:
                 if seat in merged_outcomes
             ]
             # Normalize N-faction win comparison by seat mean so 3p/4p games do
-            # not inflate opponent_win via any(N-1 seats won).
-            cand_win_rate = (
-                sum(float(o.wins > 0) for o in cand_outcomes) / float(len(cand_outcomes))
-                if cand_outcomes
-                else 0.0
-            )
-            opp_win_rate = (
-                sum(float(o.wins > 0) for o in opp_outcomes) / float(len(opp_outcomes))
-                if opp_outcomes
-                else 0.0
-            )
-            candidate_win = cand_win_rate > opp_win_rate
-            opponent_win = opp_win_rate > cand_win_rate
+            # not inflate opponent_win via any(N-1 seats won). In homogeneous
+            # self-play (no opponent_seats), paired head-to-head wins are neither
+            # candidate_win nor opponent_win so McNemar stays neutral.
+            if opponent_seats:
+                cand_win_rate = (
+                    sum(float(o.wins > 0) for o in cand_outcomes)
+                    / float(len(cand_outcomes))
+                    if cand_outcomes
+                    else 0.0
+                )
+                opp_win_rate = (
+                    sum(float(o.wins > 0) for o in opp_outcomes)
+                    / float(len(opp_outcomes))
+                    if opp_outcomes
+                    else 0.0
+                )
+                candidate_win = cand_win_rate > opp_win_rate
+                opponent_win = opp_win_rate > cand_win_rate
+            else:
+                candidate_win = False
+                opponent_win = False
             faction = rotation_candidate_faction(assignments)
             rotation_record = RotationGameRecord(
                 rotation_index=rotation_index,
@@ -696,6 +663,13 @@ class DuplicateMatchRunner:
                     )
         candidate = PopulationAggregate.from_outcomes(candidate_outcomes)
         opponent = PopulationAggregate.from_outcomes(opponent_outcomes)
+        # When opponent.games == 0 (homogeneous self-play), utility_delta is 0.0
+        # rather than subtracting an empty opponent aggregate (0.0).
+        utility_delta = (
+            candidate.mean_normalized_utility - opponent.mean_normalized_utility
+            if opponent.games > 0
+            else 0.0
+        )
         return DealEvaluationResult(
             deal_id=str(deal_id),
             preset=dict(preset),
@@ -705,9 +679,7 @@ class DuplicateMatchRunner:
             opponent=opponent,
             candidate_by_faction=candidate_by_faction,
             opponent_by_faction=opponent_by_faction,
-            utility_delta=(
-                candidate.mean_normalized_utility - opponent.mean_normalized_utility
-            ),
+            utility_delta=utility_delta,
             anti_cipher=_combine_anti_cipher(
                 [rotation_record.anti_cipher for rotation_record in records]
             ),

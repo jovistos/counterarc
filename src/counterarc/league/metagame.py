@@ -4,21 +4,24 @@ Two exact equilibrium concepts are supported:
 
 * ``ZeroSumMinimaxSolver`` - primal/dual HiGHS LPs for two-player zero-sum
   win-share / normalized-EV meta-games.
-* ``MaxEntropyCCESolver`` - minimum-regret LP for the coarse correlated
-  equilibrium incentive constraints, followed by an analytic-gradient SLSQP
-  maximum-entropy refinement, with a deterministic max-welfare LP fallback.
+* ``MaxEntropyCCESolver`` - minimum-regret LP over a 2D focal-vs-opponent
+  summary matrix under row-player conditional switching-regret (correlated
+  equilibrium, CE <= CCE) incentive constraints, followed by an
+  analytic-gradient SLSQP maximum-entropy refinement, with a deterministic
+  max-welfare LP fallback.
 
-``MetaGameLeague`` stores an empirical payoff tensor per faction together with
-observation counts and exposes equilibrium support selection for PSRO.
+``MetaGameLeague`` stores a 2D focal-vs-opponent empirical payoff matrix per
+faction together with observation counts and exposes equilibrium support
+selection for PSRO.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, field_serializer, model_validator
 from scipy.optimize import linprog, minimize
 
 from counterarc.core.topology import PayoffKind
@@ -26,9 +29,12 @@ from counterarc.core.topology import PayoffKind
 from .runner import PopulationAggregate
 
 
-@dataclass(frozen=True)
-class MetaEquilibrium:
+class MetaEquilibrium(BaseModel):
     """Equilibrium mixture over policies plus its solver diagnostics."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
 
     policy_ids: tuple[str, ...]
     weights: tuple[float, ...]
@@ -37,8 +43,11 @@ class MetaEquilibrium:
     solver_kind: str
     joint_distribution: np.ndarray | None = None
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "policy_ids", tuple(str(item) for item in self.policy_ids))
+    @model_validator(mode="after")
+    def _normalize_fields(self) -> MetaEquilibrium:
+        object.__setattr__(
+            self, "policy_ids", tuple(str(item) for item in self.policy_ids)
+        )
         clean = [max(0.0, float(weight)) for weight in self.weights]
         total = sum(clean)
         if total > 0.0:
@@ -47,6 +56,11 @@ class MetaEquilibrium:
             clean = [1.0 / len(clean)] * len(clean)
         object.__setattr__(self, "weights", tuple(clean))
         object.__setattr__(self, "regret_bound", max(0.0, float(self.regret_bound)))
+        return self
+
+    @field_serializer("joint_distribution")
+    def _serialize_joint(self, value: np.ndarray | None) -> Any:
+        return None if value is None else value.tolist()
 
     def weight_of(self, policy_id: str) -> float:
         target = str(policy_id)
@@ -54,18 +68,6 @@ class MetaEquilibrium:
             if policy == target:
                 return float(weight)
         raise KeyError(f"unknown policy {policy_id!r}")
-
-    def as_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "policy_ids": list(self.policy_ids),
-            "weights": [float(weight) for weight in self.weights],
-            "value": float(self.value),
-            "regret_bound": float(self.regret_bound),
-            "solver_kind": self.solver_kind,
-        }
-        if self.joint_distribution is not None:
-            payload["joint_distribution"] = self.joint_distribution.tolist()
-        return payload
 
 
 def _as_square_matrix(payoff: Sequence[Sequence[float]] | np.ndarray) -> np.ndarray:
@@ -93,6 +95,8 @@ class ZeroSumMinimaxSolver:
         payoff_matrix: Sequence[Sequence[float]] | np.ndarray,
         *,
         policy_ids: Sequence[str],
+        symmetric: bool = False,
+        baseline: float = 0.5,
     ) -> MetaEquilibrium:
         matrix = _as_square_matrix(payoff_matrix)
         rows = matrix.shape[0]
@@ -106,10 +110,13 @@ class ZeroSumMinimaxSolver:
                 regret_bound=0.0,
                 solver_kind="zero_sum_minimax",
             )
+        solved_matrix = (
+            0.5 * (matrix - matrix.T) + float(baseline) if symmetric else matrix
+        )
         row_c = np.zeros(rows + 1, dtype=float)
         row_c[-1] = -1.0
         row_a_ub = np.zeros((rows, rows + 1), dtype=float)
-        row_a_ub[:, :rows] = -matrix.T
+        row_a_ub[:, :rows] = -solved_matrix.T
         row_a_ub[:, -1] = 1.0
         row_a_eq = np.zeros((1, rows + 1), dtype=float)
         row_a_eq[0, :rows] = 1.0
@@ -128,7 +135,7 @@ class ZeroSumMinimaxSolver:
         col_c = np.zeros(rows + 1, dtype=float)
         col_c[-1] = 1.0
         col_a_ub = np.zeros((rows, rows + 1), dtype=float)
-        col_a_ub[:, :rows] = matrix
+        col_a_ub[:, :rows] = solved_matrix
         col_a_ub[:, -1] = -1.0
         col_a_eq = np.zeros((1, rows + 1), dtype=float)
         col_a_eq[0, :rows] = 1.0
@@ -151,8 +158,10 @@ class ZeroSumMinimaxSolver:
         weights = _normalize(
             [0.5 * (row_mixture[index] + col_mixture[index]) for index in range(rows)]
         )
-        row_worst = float(np.min(matrix.T @ row_mixture))
-        col_worst = float(np.max(matrix @ col_mixture))
+        weights_arr = np.asarray(weights, dtype=float)
+        # Compute true regret of the actually returned mixture vector against solved_matrix.
+        row_worst = float(np.min(solved_matrix.T @ weights_arr))
+        col_worst = float(np.max(solved_matrix @ weights_arr))
         regret_bound = max(0.0, row_value - row_worst, col_worst - col_value)
         return MetaEquilibrium(
             policy_ids=tuple(policy_ids),
@@ -170,7 +179,7 @@ def _max_cce_regret(payoff: np.ndarray, sigma: np.ndarray) -> float:
 
 
 class MaxEntropyCCESolver:
-    """Minimum-regret LP plus analytic-gradient maximum-entropy CCE solver."""
+    """2D row-conditional CE (<= CCE) minimum-regret LP + analytic-gradient max-entropy solver."""
 
     def solve(
         self,
@@ -234,7 +243,8 @@ class MaxEntropyCCESolver:
             sigma = x.reshape(size, size)
             current = np.sum(sigma * payoff, axis=1)
             deviation = sigma @ payoff.T
-            return (allowed + current[:, None] - deviation).reshape(-1)
+            out: np.ndarray = (allowed + current[:, None] - deviation).reshape(-1)
+            return out
 
         def objective_fn(x: np.ndarray) -> float:
             clipped = np.maximum(x, 1e-12)
@@ -242,7 +252,8 @@ class MaxEntropyCCESolver:
 
         def objective_grad(x: np.ndarray) -> np.ndarray:
             clipped = np.maximum(x, 1e-12)
-            return 1.0 + np.log(clipped)
+            grad: np.ndarray = 1.0 + np.log(clipped)
+            return grad
 
         uniform = np.full(variables, 1.0 / float(variables))
         start = uniform if float(np.min(constraint_values(uniform))) >= -1e-9 else sigma_lp
@@ -321,12 +332,15 @@ class MaxEntropyCCESolver:
             method="highs",
         )
         if not result.success:
-            return np.clip(fallback, 0.0, None) / max(1e-12, float(np.clip(fallback, 0.0, None).sum()))
+            clipped = np.clip(fallback, 0.0, None)
+            normed: np.ndarray = clipped / max(1e-12, float(clipped.sum()))
+            return normed
         sigma = np.clip(result.x.reshape(size, size), 0.0, None)
         total = float(sigma.sum())
         if total <= 0.0:
             return fallback
-        return sigma / total
+        scaled: np.ndarray = sigma / total
+        return scaled
 
 
 class MetaGameLeague:
@@ -448,17 +462,20 @@ class MetaGameLeague:
     ) -> None:
         # In N>=3 general-sum games, ``opponent_by_faction[faction]`` records
         # opponents playing the *other* factions during rotations where focal
-        # played ``faction``. Only zero-sum / team-zero-sum games justify a
-        # transpose update inside the same faction matrix.
+        # played ``faction``. In 2-faction zero-sum / team-zero-sum games,
+        # ``opponent_by_faction[faction]`` is the opponent's score while playing
+        # the *opposing* faction, so its transpose entry belongs in that opposing
+        # faction's matrix (leaving per-faction matrices pure).
         is_zero_sum = self.payoff_kind in {"zero_sum", "team_zero_sum"}
-        for faction, aggregate in candidate_by_faction.items():
-            if int(aggregate.games) <= 0:
-                continue
-            opponent_aggregate = (
-                dict(opponent_by_faction).get(str(faction))
-                if opponent_by_faction is not None
-                else None
-            )
+        active_factions = [
+            str(faction)
+            for faction, aggregate in candidate_by_faction.items()
+            if int(aggregate.games) > 0
+        ]
+        opp_map = dict(opponent_by_faction) if opponent_by_faction is not None else {}
+        for faction in active_factions:
+            aggregate = candidate_by_faction[faction]
+            opponent_aggregate = opp_map.get(faction)
             opponent_utility = (
                 float(opponent_aggregate.mean_normalized_utility)
                 if opponent_aggregate is not None
@@ -466,13 +483,31 @@ class MetaGameLeague:
                 else float(opponent_mean_normalized_utility)
             )
             self.record_payoff(
-                faction=str(faction),
+                faction=faction,
                 focal_policy_id=focal_policy_id,
                 opponent_policy_id=opponent_policy_id,
                 focal_utility=float(aggregate.mean_normalized_utility),
                 opponent_utility=opponent_utility,
-                update_transpose=is_zero_sum,
+                update_transpose=False,
             )
+            if is_zero_sum and str(focal_policy_id) != str(opponent_policy_id):
+                if len(active_factions) == 2:
+                    transpose_faction = (
+                        active_factions[1]
+                        if faction == active_factions[0]
+                        else active_factions[0]
+                    )
+                elif len(active_factions) == 1:
+                    transpose_faction = faction
+                else:
+                    continue
+                self.record_payoff(
+                    faction=transpose_faction,
+                    focal_policy_id=opponent_policy_id,
+                    opponent_policy_id=focal_policy_id,
+                    focal_utility=opponent_utility,
+                    update_transpose=False,
+                )
 
     @property
     def payoffs_by_faction(self) -> dict[str, np.ndarray]:
@@ -500,14 +535,20 @@ class MetaGameLeague:
             matrices.append(matrix)
         if not matrices:
             return np.full((self.size, self.size), self.baseline_utility, dtype=float)
-        return np.mean(np.stack(matrices), axis=0)
+        mean_matrix: np.ndarray = np.mean(np.stack(matrices), axis=0)
+        return mean_matrix
 
     def solve(self) -> MetaEquilibrium:
         if self.size == 0:
             raise ValueError("cannot solve a meta-game with no policies")
         matrix = self._composite_payoff_matrix()
         if self.payoff_kind in {"zero_sum", "team_zero_sum"}:
-            return ZeroSumMinimaxSolver().solve(matrix, policy_ids=self._policies)
+            return ZeroSumMinimaxSolver().solve(
+                matrix,
+                policy_ids=self._policies,
+                symmetric=True,
+                baseline=self.baseline_utility,
+            )
         return MaxEntropyCCESolver().solve(matrix, policy_ids=self._policies)
 
     def equilibrium_weights(self) -> dict[str, float]:
@@ -574,7 +615,9 @@ class MetaGameLeague:
             },
         }
         if self.size:
-            payload["equilibrium"] = self.solve().as_dict()
+            payload["equilibrium"] = self.solve().model_dump(
+                mode="json", exclude_none=True
+            )
         return payload
 
     @classmethod
