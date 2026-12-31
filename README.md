@@ -11,12 +11,14 @@
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20CC--BY--NC%204.0-green.svg" alt="License: Apache-2.0 AND CC-BY-NC-4.0" /></a>
   <a href="https://github.com/jovistos/canonarc"><img src="https://img.shields.io/badge/world%20engine-CanonArc%20%E2%89%A50.4-6f42c1.svg" alt="Powered by CanonArc" /></a>
+  <a href="paper/_output/counterarc_paper.pdf"><img src="https://img.shields.io/badge/paper-PDF-b31b1b.svg" alt="Research Paper (PDF)" /></a>
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-5--Layer%20Architecture-0a7bbc.svg" alt="System Docs" /></a>
   <a href="docs/textbook/README.md"><img src="https://img.shields.io/badge/textbook-Chapters%201--9-e07a5f.svg" alt="Conceptual Textbook" /></a>
   <a href="docs/benchmarks/README.md"><img src="https://img.shields.io/badge/benchmarks-Chapters%2010--14-2a9d8f.svg" alt="Benchmark Atlases" /></a>
 </p>
 
 <p align="center">
+  <a href="paper/_output/counterarc_paper.pdf">Paper (PDF)</a> ·
   <a href="#60-second-quickstart">Quickstart</a> ·
   <a href="#why-counterarc">Why CounterArc?</a> ·
   <a href="#how-it-works">How It Works</a> ·
@@ -323,6 +325,7 @@ Architectural invariants are enforced statically on every test run by [`tests/ar
 
 | Collection | Entry Point | What You'll Find |
 | :--- | :--- | :--- |
+| **Research Paper** | [`paper/_output/counterarc_paper.pdf`](paper/_output/counterarc_paper.pdf) | Full academic manuscript (*Private Minds on Branchable Worlds*), with Quarto/Typst source in [`paper/`](paper/). |
 | **System & API Reference** | [`docs/README.md`](docs/README.md) | Visual system map, [5-layer DAG & dataflow](docs/architecture/overview.md), [zero-leak epistemic model](docs/architecture/epistemic-isolation-and-canonarc.md), [6-slot genome & AST sandbox](docs/architecture/cognitive-genome-and-sandbox.md), and [Layers 1–5 module references](docs/reference/layer1-core.md). |
 | **Conceptual Textbook** | [`docs/textbook/README.md`](docs/textbook/README.md) | Nine-chapter mathematical & architectural walkthrough—from epistemic foundations and dual-space Theory of Mind to credal Pareto shielding, Stationary PSRO, and reflective genome evolution. |
 | **Benchmark & SOTA Atlases** | [`docs/benchmarks/README.md`](docs/benchmarks/README.md) | Chapters 10–14 covering cross-domain genome forensics plus per-game metric derivations, reproducible scorecards, and 70+ paper SOTA comparisons for [Avalon](docs/benchmarks/avalon/README.md), [Decrypto](docs/benchmarks/decrypto/README.md), [Leduc](docs/benchmarks/leduc/README.md), and [Welfare Diplomacy](docs/benchmarks/welfare_diplomacy/README.md). |

@@ -11,9 +11,10 @@ dist/
 .coverage
 htmlcov/
 
-# Local run artifacts and archives
+# Local run artifacts and archives (keep rendered PDF manuscript tracked)
 runs/
-paper/_output/
+paper/_output/*
+!paper/_output/counterarc_paper.pdf
 
 # Downloaded academic reference papers (per-game PDFs under docs/papers/<game>/)
 docs/papers/
