@@ -454,3 +454,124 @@ def test_proposer_prompt_includes_architecture_contracts_domain_brief_and_max_to
         GEN0_GENOME, updates, ("likelihood_modulator.py",), archive=archive
     )
     assert archive.rejected_signatures()
+
+
+def test_rung0_gate_backfills_legacy_partial_payload_bank() -> None:
+    """Legacy partial banked payloads never raise KeyError on direct-indexing slots."""
+    legacy_bank = {
+        "leaf_evaluator.py": [
+            {
+                "payload": {
+                    "value": 0.8,
+                    "confidence": 0.9,
+                    "support": 1.0,
+                    "support_weight": 1.0,
+                    "risk": 0.1,
+                    "domain_features": {},
+                },
+                "realized_utility": 1.0,
+            }
+        ],
+        "frontier_policy.py": [
+            {
+                "payload": {
+                    "actions": [
+                        {
+                            "action_id": "act_a",
+                            "unconditional_signal": -0.3,
+                            "continuation_value": 0.7,
+                            "expected_risk": 0.1,
+                            "terminal_transition": False,
+                        }
+                    ],
+                    "focal_entropy": 0.6,
+                    "public_entropy": 0.8,
+                },
+                "chosen_action_id": "act_a",
+                "best_action_id": "act_a",
+                "realized_utility": 1.0,
+            }
+        ],
+        "likelihood_modulator.py": [
+            {
+                "payload": {
+                    "action": "approve",
+                    "actor_id": "p1",
+                    "observer_id": "p0",
+                    "space_kind": "focal",
+                    "is_self_actor": False,
+                    "choice_count": 2,
+                    "actor_action_count": 1,
+                    "actor_total_actions": 2,
+                    "actor_action_share": 0.5,
+                    "is_novel_for_actor": False,
+                    "table_action_count": 1,
+                    "table_action_share": 0.5,
+                    "likelihood_spread": 0.4,
+                    "likelihood_tv_from_uniform": 0.2,
+                    "labels": ["a", "b"],
+                    "label_likelihoods": {"a": 0.7, "b": 0.3},
+                    "actor_prior": {"a": 0.5, "b": 0.5},
+                    "actor_reliability": 0.4,
+                    "table_reliability": 0.4,
+                    "is_repeat_actor": False,
+                    "is_repeat_table": False,
+                    "table_surprise": 0.2,
+                    "consensus_excess": 0.0,
+                    "choice_freedom": 0.25,
+                    "space_entropy": 0.7,
+                    "is_actor_pinned": False,
+                    "actor_breach_count": 0,
+                    "actor_breach_rate": 0.0,
+                    "broke_recent_commitment": False,
+                    "domain_context": {},
+                }
+            }
+        ],
+    }
+
+    strict_candidate = GEN0_GENOME.with_slots(
+        {
+            "leaf_evaluator.py": (
+                "def score_nonterminal_leaf(payload):\n"
+                "    _ = (payload['outcome'], payload['action_id'], payload['focal_id'])\n"
+                "    return payload['value'] + 0.1 * payload['branch_probability'] + payload['expected_info_gain']\n"
+            ),
+            "frontier_policy.py": (
+                "def appraise_frontier(payload):\n"
+                "    _ = payload['focal_id']\n"
+                "    scores = {}\n"
+                "    for a in payload['actions']:\n"
+                "        scores[a['action_id']] = (\n"
+                "            a['total_value'] + 0.05 * a['safety_value']\n"
+                "            - 0.05 * a['credal_width'] + 0.1 * a['expected_info_gain']\n"
+                "            + 0.01 * a['expected_confidence']\n"
+                "        )\n"
+                "    return {\n"
+                "        'credal_conservatism': 0.5,\n"
+                "        'dominance_epsilon': 0.0,\n"
+                "        'pareto_axes': ['signal', 'continuation', 'safety'],\n"
+                "        'terminal_safety_penalty': 1.0,\n"
+                "        'protect_top_priority': False,\n"
+                "        'priority_scores': scores,\n"
+                "        'soft_veto_ids': [],\n"
+                "    }\n"
+            ),
+            "likelihood_modulator.py": (
+                "def modulate_observation(payload):\n"
+                "    s = clamp(\n"
+                "        1.1 + payload['prior_surprise'] + 0.1 * payload['expected_action_likelihood']\n"
+                "        + 0.05 * payload['prior_plausibility'] + 0.05 * payload['actor_frequency_excess'],\n"
+                "        0.25,\n"
+                "        4.0,\n"
+                "    )\n"
+                "    return {'evidence_sharpness': s, 'strategic_bias': 1.0, 'noise_blend': 0.0}\n"
+            ),
+        },
+        genome_id="strict-direct-indexing",
+    )
+
+    gate = Rung0BehavioralGate(schema=DEFAULT_COGNITIVE_SCHEMA, payload_bank=legacy_bank)
+    res = gate.check(GEN0_GENOME, strict_candidate)
+    assert res.passed, res.reason
+    assert res.inert_slots == ()
