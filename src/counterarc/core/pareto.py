@@ -172,11 +172,19 @@ def credal_pareto_shield(
             if math.isfinite(fval):
                 priority_map[str(key)] = fval
 
-    if voi_weight > 0.0 and focal_entropy > 1e-9 and not frontier_handles_voi:
+    raw_handles_voi = raw_policy.get("handles_voi")
+    effective_handles_voi = (
+        raw_handles_voi
+        if isinstance(raw_handles_voi, bool)
+        else bool(frontier_handles_voi)
+    )
+    effective_voi_weight = 0.0 if effective_handles_voi else voi_weight
+
+    if effective_voi_weight > 0.0 and focal_entropy > 1e-9:
         for cand in eligible:
             if cand.expected_info_gain > 0.0 and cand.action_id in priority_map:
                 priority_map[cand.action_id] += (
-                    float(voi_weight)
+                    float(effective_voi_weight)
                     * float(focal_entropy)
                     * float(cand.expected_info_gain)
                 )
@@ -242,7 +250,7 @@ def credal_pareto_shield(
                     cand.action_id,
                     cand.effective_priority(
                         focal_entropy=focal_entropy,
-                        voi_weight=voi_weight,
+                        voi_weight=effective_voi_weight,
                     ),
                 ),
                 cand.action_id,
@@ -265,7 +273,7 @@ def credal_pareto_shield(
                 cand.action_id,
                 cand.effective_priority(
                     focal_entropy=focal_entropy,
-                    voi_weight=voi_weight,
+                    voi_weight=effective_voi_weight,
                 ),
             )
         )

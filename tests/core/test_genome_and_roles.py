@@ -8,6 +8,7 @@ from counterarc.core.genome import (
     canonical_changed_slots,
     canonical_genome_hash,
     canonical_slot_hash,
+    slot_references_key,
 )
 from counterarc.core.sandbox import (
     SandboxedSlotRunner,
@@ -184,5 +185,29 @@ def test_genome_roles_and_canonical_hash_continuity() -> None:
     ) == []
 
 def test_gen0_canonical_digest_preserved() -> None:
-    assert canonical_genome_hash(GEN0_GENOME)[:12] == "b0435c9c04a4"
-    assert GEN0_GENOME.genome_hash[:12] == "b0435c9c04a4"
+    expected = "b0435c9c04a4201939c5a3e461d5e7570576f41ebc85594867fd43178f61a950"
+    assert canonical_genome_hash(GEN0_GENOME) == expected
+    assert GEN0_GENOME.genome_hash == expected
+
+
+def test_slot_references_key_ignores_comments_and_docstrings() -> None:
+    comment_only = (
+        "# mentions expected_info_gain in comment\n"
+        "def appraise_frontier(payload):\n"
+        "    return {'priority_scores': {}}\n"
+    )
+    docstring_only = (
+        '"""Module docstring mentioning expected_info_gain."""\n'
+        "def appraise_frontier(payload):\n"
+        '    """Function docstring mentioning expected_info_gain."""\n'
+        "    return {'priority_scores': {}}\n"
+    )
+    executable_ref = (
+        "def appraise_frontier(payload):\n"
+        "    return {'priority_scores': {a['action_id']: a['expected_info_gain'] for a in payload['actions']}}\n"
+    )
+    assert slot_references_key(comment_only, "expected_info_gain") is False
+    assert slot_references_key(docstring_only, "expected_info_gain") is False
+    assert slot_references_key(executable_ref, "expected_info_gain") is True
+    assert slot_references_key("def broken(:", "expected_info_gain") is False
+

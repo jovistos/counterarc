@@ -77,6 +77,7 @@ from .genome import (
     canonical_genome_hash,
     canonical_slot_hash,
     normalized_python_ast_hash,
+    slot_references_key,
 )
 from .json_parse import extract_first_json_object, strip_reasoning_blocks
 from .llm import (
@@ -259,6 +260,7 @@ __all__ = [
     "normalized_python_ast_hash",
     "observations_for_seat",
     "pareto_front",
+    "slot_references_key",
     "stage_summary",
     "strip_reasoning_blocks",
     "tempered_bayesian_mixture",
