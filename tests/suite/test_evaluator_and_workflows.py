@@ -862,6 +862,6 @@ def test_race_against_incumbent_then_evaluate_batch_preserves_world_snapshots(
 
 
 def test_welfare_diplomacy_counterarc_opponent_does_not_require_llm() -> None:
-    from counterarc.plugins.welfare_diplomacy import PACKAGE as WD_PACKAGE
+    from counterarc.plugins.welfare_diplomacy.package import PACKAGE as WD_PACKAGE
 
     assert WD_PACKAGE.opponents["counterarc"].requires_llm is False

@@ -63,13 +63,19 @@ Most LLM agent frameworks (ReAct, tool-calling graphs, single-agent reflection l
 Requires **Python `>= 3.11`**. Installing CounterArc automatically pulls [`canonarc>=0.4.0`](https://github.com/jovistos/canonarc), `pydantic`, `numpy`, and `scipy`:
 
 ```bash
+pip install counterarc
+
+# Optional: include the GEPA evolution backend
+pip install "counterarc[gepa]"
+```
+
+Or install from source for development:
+
+```bash
 git clone https://github.com/jovistos/counterarc.git
 cd counterarc
 
 python3 -m venv .venv
-.venv/bin/pip install -e .
-
-# Optional: add dev tools (pytest, ruff, mypy) and the GEPA evolution backend
 .venv/bin/pip install -e '.[dev,gepa]'
 ```
 
@@ -194,7 +200,7 @@ All four first-party environments implement the reflection-free `EpisodeEnv` pro
 
 ## Python API & Custom Environments
 
-CounterArc exposes a clean, typed 52-symbol top-level Python facade in [`counterarc`](src/counterarc/__init__.py) for running duplicate-deal evaluations, driving custom single matches, or mutating genomes programmatically:
+CounterArc exposes a clean, typed 53-symbol top-level Python facade in [`counterarc`](src/counterarc/__init__.py) for running duplicate-deal evaluations, driving custom single matches, or mutating genomes programmatically:
 
 ```python
 from counterarc import (

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+__version__ = "0.1.0"
+
 from .archive import MetaHarnessProposer, TraceArchive
 from .core import (
     ActionCandidate,
@@ -66,6 +68,7 @@ from .suite import (
 )
 
 __all__ = [
+    "__version__",
     "ActionCandidate",
     "ActionLikelihoodOp",
     "BatchEvalResult",

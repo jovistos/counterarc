@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+title: "CounterArc: A Domain-General Epistemic Cognitive Architecture and Empirical Game-Theoretic Evolution Harness"
+message: "If you use CounterArc in your research or software, please cite it using the metadata from this file."
+type: software
+authors:
+  - family-names: "Drenovčanin"
+    given-names: "Jovan"
+    email: "j.drenovcanin@gmail.com"
+repository-code: "https://github.com/jovistos/counterarc"
+url: "https://github.com/jovistos/counterarc"
+license: Apache-2.0
+version: "0.1.0"
+date-released: "2026-12-31"
+keywords:
+  - llm-agents
+  - theory-of-mind
+  - epistemic-reasoning
+  - game-theory
+  - imperfect-information
+  - psro
+  - multi-agent-systems
+  - evolutionary-optimization

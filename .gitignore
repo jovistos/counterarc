@@ -1,7 +1,10 @@
-# Python environments and caches
+# Python environments, packaging, and caches
 .venv/
 __pycache__/
 *.py[cod]
+build/
+dist/
+*.egg-info/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
