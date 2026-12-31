@@ -10,12 +10,16 @@ htmlcov/
 
 # Local run artifacts and archives
 runs/
+paper/_output/
 
 # Downloaded academic reference papers (per-game PDFs under docs/papers/<game>/)
 docs/papers/
 
 # Reference material kept at the repo root, intentionally untracked
 legacy_extracted/
+
+# Local todo and architecture scratch documents
+todo/
 
 # Local secrets
 .env
