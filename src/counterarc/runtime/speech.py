@@ -18,17 +18,23 @@ from typing import Any
 from canonarc import POVSpec, RetrievalQuery
 from canonarc.models import CommitmentRecord, VerificationScorecard
 from canonarc.verify import (
+    CallableVerificationRule,
     CommitmentContinuityRule,
     DeterministicPOVLeakRule,
     LedgerFactConsistencyRule,
     ObserverInferenceProbeRule,
+    VerificationIssue,
     VerificationService,
 )
 from canonarc.workflows import PreparedTurn, StepRunner
 from pydantic import BaseModel, ConfigDict
 
 from counterarc.core.channels import ChannelSpec, ObservationScope, SpeechActSpec
-from counterarc.core.epistemic_ir import BeliefUpdateOp
+from counterarc.core.epistemic_ir import (
+    ActionCandidate,
+    BeliefUpdateOp,
+    CommitmentEffectSpec,
+)
 from counterarc.core.genome import HarnessGenome, SlotRole
 from counterarc.core.json_parse import extract_first_json_object
 from counterarc.core.llm import LLMClient
@@ -40,12 +46,53 @@ from .persuasion import (
     DISCOURSE_MODE_INSTRUCTIONS,
     DiscoursePosture,
     PersuasionBrief,
+    format_selected_action_context,
 )
 from .schema import DEFAULT_COGNITIVE_SCHEMA
 from .tom import HeterogeneousBeliefTracker, SpeechEpistemicAppraisal
 
 _SAFE_FALLBACK_SPEECH = "I will follow the public record."
 _VALID_POLARITIES = frozenset({"affirm", "deny", "include", "exclude", "promise"})
+_POSITIVE_COMMITMENT_POLARITIES = frozenset({"affirm", "include", "promise"})
+_NEGATIVE_COMMITMENT_POLARITIES = frozenset({"deny", "exclude"})
+
+
+def _commitment_polarity_sign(polarity: str) -> int | None:
+    clean = str(polarity).strip().lower()
+    if clean in _POSITIVE_COMMITMENT_POLARITIES:
+        return 1
+    if clean in _NEGATIVE_COMMITMENT_POLARITIES:
+        return -1
+    return None
+
+
+def _commitment_contradicts_effect(
+    record: CommitmentRecord,
+    effect: CommitmentEffectSpec,
+) -> tuple[str, ...] | None:
+    """Returns overlapping target ids if ``record`` contradicts ``effect``, else ``None``."""
+    rec_sign = _commitment_polarity_sign(record.polarity)
+    eff_sign = _commitment_polarity_sign(effect.polarity)
+    if rec_sign is None or eff_sign is None or rec_sign == eff_sign:
+        return None
+    rec_pred = str(record.predicate).strip().casefold()
+    eff_pred = str(effect.predicate).strip().casefold()
+    same_predicate = rec_pred == eff_pred
+    accuse_vs_positive = rec_pred == "accuse" and rec_sign < 0 and eff_sign > 0
+    promise_vs_hostile = (
+        rec_pred == "promise"
+        and rec_sign > 0
+        and eff_pred in {"trust", "protect"}
+        and eff_sign < 0
+    )
+    if not (same_predicate or accuse_vs_positive or promise_vs_hostile):
+        return None
+    rec_targets = {str(target).strip() for target in record.target_ids if str(target).strip()}
+    eff_targets = {str(target).strip() for target in effect.target_ids if str(target).strip()}
+    if not rec_targets and not eff_targets:
+        return () if rec_pred == eff_pred else None
+    overlap = tuple(sorted(rec_targets & eff_targets))
+    return overlap if overlap else None
 
 
 class _SafeFallbackSanitizer:
@@ -183,6 +230,7 @@ class VerifiedSpeechPipeline:
         stimulus: str,
         brief: PersuasionBrief | None,
         discourse_mode: str = "persuasion",
+        selected_action: ActionCandidate | None = None,
     ) -> str:
         playbook_slot = DEFAULT_COGNITIVE_SCHEMA.slot_name_for_role(
             SlotRole.STRATEGIC_PLAYBOOK
@@ -195,12 +243,25 @@ class VerifiedSpeechPipeline:
         instructions = f"{playbook}\n\nPERSUASION FRAMING:\n{framer}"
         if brief is not None and brief.prompt_fragment:
             instructions = f"{instructions}\n\n{brief.prompt_fragment}"
+            if brief.selected_action is None and selected_action is not None:
+                instructions = (
+                    f"{instructions}\n{format_selected_action_context(selected_action)}"
+                )
         else:
             mode_instruction = DISCOURSE_MODE_INSTRUCTIONS.get(
                 str(discourse_mode or "").strip().lower()
             )
             if mode_instruction is not None:
                 instructions = f"{instructions}\n\n{mode_instruction}"
+            effective_action = (
+                selected_action
+                if selected_action is not None
+                else (brief.selected_action if brief is not None else None)
+            )
+            if effective_action is not None:
+                instructions = (
+                    f"{instructions}\n\n{format_selected_action_context(effective_action)}"
+                )
         timeline_block = format_episodes(
             self.memory.retrieve_pov_episodes(step),
             limit=32,
@@ -259,6 +320,7 @@ class VerifiedSpeechPipeline:
         stimulus: str,
         brief: PersuasionBrief | None,
         discourse_mode: str = "persuasion",
+        selected_action: ActionCandidate | None = None,
     ) -> list[SpeechDraft]:
         system_prompt = (
             "You are a strategic speaker in a multi-agent information game. "
@@ -277,6 +339,7 @@ class VerifiedSpeechPipeline:
             stimulus=stimulus,
             brief=brief,
             discourse_mode=discourse_mode,
+            selected_action=selected_action,
         )
         drafts: list[SpeechDraft] = []
         for index in range(self.best_of_n):
@@ -315,6 +378,96 @@ class VerifiedSpeechPipeline:
             )
         return drafts
 
+    def _action_alignment_rule(
+        self,
+        selected_action: ActionCandidate,
+        *,
+        speech_acts: Sequence[SpeechActSpec] = (),
+    ) -> CallableVerificationRule:
+        """Builds a verification rule rejecting speech commitments contradicting ``selected_action``."""
+        effects = tuple(selected_action.commitment_effects)
+        effect_targets = {
+            str(target).strip()
+            for effect in effects
+            for target in effect.target_ids
+            if str(target).strip()
+        }
+        known_entities = frozenset(set(self.memory.entities) | effect_targets)
+
+        def check(ctx: Any) -> Sequence[VerificationIssue]:
+            step = int(ctx.step)
+            prose_records = CommitmentParser.extract(
+                str(ctx.target_text),
+                actor_id=self.focal_id,
+                entities=known_entities,
+                step=step,
+            )
+            structured_records = (
+                CommitmentParser.from_speech_acts(
+                    speech_acts, actor_id=self.focal_id, step=step
+                )
+                if speech_acts
+                else ()
+            )
+            issues: list[VerificationIssue] = []
+            seen: set[tuple[str, str, tuple[str, ...], str, str]] = set()
+            for record in (*prose_records, *structured_records):
+                for effect in effects:
+                    overlap = _commitment_contradicts_effect(record, effect)
+                    if overlap is None:
+                        continue
+                    dedup_key = (
+                        str(record.predicate),
+                        str(record.polarity),
+                        overlap,
+                        str(effect.predicate),
+                        str(effect.polarity),
+                    )
+                    if dedup_key in seen:
+                        continue
+                    seen.add(dedup_key)
+                    raw_summary = str(record.metadata.get("summary", "")).strip()
+                    target_desc = ", ".join(overlap) if overlap else self.focal_id
+                    issues.append(
+                        VerificationIssue(
+                            rule_id="speech_action_alignment",
+                            code="speech_action_contradiction",
+                            dimension="ledger_consistency",
+                            severity="error",
+                            step=step,
+                            entity_ids=(self.focal_id, *overlap),
+                            span=raw_summary or None,
+                            repair_hint=(
+                                f"Remove or revise commitments on {target_desc} that "
+                                f"contradict selected action {selected_action.action_id!r} "
+                                f"({effect.predicate}:{effect.polarity})."
+                            ),
+                            message=(
+                                f"Speech commitment ({record.predicate}:{record.polarity} "
+                                f"on {target_desc}) contradicts selected same-turn action "
+                                f"{selected_action.action_id!r} "
+                                f"({effect.predicate}:{effect.polarity})."
+                            ),
+                            evidence={
+                                "contradiction_kind": "speech_action_contradiction",
+                                "selected_action_id": selected_action.action_id,
+                                "actor_id": self.focal_id,
+                                "target_ids": list(overlap),
+                                "speech_predicate": str(record.predicate),
+                                "speech_polarity": str(record.polarity),
+                                "action_predicate": str(effect.predicate),
+                                "action_polarity": str(effect.polarity),
+                            },
+                        )
+                    )
+            return issues
+
+        return CallableVerificationRule(
+            "speech_action_alignment",
+            check,
+            dimension="ledger_consistency",
+        )
+
     # -- Preflight ------------------------------------------------------
     def _preflight(
         self,
@@ -324,19 +477,25 @@ class VerifiedSpeechPipeline:
         *,
         observer_povs: Sequence[POVSpec] | None,
         sanitizer: DraftSanitizer,
+        selected_action: ActionCandidate | None = None,
     ) -> _PreflightOutcome:
+        has_action_effects = bool(
+            selected_action is not None and selected_action.commitment_effects
+        )
+        base_rules = list(self.verification_rules)
+        repair_rules: list[Any] | None = None
+        if has_action_effects and selected_action is not None:
+            repair_rules = [*base_rules, self._action_alignment_rule(selected_action)]
         verifier = VerificationService(
-            self.memory.timeline, rules=list(self.verification_rules)
+            self.memory.timeline, rules=repair_rules or base_rules
         )
         deterministic_rules = [
             rule
-            for rule in self.verification_rules
+            for rule in base_rules
             if not isinstance(rule, ObserverInferenceProbeRule)
         ]
-        acts_verifier = (
-            VerificationService(self.memory.timeline, rules=deterministic_rules)
-            if len(deterministic_rules) != len(self.verification_rules)
-            else verifier
+        acts_verifier = VerificationService(
+            self.memory.timeline, rules=deterministic_rules
         )
         outcome = _PreflightOutcome()
         for draft in drafts:
@@ -350,11 +509,25 @@ class VerifiedSpeechPipeline:
             if cleaned != text:
                 sanitized = True
                 text = cleaned
+            draft_rules: list[Any] | None = repair_rules
+            if (
+                has_action_effects
+                and selected_action is not None
+                and not draft.is_fallback
+                and draft.speech_acts
+            ):
+                draft_rules = [
+                    *base_rules,
+                    self._action_alignment_rule(
+                        selected_action, speech_acts=draft.speech_acts
+                    ),
+                ]
             scorecard = verifier.verify_draft(
                 prepared.context,
                 text,
                 source_text=query.text,
                 observer_povs=observer_povs,
+                rules=draft_rules,
             )
             attempts.append(
                 PreflightAttemptTrace(
@@ -538,9 +711,15 @@ class VerifiedSpeechPipeline:
         sanitizer: DraftSanitizer | None = None,
         speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None,
         belief_tracker: HeterogeneousBeliefTracker | None = None,
+        selected_action: ActionCandidate | None = None,
     ) -> SpeechOutcome:
         effective_query = query or self._default_query()
         effective_sanitizer = sanitizer if sanitizer is not None else self.sanitizer
+        effective_selected_action = (
+            selected_action
+            if selected_action is not None
+            else (brief.selected_action if brief is not None else None)
+        )
         scope: ObservationScope = (
             channel.scope if channel is not None else speech_scope
         )
@@ -562,6 +741,7 @@ class VerifiedSpeechPipeline:
                 stimulus=stimulus,
                 brief=brief,
                 discourse_mode=discourse_mode,
+                selected_action=effective_selected_action,
             )
         if not drafts:
             drafts = [SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True)]
@@ -574,13 +754,23 @@ class VerifiedSpeechPipeline:
             ]
             if recipients:
                 observer_povs = tuple(recipients)
-        preflight = self._preflight(
-            prepared,
-            drafts,
-            effective_query,
-            observer_povs=observer_povs,
-            sanitizer=effective_sanitizer,
-        )
+        if effective_selected_action is not None:
+            preflight = self._preflight(
+                prepared,
+                drafts,
+                effective_query,
+                observer_povs=observer_povs,
+                sanitizer=effective_sanitizer,
+                selected_action=effective_selected_action,
+            )
+        else:
+            preflight = self._preflight(
+                prepared,
+                drafts,
+                effective_query,
+                observer_povs=observer_povs,
+                sanitizer=effective_sanitizer,
+            )
         posture = brief.discourse_posture if brief is not None else DiscoursePosture()
         posture_payload = posture.model_dump()
         if brief is not None:

@@ -474,6 +474,7 @@ class CounterArcAgent:
         *,
         planning: PlanningResult | None = None,
         history_token: str | None = None,
+        selected_action: ActionCandidate | None = None,
     ) -> SpeechOutcome:
         channel = stage.channel
         scope = channel.scope if channel is not None else "public"
@@ -524,6 +525,7 @@ class CounterArcAgent:
                     ),
                     domain_context=dict(stage.domain_context),
                     discourse_mode=discourse_mode,
+                    selected_action=selected_action,
                 )
             except Exception as exc:  # noqa: BLE001 - framing is best-effort
                 self._telemetry.record_slot_error(
@@ -549,6 +551,7 @@ class CounterArcAgent:
             sanitizer=context.sanitizer,
             speech_preview_fn=context.speech_preview_fn,
             belief_tracker=self.belief_tracker,
+            selected_action=selected_action,
         )
         self.last_speech_outcome = outcome
         if outcome.trace is not None:
@@ -630,6 +633,15 @@ class CounterArcAgent:
                     "action_distribution": dict(selection.action_distribution),
                 },
             )
+        selected_action = next(
+            (cand for cand in legal_actions if cand.action_id == selection.action_id),
+            None,
+        )
+        if selected_action is None and selection.action_id:
+            selected_action = ActionCandidate(
+                action_id=selection.action_id,
+                actor_id=self.seat_id,
+            )
         outcome = self._speak(
             stage,
             legal_actions,
@@ -637,6 +649,7 @@ class CounterArcAgent:
             step,
             planning=selection.planning,
             history_token=selection.history_token,
+            selected_action=selected_action,
         )
         channel_id = (
             stage.channel.channel_id if stage.channel is not None else "public"

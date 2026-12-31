@@ -60,6 +60,30 @@ class DiscoursePosture(BaseModel):
         return {}
 
 
+def format_selected_action_context(action: ActionCandidate) -> str:
+    """Renders a concise prompt line describing an already-selected same-turn action."""
+    header = str(action.action_id)
+    label = str(action.label or "").strip()
+    if label and label != header:
+        header = f"{header} ({label})"
+    if action.commitment_effects:
+        effects_text = ", ".join(
+            f"{effect.predicate}:{effect.polarity}({', '.join(effect.target_ids)})"
+            if effect.target_ids
+            else f"{effect.predicate}:{effect.polarity}"
+            for effect in action.commitment_effects
+        )
+        return (
+            f"Selected same-turn action: {header} "
+            f"[commitment_effects: {effects_text}]. "
+            "Align your utterance with this committed action and do not emit contradicting commitments."
+        )
+    return (
+        f"Selected same-turn action: {header}. "
+        "Align your utterance with this committed action."
+    )
+
+
 @dataclass(frozen=True)
 class PersuasionBrief:
     """Prompt-ready framing plus the planning/posture facts that support it."""
@@ -74,6 +98,7 @@ class PersuasionBrief:
     focal_audience_divergence: float = 0.0
     max_observer_shift: float = 0.0
     goal_metrics: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    selected_action: ActionCandidate | None = None
 
 
 class CrediblePersuasionFramer:
@@ -477,6 +502,7 @@ class CrediblePersuasionFramer:
         recipients: Sequence[str] = (),
         domain_context: Mapping[str, Any] | None = None,
         discourse_mode: str = "persuasion",
+        selected_action: ActionCandidate | None = None,
     ) -> PersuasionBrief:
         """Scores actions and builds a public-evidence-first prompt fragment."""
         if options is None:
@@ -577,6 +603,8 @@ class CrediblePersuasionFramer:
             + (", ".join(plan.action_id for plan in planning.candidates) or "(none)")
             + "."
         )
+        if selected_action is not None:
+            lines.append(format_selected_action_context(selected_action))
         if mode == "signaling":
             if evidence:
                 lines.append(
@@ -621,6 +649,7 @@ class CrediblePersuasionFramer:
             focal_audience_divergence=float(divergence),
             max_observer_shift=float(max_observer_shift),
             goal_metrics=goal_metrics,
+            selected_action=selected_action,
         )
 
 
@@ -630,4 +659,5 @@ __all__ = [
     "DiscoursePosture",
     "GoalOption",
     "PersuasionBrief",
+    "format_selected_action_context",
 ]
