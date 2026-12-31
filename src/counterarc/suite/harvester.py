@@ -62,6 +62,22 @@ class PayloadHarvester:
         llm_invocations = 0
         frontier_sizes: list[int] = []
 
+        belief_spec = (
+            self.schema.slot_for_role(SlotRole.BELIEF_MODULATOR)
+            if self.schema.has_role(SlotRole.BELIEF_MODULATOR)
+            else None
+        )
+        leaf_spec = (
+            self.schema.slot_for_role(SlotRole.LEAF_EVALUATOR)
+            if self.schema.has_role(SlotRole.LEAF_EVALUATOR)
+            else None
+        )
+        frontier_spec = (
+            self.schema.slot_for_role(SlotRole.FRONTIER_POLICY)
+            if self.schema.has_role(SlotRole.FRONTIER_POLICY)
+            else None
+        )
+
         for rot in deal.rotations:
             gt_labels = rot.record.ground_truth_labels or {}
             hindsight_target = rot.record.hindsight_target
@@ -102,6 +118,8 @@ class PayloadHarvester:
                         continue
                     entry = dict(mod_rec)
                     entry["true_label"] = true_label
+                    if belief_spec is not None and isinstance(entry.get("payload"), Mapping):
+                        entry["payload"] = belief_spec.normalize_payload(entry["payload"])
                     beliefs.append(entry)
 
                 for turn in trace.planner_turns:
@@ -111,23 +129,10 @@ class PayloadHarvester:
                     frontier_sizes.append(fsize)
 
                     if len(frontiers) < self.max_frontiers_per_deal and turn.candidate_summaries:
-                        norm_actions: list[dict[str, Any]] = []
-                        for raw_c in turn.candidate_summaries:
-                            act = dict(raw_c)
-                            sig = float(act.get("unconditional_signal", 0.0))
-                            cont = float(act.get("continuation_value", 0.0))
-                            act.setdefault("signal_lower", sig)
-                            act.setdefault("signal_upper", sig)
-                            act.setdefault("continuation_lower", cont)
-                            act.setdefault("continuation_upper", cont)
-                            act.setdefault("expected_risk", 0.0)
-                            act.setdefault("terminal_transition", False)
-                            act.setdefault("expected_info_gain", 0.0)
-                            norm_actions.append(act)
-
+                        raw_actions = [dict(raw_c) for raw_c in turn.candidate_summaries]
                         eligible_actions = [
-                            act for act in norm_actions if not bool(act.get("catastrophic", False))
-                        ] or norm_actions
+                            act for act in raw_actions if not bool(act.get("catastrophic", False))
+                        ] or raw_actions
 
                         best_id, _best_score, _chosen_score = hindsight_best_action(
                             turn.candidate_summaries,
@@ -141,14 +146,20 @@ class PayloadHarvester:
                         if not best_id and deal_utility >= 0.5:
                             best_id = str(turn.selected_action_id)
 
+                        frontier_payload: dict[str, Any] = {
+                            "focal_id": str(seat),
+                            "actions": eligible_actions,
+                            "focal_entropy": float(turn.focal_entropy),
+                            "public_entropy": float(turn.public_entropy),
+                        }
+                        if frontier_spec is not None:
+                            frontier_payload = frontier_spec.normalize_payload(
+                                frontier_payload
+                            )
+
                         frontiers.append(
                             {
-                                "payload": {
-                                    "focal_id": str(seat),
-                                    "actions": eligible_actions,
-                                    "focal_entropy": float(turn.focal_entropy),
-                                    "public_entropy": float(turn.public_entropy),
-                                },
+                                "payload": frontier_payload,
                                 "chosen_action_id": str(turn.selected_action_id),
                                 "best_action_id": str(best_id),
                                 "realized_utility": deal_utility,
@@ -159,9 +170,14 @@ class PayloadHarvester:
                         if len(leaves) >= self.max_leaves_per_deal:
                             break
                         if isinstance(lp, Mapping):
+                            leaf_payload = (
+                                leaf_spec.normalize_payload(lp)
+                                if leaf_spec is not None
+                                else dict(lp)
+                            )
                             leaves.append(
                                 {
-                                    "payload": dict(lp),
+                                    "payload": leaf_payload,
                                     "realized_utility": deal_utility,
                                     "group_id": str(deal.deal_id),
                                 }

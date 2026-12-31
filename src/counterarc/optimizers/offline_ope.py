@@ -25,6 +25,7 @@ from counterarc.core.genome import (
     GenomeSchema,
     HarnessGenome,
     SlotRole,
+    SlotSpec,
     slot_references_key,
 )
 from counterarc.core.pareto import ShieldCandidate, credal_pareto_shield
@@ -219,19 +220,35 @@ def _concordance(predictions: Sequence[float], targets: Sequence[float]) -> floa
     return correct / total if total > 0.0 else 0.5
 
 
+def _normalize_record_payload(
+    raw: Mapping[str, Any], spec: SlotSpec
+) -> dict[str, Any]:
+    entry = dict(raw)
+    inner = entry.get("payload")
+    if isinstance(inner, Mapping):
+        entry["payload"] = spec.normalize_payload(inner)
+    return entry
+
+
 def _replay_belief_step(
     runner: SandboxedSlotRunner,
     step: ReplayBeliefStep,
     *,
     slot_name: str,
     entrypoint: str,
+    slot_spec: SlotSpec | None = None,
     likelihood_floor: float = 1e-3,
 ) -> tuple[float, float] | None:
     """Exact 1-step Bayesian replay matching ``HeterogeneousBeliefTracker`` + ``CalibrationEvaluator``."""
     labels = step.labels
     if not labels or not step.true_label or step.true_label not in labels:
         return None
-    raw = runner.call(slot_name, entrypoint, dict(step.payload))
+    step_payload = (
+        slot_spec.normalize_payload(step.payload)
+        if slot_spec is not None
+        else dict(step.payload)
+    )
+    raw = runner.call(slot_name, entrypoint, step_payload)
     mapping = dict(raw) if isinstance(raw, Mapping) else {}
     sharpness = clamp(safe_float(mapping.get("evidence_sharpness", 1.0), 1.0), 0.0, 4.0)
     strategic_bias = clamp(safe_float(mapping.get("strategic_bias", 1.0), 1.0), 0.25, 4.0)
@@ -348,19 +365,31 @@ class OfflineTraceEvaluator:
         if belief_spec is not None:
             for raw in payload_bank.get(belief_spec.name, ()):
                 if isinstance(raw, Mapping) and raw.get("true_label") and raw.get("labels"):
-                    belief_steps.append(ReplayBeliefStep.model_validate(raw))
+                    belief_steps.append(
+                        ReplayBeliefStep.model_validate(
+                            _normalize_record_payload(raw, belief_spec)
+                        )
+                    )
 
         leaf_records: list[ReplayLeafRecord] = []
         if leaf_spec is not None:
             for raw in payload_bank.get(leaf_spec.name, ()):
                 if isinstance(raw, Mapping) and "payload" in raw:
-                    leaf_records.append(ReplayLeafRecord.model_validate(raw))
+                    leaf_records.append(
+                        ReplayLeafRecord.model_validate(
+                            _normalize_record_payload(raw, leaf_spec)
+                        )
+                    )
 
         frontier_records: list[ReplayFrontierRecord] = []
         if frontier_spec is not None:
             for raw in payload_bank.get(frontier_spec.name, ()):
                 if isinstance(raw, Mapping) and "payload" in raw:
-                    frontier_records.append(ReplayFrontierRecord.model_validate(raw))
+                    frontier_records.append(
+                        ReplayFrontierRecord.model_validate(
+                            _normalize_record_payload(raw, frontier_spec)
+                        )
+                    )
 
         return cls(
             schema=schema,
@@ -394,7 +423,9 @@ class OfflineTraceEvaluator:
         entrypoint: str,
     ) -> tuple[float, float]:
         """Replays credal dominance via ``core.pareto.credal_pareto_shield`` (1:1 parity)."""
-        raw_actions = frec.payload.get("actions")
+        frontier_spec = self.schema.slot(slot_name)
+        normalized_payload = frontier_spec.normalize_payload(frec.payload)
+        raw_actions = normalized_payload.get("actions")
         actions = [
             dict(a)
             for a in (raw_actions or ())
@@ -403,14 +434,14 @@ class OfflineTraceEvaluator:
         eligible_actions = [
             act for act in actions if not bool(act.get("catastrophic", False))
         ] or actions
-        slot_payload = dict(frec.payload)
+        slot_payload = dict(normalized_payload)
         if actions:
             slot_payload["actions"] = eligible_actions
         raw_cfg = runner.call(slot_name, entrypoint, slot_payload)
         if not isinstance(raw_cfg, Mapping):
             raise ValueError(f"{slot_name} must return a dict")
 
-        focal_entropy = safe_float(frec.payload.get("focal_entropy", 0.0), 0.0)
+        focal_entropy = safe_float(normalized_payload.get("focal_entropy", 0.0), 0.0)
         frontier_src = runner.slots.get(slot_name, "")
         frontier_handles_voi = slot_references_key(frontier_src, "expected_info_gain")
 
@@ -512,6 +543,7 @@ class OfflineTraceEvaluator:
 
         if self.belief_steps:
             belief_slot, belief_fn = self._slot_spec(SlotRole.BELIEF_MODULATOR)
+            belief_spec = self.schema.slot(belief_slot)
             for step in self.belief_steps:
                 try:
                     pair = _replay_belief_step(
@@ -519,6 +551,7 @@ class OfflineTraceEvaluator:
                         step,
                         slot_name=belief_slot,
                         entrypoint=belief_fn,
+                        slot_spec=belief_spec,
                         likelihood_floor=self.likelihood_floor,
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -545,9 +578,12 @@ class OfflineTraceEvaluator:
         leaf_targets: list[float] = []
         if self.leaf_records:
             leaf_slot, leaf_fn = self._slot_spec(SlotRole.LEAF_EVALUATOR)
+            leaf_spec = self.schema.slot(leaf_slot)
             for rec in self.leaf_records:
                 try:
-                    raw_val = runner.call(leaf_slot, leaf_fn, dict(rec.payload))
+                    raw_val = runner.call(
+                        leaf_slot, leaf_fn, leaf_spec.normalize_payload(rec.payload)
+                    )
                     pred = safe_float(raw_val, 0.0)
                 except Exception as exc:  # noqa: BLE001
                     return OfflineOPEScore(
