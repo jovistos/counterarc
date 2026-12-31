@@ -8,7 +8,9 @@ authors:
     email: "j.drenovcanin@gmail.com"
 repository-code: "https://github.com/jovistos/counterarc"
 url: "https://github.com/jovistos/counterarc"
-license: Apache-2.0
+license:
+  - Apache-2.0
+  - CC-BY-NC-4.0
 version: "0.1.0"
 date-released: "2026-12-31"
 keywords:
