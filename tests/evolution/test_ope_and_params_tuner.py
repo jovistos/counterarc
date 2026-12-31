@@ -999,3 +999,117 @@ def test_ope_frontier_ast_voi_detection_and_handles_voi_override() -> None:
     assert s_true.valid and s_true.q_ranking_score == pytest.approx(0.5)
     assert s_false.valid and s_false.q_ranking_score == pytest.approx(1.0)
 
+
+def test_ope_backfills_legacy_partial_bank_and_direct_records() -> None:
+    """OfflineTraceEvaluator backfills missing guaranteed keys in bank & direct records."""
+    from counterarc.optimizers.offline_ope import ReplayLeafRecord
+
+    strict_genome = GEN0_GENOME.with_slots(
+        {
+            "likelihood_modulator.py": (
+                "def modulate_observation(payload):\n"
+                "    s = clamp(\n"
+                "        1.0 + payload['prior_surprise'] + 0.1 * payload['actor_frequency_excess']\n"
+                "        + 0.05 * payload['expected_action_likelihood'] + 0.05 * payload['prior_plausibility'],\n"
+                "        0.25, 4.0,\n"
+                "    )\n"
+                "    return {'evidence_sharpness': s, 'strategic_bias': 1.0, 'noise_blend': 0.0}\n"
+            ),
+            "leaf_evaluator.py": (
+                "def score_nonterminal_leaf(payload):\n"
+                "    _ = (payload['outcome'], payload['action_id'], payload['focal_id'], payload['branch_probability'])\n"
+                "    return payload['value'] + 0.5 * payload['expected_info_gain'] - payload['risk']\n"
+            ),
+            "frontier_policy.py": (
+                "def appraise_frontier(payload):\n"
+                "    _ = payload['focal_id']\n"
+                "    scores = {}\n"
+                "    for a in payload['actions']:\n"
+                "        assert a['signal_lower'] <= a['unconditional_signal'] + 1e-12\n"
+                "        scores[a['action_id']] = (\n"
+                "            a['total_value'] + 0.1 * a['safety_value']\n"
+                "            - 0.1 * a['credal_width'] + 0.2 * a['expected_info_gain']\n"
+                "        )\n"
+                "    return {\n"
+                "        'credal_conservatism': 0.5,\n"
+                "        'priority_scores': scores,\n"
+                "        'soft_veto_ids': [],\n"
+                "    }\n"
+            ),
+        },
+        genome_id="strict-ope-backfill",
+    )
+
+    partial_bank = {
+        "likelihood_modulator.py": [
+            {
+                "actor_id": "p1",
+                "payload": {
+                    "labels": ["a", "b"],
+                    "actor_prior": {"a": 0.5, "b": 0.5},
+                    "label_likelihoods": {"a": 0.8, "b": 0.2},
+                    "is_actor_pinned": False,
+                },
+                "labels": ["a", "b"],
+                "label_likelihoods": {"a": 0.8, "b": 0.2},
+                "true_label": "a",
+                "prior_before": {"a": 0.5, "b": 0.5},
+            }
+        ],
+        "leaf_evaluator.py": [
+            {"payload": {"value": 0.9, "risk": 0.1}, "realized_utility": 1.0},
+            {"payload": {"value": 0.1, "risk": 0.8}, "realized_utility": 0.0},
+        ],
+        "frontier_policy.py": [
+            {
+                "payload": {
+                    "actions": [
+                        {
+                            "action_id": "neg_sig_better",
+                            "unconditional_signal": -0.2,
+                            "continuation_value": 0.9,
+                            "expected_risk": 0.05,
+                        },
+                        {
+                            "action_id": "neg_sig_worse",
+                            "unconditional_signal": -0.5,
+                            "continuation_value": 0.2,
+                            "expected_risk": 0.30,
+                        },
+                    ],
+                    "focal_entropy": 0.6,
+                    "public_entropy": 0.6,
+                },
+                "chosen_action_id": "neg_sig_better",
+                "best_action_id": "neg_sig_better",
+                "realized_utility": 1.0,
+            }
+        ],
+    }
+
+    # 1. Via from_payload_bank (also verifies signal_lower == -0.2, not 0.0).
+    ope_bank = OfflineTraceEvaluator.from_payload_bank(
+        partial_bank, schema=DEFAULT_COGNITIVE_SCHEMA
+    )
+    assert ope_bank.frontier_records[0].payload["actions"][0]["signal_lower"] == pytest.approx(-0.2)
+    score_bank = ope_bank.evaluate(strict_genome)
+    assert score_bank.valid, score_bank.error
+    assert score_bank.belief_steps_replayed == 1
+    assert score_bank.leaf_records_replayed == 2
+    assert score_bank.frontier_records_replayed == 1
+
+    # 2. Via direct constructor with raw partial Replay* records.
+    ope_direct = OfflineTraceEvaluator(
+        schema=DEFAULT_COGNITIVE_SCHEMA,
+        belief_steps=(ReplayBeliefStep.model_validate(partial_bank["likelihood_modulator.py"][0]),),
+        leaf_records=(
+            ReplayLeafRecord(payload={"value": 0.9, "risk": 0.1}, realized_utility=1.0),
+            ReplayLeafRecord(payload={"value": 0.1, "risk": 0.8}, realized_utility=0.0),
+        ),
+        frontier_records=(
+            ReplayFrontierRecord.model_validate(partial_bank["frontier_policy.py"][0]),
+        ),
+    )
+    score_direct = ope_direct.evaluate(strict_genome)
+    assert score_direct.valid, score_direct.error
+    assert score_direct.combined_score == pytest.approx(score_bank.combined_score, abs=1e-12)

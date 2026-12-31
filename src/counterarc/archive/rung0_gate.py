@@ -83,19 +83,19 @@ class Rung0BehavioralGate:
         }
 
     def _payloads_for(self, slot_name: str) -> tuple[Mapping[str, Any], ...]:
+        spec = self.schema.slot(slot_name)
         banked = self.payload_bank.get(slot_name)
         if banked:
             unwrapped: list[Mapping[str, Any]] = []
             for item in banked:
                 inner = item.get("payload")
                 if isinstance(inner, Mapping):
-                    unwrapped.append(dict(inner))
+                    unwrapped.append(spec.normalize_payload(inner))
                 else:
-                    unwrapped.append(dict(item))
+                    unwrapped.append(spec.normalize_payload(item))
             if unwrapped:
                 return tuple(unwrapped)
-        spec = self.schema.slot(slot_name)
-        return tuple(dict(sample) for sample in spec.contract_samples)
+        return tuple(spec.normalize_payload(sample) for sample in spec.contract_samples)
 
     def check(
         self,

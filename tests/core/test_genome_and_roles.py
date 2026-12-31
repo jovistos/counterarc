@@ -248,3 +248,72 @@ def test_frontier_handles_voi_schema_and_leaf_branch_probability_contract_doc() 
         is not None
     )
 
+
+def test_slotspec_normalize_payload_covers_all_contract_keys_and_derived_math() -> None:
+    from collections.abc import Mapping, Sequence
+
+    for spec in DEFAULT_COGNITIVE_SCHEMA.python_slots(communication_enabled=True):
+        assert spec.contract_samples
+        sample = spec.contract_samples[0]
+        normalized = spec.normalize_payload({})
+        assert set(sample.keys()) <= set(normalized.keys())
+        for key, value in sample.items():
+            if (
+                isinstance(value, Sequence)
+                and not isinstance(value, (str, bytes))
+                and value
+                and isinstance(value[0], Mapping)
+            ):
+                nested = spec.normalize_payload({key: [{}]})
+                assert set(value[0].keys()) <= set(nested[key][0].keys())
+
+    # Leaf derived support_weight when omitted.
+    leaf_spec = DEFAULT_COGNITIVE_SCHEMA.slot("leaf_evaluator.py")
+    norm_leaf = leaf_spec.normalize_payload({"value": 0.5, "support": 0.5})
+    assert norm_leaf["support_weight"] == 2.0 * (0.5 / 1.5)
+    assert norm_leaf["branch_probability"] == 1.0
+    assert norm_leaf["expected_info_gain"] == 0.0
+
+    # Frontier action derived credal bounds, widths, safety_value, total_value, and extra flags.
+    frontier_spec = DEFAULT_COGNITIVE_SCHEMA.slot("frontier_policy.py")
+    norm_frontier = frontier_spec.normalize_payload(
+        {
+            "actions": [
+                {
+                    "action_id": "a_neg",
+                    "unconditional_signal": -0.4,
+                    "continuation_value": 0.7,
+                    "expected_risk": 0.2,
+                    "terminal_transition": True,
+                    "catastrophic": True,
+                }
+            ]
+        }
+    )
+    act = norm_frontier["actions"][0]
+    assert act["signal_lower"] == -0.4
+    assert act["signal_upper"] == -0.4
+    assert act["signal_width"] == 0.0
+    assert act["continuation_lower"] == 0.7
+    assert act["continuation_upper"] == 0.7
+    assert act["continuation_width"] == 0.0
+    assert act["credal_width"] == 0.0
+    assert act["safety_value"] == -1.2
+    assert abs(act["total_value"] - 0.3) < 1e-12
+    assert act["expected_confidence"] == 1.0
+    assert act["expected_info_gain"] == 0.0
+    assert act["catastrophic"] is True
+
+    # Likelihood derived prior-predictive surprisal keys when omitted in legacy records.
+    mod_spec = DEFAULT_COGNITIVE_SCHEMA.slot("likelihood_modulator.py")
+    norm_mod = mod_spec.normalize_payload(
+        {
+            "labels": ["a", "b"],
+            "actor_prior": {"a": 0.5, "b": 0.5},
+            "label_likelihoods": {"a": 0.8, "b": 0.2},
+        }
+    )
+    assert abs(norm_mod["expected_action_likelihood"] - 0.5) < 1e-12
+    assert abs(norm_mod["prior_plausibility"] - (0.5 / 0.8)) < 1e-12
+    assert abs(norm_mod["prior_surprise"] - (1.0 - 0.5 / 0.8)) < 1e-12
+    assert norm_mod["actor_frequency_excess"] == 0.0
