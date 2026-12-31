@@ -17,6 +17,7 @@ from counterarc.core.channels import ChannelSpec, StageSpec, TurnDecision, Utter
 from counterarc.core.epistemic_ir import (
     ActionCandidate,
     ActionLikelihoodOp,
+    CommitmentEffectSpec,
     CredalLeafSpec,
     EpistemicSeed,
     FrontierEnforcement,
@@ -1686,3 +1687,316 @@ def test_decrypto_stealth_rate_objective() -> None:
         "Clean_Draft_Rate",
     }
     assert PACKAGE.extract_objectives is extract_objectives
+
+
+def test_joint_turn_threads_selected_action_into_brief_and_draft_prompt() -> None:
+    seen_prompts: list[str] = []
+
+    def responder(prompt: str, _system: str | None) -> Mapping[str, Any]:
+        seen_prompts.append(prompt)
+        if "action_id" in prompt and "speech" not in prompt:
+            return {"private_plan": "Reject p1.", "action_id": "reject_team"}
+        return {
+            "private_plan": "Explain rejection cleanly.",
+            "speech": "I reject p1 based on the public mission record.",
+        }
+
+    public = ConstraintSpace.from_label_counts(
+        ("p0", "p1", "p2"), {"good": 2, "evil": 1}
+    )
+    focal = public.copy()
+    agent = CounterArcAgent(
+        "p0",
+        client=LLMClient("stub", stub_responder=responder),
+        seat_ids=("p0", "p1", "p2"),
+    )
+    agent.initialize_epistemics(EpistemicSeed(public_space=public, focal_space=focal))
+
+    approve = ActionCandidate(
+        action_id="approve_team",
+        actor_id="p0",
+        label="Approve proposed team (p1, p2)",
+        commitment_effects=(
+            CommitmentEffectSpec(predicate="support", polarity="affirm", target_ids=("p1",)),
+        ),
+        outcome_branches=(
+            OutcomeBranchSpec(
+                outcome="pass",
+                probability=1.0,
+                leaf=PointLeafSpec(value=0.45, confidence=0.7, support=1.0, risk=0.05),
+            ),
+        ),
+    )
+    reject = ActionCandidate(
+        action_id="reject_team",
+        actor_id="p0",
+        label="Reject proposed team (p1, p2)",
+        commitment_effects=(
+            CommitmentEffectSpec(predicate="support", polarity="deny", target_ids=("p1",)),
+        ),
+        outcome_branches=(
+            OutcomeBranchSpec(
+                outcome="block",
+                probability=1.0,
+                leaf=PointLeafSpec(value=0.60, confidence=0.9, support=1.0, risk=0.15),
+            ),
+        ),
+    )
+    joint_stage = StageSpec(
+        stage_id="vote_and_speak",
+        step=1,
+        kind="sequential",
+        modality="joint",
+        actor_ids=("p0",),
+        action_ids=("approve_team", "reject_team"),
+        channel=ChannelSpec(channel_id="discussion", scope="public", mandatory=True),
+        stimulus="Cast your vote and explain it publicly.",
+    )
+    decision = agent.decide(
+        joint_stage,
+        (approve, reject),
+        context=TurnContext(step=1, participants=("p0", "p1", "p2")),
+    )
+    assert decision.action_id == "reject_team"
+    assert decision.utterance is not None
+    assert agent.last_persuasion_brief is not None
+    assert agent.last_persuasion_brief.selected_action == reject
+    assert (
+        "Selected same-turn action: reject_team (Reject proposed team (p1, p2)) "
+        "[commitment_effects: support:deny(p1)]."
+    ) in agent.last_persuasion_brief.prompt_fragment
+    speech_prompts = [p for p in seen_prompts if '"speech"' in p]
+    assert len(speech_prompts) == 1
+    assert "Selected same-turn action: reject_team" in speech_prompts[0]
+    assert "support:deny(p1)" in speech_prompts[0]
+
+    # Pure singleton communication stage does NOT inject a fake selected_action.
+    pure_comm_stage = StageSpec(
+        stage_id="discuss_only",
+        step=2,
+        kind="sequential",
+        modality="communication",
+        actor_ids=("p0",),
+        action_ids=("speak",),
+        channel=ChannelSpec(channel_id="discussion", scope="public", mandatory=True),
+        stimulus="Discuss publicly.",
+    )
+    _ = agent.decide(
+        pure_comm_stage,
+        (ActionCandidate(action_id="speak", actor_id="p0", label="Speak"),),
+        context=TurnContext(step=2, participants=("p0", "p1", "p2")),
+    )
+    assert agent.last_persuasion_brief is not None
+    assert agent.last_persuasion_brief.selected_action is None
+    assert "Selected same-turn action:" not in agent.last_persuasion_brief.prompt_fragment
+
+
+def test_preflight_catches_same_turn_prose_and_structured_action_contradictions() -> None:
+    from counterarc.core.sanitizers import SentenceFilteringSanitizer
+
+    selected_attack = ActionCandidate(
+        action_id="attack_p1",
+        actor_id="p0",
+        label="Move against p1",
+        commitment_effects=(
+            CommitmentEffectSpec(predicate="support", polarity="deny", target_ids=("p1",)),
+            CommitmentEffectSpec(predicate="trust", polarity="deny", target_ids=("p1",)),
+        ),
+    )
+
+    # 1. Multi-sentence prose contradiction: SentenceFilteringSanitizer strips only the
+    # contradicting commitment sentence and keeps the aligned sentence.
+    pipeline = _pipeline(
+        responder=lambda _prompt, _system: {
+            "speech": "The northern border needs attention. I will support p1 this season."
+        }
+    )
+    outcome = pipeline.generate(
+        1,
+        stage_id="joint_orders",
+        stimulus="Submit orders and press.",
+        channel=ChannelSpec(channel_id="press", mandatory=True),
+        sanitizer=SentenceFilteringSanitizer(),
+        selected_action=selected_attack,
+    )
+    assert outcome.sanitized is True
+    assert outcome.text == "The northern border needs attention."
+    assert outcome.commitments == ()
+    assert outcome.trace is not None
+    assert len(outcome.trace.preflight_attempts) == 2
+    first_attempt = outcome.trace.preflight_attempts[0]
+    assert first_attempt.passed is False
+    assert first_attempt.scorecard is not None
+    assert any(
+        issue.code == "speech_action_contradiction"
+        and issue.rule_id == "speech_action_alignment"
+        for issue in first_attempt.scorecard.issues
+    )
+
+    # Critic routes speech_action_alignment preflight failures to persuasion_framer.md.
+    trace = EpisodeCognitiveTrace(seat_id="p0", speech_turns=(outcome.trace,))
+    report = EpistemicCritic(schema=DEFAULT_COGNITIVE_SCHEMA).critique_episode(
+        pipeline.memory.world,
+        focal_id="p0",
+        cognitive_trace=cast(CognitiveTraceLike, trace),
+    )
+    assert any(
+        case.target_slot == "persuasion_framer.md"
+        and case.category == "speech_action_contradiction"
+        for case in report.cases
+    )
+
+    # 2. Structured speech_acts contradiction even without prose regex verb match.
+    structured_pipeline = _pipeline(
+        responder=lambda _prompt, _system: {
+            "speech": "My full backing goes to p1 today.",
+            "speech_acts": [
+                {
+                    "predicate": "support",
+                    "polarity": "affirm",
+                    "target_ids": ["p1"],
+                    "summary": "",
+                }
+            ],
+        }
+    )
+    structured_outcome = structured_pipeline.generate(
+        1,
+        stage_id="joint_orders",
+        stimulus="Submit orders and press.",
+        channel=ChannelSpec(channel_id="press", mandatory=True),
+        selected_action=selected_attack,
+    )
+    assert structured_outcome.sanitized is True
+    assert structured_outcome.is_fallback is True
+    assert structured_outcome.commitments == ()
+    assert structured_outcome.speech_acts == ()
+
+    # 3. Aligned negative structured speech_acts ("support:deny") are preserved
+    # rather than misparsed as "support:affirm" by acts_verifier.
+    aligned_structured_pipeline = _pipeline(
+        responder=lambda _prompt, _system: {
+            "speech": "I oppose p1 this season.",
+            "speech_acts": [
+                {
+                    "predicate": "support",
+                    "polarity": "deny",
+                    "target_ids": ["p1"],
+                    "summary": "I oppose p1 this season.",
+                }
+            ],
+        }
+    )
+    aligned_outcome = aligned_structured_pipeline.generate(
+        1,
+        stage_id="joint_orders",
+        stimulus="Submit orders and press.",
+        channel=ChannelSpec(channel_id="press", mandatory=True),
+        selected_action=selected_attack,
+    )
+    assert aligned_outcome.sanitized is False
+    assert aligned_outcome.is_fallback is False
+    assert any(
+        act.predicate == "support"
+        and act.polarity == "deny"
+        and act.target_ids == ("p1",)
+        for act in aligned_outcome.speech_acts
+    )
+
+
+def test_preflight_capacity_exclusion_allows_trust_but_blocks_explicit_inclusion_and_ranks_bon() -> None:
+    propose_p0_p1 = ActionCandidate(
+        action_id="propose_p0_p1",
+        actor_id="p0",
+        label="Propose team p0, p1",
+        commitment_effects=(
+            CommitmentEffectSpec(predicate="include", polarity="include", target_ids=("p0",)),
+            CommitmentEffectSpec(predicate="include", polarity="include", target_ids=("p1",)),
+            CommitmentEffectSpec(predicate="include", polarity="exclude", target_ids=("p2",)),
+        ),
+    )
+
+    # Saying "I trust p2" while proposing a 2-seat team {p0, p1} is allowed.
+    trust_pipeline = _pipeline(
+        responder=lambda _prompt, _system: {
+            "speech": "I am including p1 on Quest 1, and I still trust p2 for later."
+        }
+    )
+    trust_outcome = trust_pipeline.generate(
+        1,
+        stage_id="propose_and_speak",
+        stimulus="Propose a 2-player team.",
+        channel=ChannelSpec(channel_id="discussion", mandatory=True),
+        brief=_brief(4),
+        selected_action=propose_p0_p1,
+    )
+    assert trust_outcome.sanitized is False
+    assert "trust p2" in trust_outcome.text
+
+    # Rejecting a tainted 2-player team {p1, p2} (support:deny on p1 and p2) allows
+    # trusting p1 while rejecting because of p2, matching require_same_predicate=True.
+    reject_tainted_team = ActionCandidate(
+        action_id="reject_p1_p2",
+        actor_id="p0",
+        label="Reject team p1, p2",
+        commitment_effects=(
+            CommitmentEffectSpec(predicate="support", polarity="deny", target_ids=("p1",)),
+            CommitmentEffectSpec(predicate="support", polarity="deny", target_ids=("p2",)),
+        ),
+    )
+    reject_pipeline = _pipeline(
+        responder=lambda _prompt, _system: {
+            "speech": "I trust p1, but I reject p2 on this mission."
+        }
+    )
+    reject_outcome = reject_pipeline.generate(
+        1,
+        stage_id="vote_and_speak",
+        stimulus="Vote on team p1, p2.",
+        channel=ChannelSpec(channel_id="discussion", mandatory=True),
+        brief=_brief(4),
+        selected_action=reject_tainted_team,
+    )
+    assert reject_outcome.sanitized is False
+    assert "I trust p1" in reject_outcome.text
+
+    # Accusing p1 while proposing p1 (include:include(p1)) is caught as a contradiction.
+    accuse_included_pipeline = _pipeline(
+        responder=lambda _prompt, _system: {
+            "speech": "I accuse p1 of sabotage."
+        }
+    )
+    accuse_outcome = accuse_included_pipeline.generate(
+        1,
+        stage_id="propose_and_speak",
+        stimulus="Propose a 2-player team.",
+        channel=ChannelSpec(channel_id="discussion", mandatory=True),
+        brief=_brief(4),
+        selected_action=propose_p0_p1,
+    )
+    assert accuse_outcome.sanitized is True
+    assert accuse_outcome.is_fallback is True
+
+    # Best-of-2: draft 0 falsely claims "I will include p2" (contradicts include:exclude(p2)),
+    # while draft 1 aligns with propose_p0_p1 and wins unsanitized.
+    calls = {"n": 0}
+
+    def bon_responder(_prompt: str, _system: str | None) -> Mapping[str, Any]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"speech": "I will include p2 on this team."}
+        return {"speech": "I am including p1 and leaving p2 off this two-seat mission."}
+
+    bon_pipeline = _pipeline(responder=bon_responder, best_of_n=2)
+    bon_outcome = bon_pipeline.generate(
+        1,
+        stage_id="propose_and_speak",
+        stimulus="Propose a 2-player team.",
+        channel=ChannelSpec(channel_id="discussion", mandatory=True),
+        brief=_brief(4),
+        selected_action=propose_p0_p1,
+    )
+    assert bon_outcome.sanitized is False
+    assert bon_outcome.text == "I am including p1 and leaving p2 off this two-seat mission."
+    assert bon_outcome.trace is not None
+    assert any(not attempt.passed for attempt in bon_outcome.trace.preflight_attempts)
