@@ -1,9 +1,11 @@
 """Zero-dependency local Pareto evolution backend.
 
-This is the offline fallback for users who do not install ``gepa``.  It keeps a
-non-dominated archive over multi-objective candidate scores, asks the
-Meta-Harness proposer for reflective mutations, validates Python slots, and
-writes every evaluated candidate into the filesystem archive when configured.
+Maintains a Deb-feasible non-dominated archive via
+:func:`counterarc.core.pareto.pareto_front` and
+:func:`counterarc.core.pareto.crowding_distances`, invokes
+:class:`~counterarc.core.ports.GenomeProposer` for reflective mutations,
+validates Python slots, runs Rung-0 behavioral checks against each child's
+actual ``parent.genome``, and archives evaluated candidates.
 """
 
 from __future__ import annotations
@@ -13,15 +15,18 @@ import random
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from counterarc.core.genome_schema import (
-    DEFAULT_COGNITIVE_SCHEMA,
+from pydantic import BaseModel
+
+from counterarc.core.genome import (
     GenomeSchema,
     HarnessGenome,
     SlotSpec,
 )
+from counterarc.core.pareto import crowding_distances as core_crowding_distances
+from counterarc.core.pareto import pareto_front as core_pareto_front
+from counterarc.core.ports import GenomeProposer
 from counterarc.core.sandbox import SandboxValidator
 from counterarc.optimizers.protocol import (
-    ArchiveProposer,
     BatchEvalResult,
     CandidateRecord,
     EvaluationFn,
@@ -50,106 +55,57 @@ def _feasibility_of(record: CandidateRecord) -> tuple[bool, float]:
     return feasible, violation
 
 
-def _is_pareto_dominated(
-    candidate: CandidateRecord,
-    others: Sequence[CandidateRecord],
-    names: Sequence[str],
-) -> bool:
-    cand_feasible, cand_violation = _feasibility_of(candidate)
-    vector = _objective_vector(candidate, names)
-    for other in others:
-        if other is candidate:
-            continue
-        other_feasible, other_violation = _feasibility_of(other)
-        # Deb's lexicographic feasibility rules:
-        # 1. Any feasible candidate strictly dominates any infeasible one.
-        if other_feasible and not cand_feasible:
-            return True
-        if cand_feasible and not other_feasible:
-            continue
-        # 2. Between two infeasible candidates, smaller total violation dominates.
-        if not cand_feasible and not other_feasible:
-            if other_violation < cand_violation - 1e-12:
-                return True
-            if cand_violation < other_violation - 1e-12:
-                continue
-        other_vector = _objective_vector(other, names)
-        if all(right >= left for left, right in zip(vector, other_vector, strict=True)) and any(
-            right > left for left, right in zip(vector, other_vector, strict=True)
-        ):
-            return True
-    return False
-
-
 def pareto_front(
     records: Sequence[CandidateRecord],
     objective_names: Sequence[str] | None = None,
 ) -> tuple[CandidateRecord, ...]:
-    """Returns the non-dominated candidate set, preserving deterministic order."""
+    """Returns the Deb-feasible non-dominated candidate set via ``core.pareto``."""
     if not records:
         return ()
-    names = tuple(objective_names) if objective_names is not None else tuple(
-        sorted({key for record in records for key in record.objective_scores})
+    names = (
+        tuple(objective_names)
+        if objective_names is not None
+        else tuple(sorted({key for record in records for key in record.objective_scores}))
     )
-    frontier = [
-        record
-        for record in records
-        if not _is_pareto_dominated(record, records, names)
-    ]
-    frontier.sort(key=lambda record: (-record.score, record.candidate_id))
-    return tuple(frontier)
+    return core_pareto_front(
+        records,
+        objectives_fn=lambda rec: _objective_vector(rec, names),
+        feasibility_fn=_feasibility_of,
+        tie_break_fn=lambda rec: (-float(rec.score), rec.candidate_id),
+    )
 
 
 def _crowding_distances(
     frontier: Sequence[CandidateRecord],
     names: Sequence[str],
 ) -> list[float]:
-    """Computes normalized NSGA-II crowding distances across ``frontier``."""
+    """Bounded NSGA-II crowding distances backed by ``core.pareto.crowding_distances``."""
     n = len(frontier)
     if n <= 2:
         return [1.0] * n
-    distances = [0.0] * n
-    effective_names = tuple(names) if names else ("__score__",)
-    for name in effective_names:
-        vals = [
-            float(r.score)
-            if name == "__score__"
-            else float(r.objective_scores.get(name, float("-inf")))
-            for r in frontier
-        ]
-        finite_vals = [v for v in vals if math.isfinite(v)]
-        if len(finite_vals) < 2:
-            continue
-        span = max(finite_vals) - min(finite_vals)
-        if span <= 1e-12:
-            continue
-        order = sorted(range(n), key=lambda idx: vals[idx])
-        distances[order[0]] = float("inf")
-        distances[order[-1]] = float("inf")
-        for pos in range(1, n - 1):
-            if math.isinf(distances[order[pos]]):
-                continue
-            lo = vals[order[pos - 1]]
-            hi = vals[order[pos + 1]]
-            if math.isfinite(lo) and math.isfinite(hi):
-                distances[order[pos]] += (hi - lo) / span
-    finite_d = [d for d in distances if math.isfinite(d)]
+    raw = core_crowding_distances(
+        frontier,
+        objectives_fn=lambda rec: _objective_vector(rec, names),
+    )
+    finite_d = [d for d in raw if math.isfinite(d)]
     cap = (max(finite_d) + 1.0) if finite_d else 2.0
-    return [min(cap, d) if math.isfinite(d) else cap for d in distances]
+    return [min(cap, d) if math.isfinite(d) else cap for d in raw]
 
 
 def _slot_regret_weights(
     cases: Sequence[ReflectiveCase],
     slots: Sequence[str],
+    schema: GenomeSchema,
 ) -> dict[str, float]:
     """Weights each target slot by accumulated hindsight counterfactual regret."""
     weights = {slot: 0.25 for slot in slots}
     for case in cases:
-        if case.target_slot not in weights:
+        resolved = case.resolved_slot(schema)
+        if resolved not in weights:
             continue
         boost = 2.0 if str(case.category).startswith("hindsight_") else 1.0
         regret = float(case.metrics.get("hindsight_regret", 0.0) or 0.0)
-        weights[case.target_slot] += boost * max(0.2, float(case.severity) + regret)
+        weights[resolved] += boost * max(0.2, float(case.severity) + regret)
     return weights
 
 
@@ -161,7 +117,6 @@ def _select_mutation_mask(
     max_focus_slots: int = 3,
     min_focus_slots: int = 1,
 ) -> tuple[str, ...]:
-    """Selects a focused 1..max_focus_slots mutation mask weighted by counterfactual regret."""
     clean = tuple(slots)
     if len(clean) <= max_focus_slots:
         return clean
@@ -183,16 +138,16 @@ class LocalParetoBackend:
 
     def __init__(
         self,
-        proposer: ArchiveProposer,
+        proposer: GenomeProposer,
         *,
+        schema: GenomeSchema,
         archive: Any | None = None,
         sandbox: SandboxValidator | None = None,
-        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         max_cases_per_slot: int | None = None,
         children_per_gen: int = 1,
         ucb_c: float = 0.35,
         crossover_prob: float = 0.30,
-        rung0_validator: Callable[[HarnessGenome], bool] | None = None,
+        rung0_validator: Callable[[HarnessGenome, HarnessGenome], bool] | None = None,
         params_tuner_fn: (
             Callable[[HarnessGenome, Sequence[str], int], HarnessGenome | None] | None
         ) = None,
@@ -234,6 +189,14 @@ class LocalParetoBackend:
                 continue
         return max(indices) + 1 if indices else 0
 
+    def _check_rung0(self, parent: HarnessGenome, candidate: HarnessGenome) -> bool:
+        if self.rung0_validator is None:
+            return True
+        try:
+            return bool(self.rung0_validator(parent, candidate))
+        except Exception:  # noqa: BLE001
+            return False
+
     def _validate_updates(
         self,
         genome: HarnessGenome,
@@ -255,8 +218,8 @@ class LocalParetoBackend:
                 if errors_out is not None:
                     errors_out[slot] = ["identical_to_parent"]
                 continue
-            if slot.endswith(".py"):
-                spec: SlotSpec = self.schema.slot(slot)
+            spec: SlotSpec | None = self.schema.slots.get(slot)
+            if spec is not None and spec.is_python:
                 validation = self.sandbox.validate_runtime(spec, text)
                 if not validation.ok:
                     if errors_out is not None:
@@ -273,27 +236,14 @@ class LocalParetoBackend:
         *,
         metadata: Mapping[str, Any],
     ) -> None:
-        try:
-            self.proposer.mark_rejected(  # type: ignore[attr-defined]
-                parent_genome,
-                proposals,
-                selected_slots,
-                metadata=metadata,
-            )
-            return
-        except TypeError:
-            self.proposer.mark_rejected(  # type: ignore[attr-defined]
-                parent_genome, proposals, selected_slots
-            )
-            return
-        except AttributeError:
-            pass
-        if self.archive is not None:
-            try:
-                digest = f"{parent_genome.genome_id}:{','.join(selected_slots)}"
-                self.archive.record_rejected_diff(digest, metadata=metadata)
-            except AttributeError:
-                pass
+        self.proposer.mark_rejected(
+            parent_genome,
+            proposals,
+            selected_slots,
+            reason=str(metadata.get("reason", "")),
+            metadata=metadata,
+            archive=self.archive,
+        )
 
     def _archive_candidate(
         self,
@@ -339,10 +289,11 @@ class LocalParetoBackend:
         feasibility = evaluate_batch_feasibility(
             scored_eval,
             allow_stub_speech_fallback=(
-                allow_stub_speech_fallback or bool(meta.get("allow_stub_speech_fallback", False))
+                allow_stub_speech_fallback
+                or bool(meta.get("allow_stub_speech_fallback", False))
             ),
         )
-        meta["feasibility"] = feasibility.as_dict()
+        meta["feasibility"] = feasibility.model_dump()
         meta["feasible"] = bool(feasibility.feasible)
         if val_evaluation is not None:
             meta["train_score"] = float(evaluation.primary_score)
@@ -370,14 +321,18 @@ class LocalParetoBackend:
         if len(frontier) == 1:
             return frontier[0]
         excluded = set(exclude_ids)
-        pool = [r for r in frontier if r.genome.genome_id not in excluded] or list(frontier)
+        pool = [
+            r for r in frontier if r.genome.genome_id not in excluded
+        ] or list(frontier)
         if len(pool) == 1:
             return pool[0]
         crowding = _crowding_distances(pool, objective_names)
         scores = [float(r.score) for r in pool]
         lo, hi = min(scores), max(scores)
         span = hi - lo
-        total_pulls = max(1, sum(self._parent_counts.values()) + max(1, int(generation)))
+        total_pulls = max(
+            1, sum(self._parent_counts.values()) + max(1, int(generation))
+        )
         best_idx = 0
         best_priority = float("-inf")
         max_crowd = max(crowding) if crowding else 1.0
@@ -385,7 +340,9 @@ class LocalParetoBackend:
             gid = rec.genome.genome_id
             pulls = self._parent_counts.get(gid, 0)
             norm_score = ((scores[idx] - lo) / span) if span > 1e-12 else 0.5
-            ucb = self.ucb_c * math.sqrt(math.log(total_pulls + 1.0) / float(pulls + 1))
+            ucb = self.ucb_c * math.sqrt(
+                math.log(total_pulls + 1.0) / float(pulls + 1)
+            )
             crowd_bonus = 0.20 * (crowding[idx] / max(1e-9, max_crowd))
             priority = norm_score + ucb + crowd_bonus
             if priority > best_priority:
@@ -405,7 +362,6 @@ class LocalParetoBackend:
         *,
         generation: int,
     ) -> HarnessGenome | None:
-        """Slot-wise crossover between complementary Pareto elites with Rung-0 check."""
         diff_slots = [
             slot
             for slot in slots
@@ -413,7 +369,9 @@ class LocalParetoBackend:
         ]
         if len(diff_slots) < 2:
             return None
-        take_from_b = set(self._rng.sample(diff_slots, k=max(1, len(diff_slots) // 2)))
+        take_from_b = set(
+            self._rng.sample(diff_slots, k=max(1, len(diff_slots) // 2))
+        )
         raw_updates = {
             slot: parent_b.genome.slots[slot]
             for slot in take_from_b
@@ -428,12 +386,8 @@ class LocalParetoBackend:
             generation=generation,
             parent_ids=(parent_a.genome.genome_id, parent_b.genome.genome_id),
         )
-        if self.rung0_validator is not None:
-            try:
-                if not bool(self.rung0_validator(child)):
-                    return None
-            except Exception:  # noqa: BLE001
-                return None
+        if not self._check_rung0(parent_a.genome, child):
+            return None
         return child
 
     def _cases_for(
@@ -441,8 +395,11 @@ class LocalParetoBackend:
         evaluation: BatchEvalResult,
         slots: Sequence[str],
     ) -> tuple[ReflectiveCase, ...]:
+        slot_set = set(slots)
         cases = [
-            case for case in evaluation.reflective_cases if case.target_slot in set(slots)
+            case
+            for case in evaluation.reflective_cases
+            if case.resolved_slot(self.schema) in slot_set
         ]
         if not cases:
             return ()
@@ -451,11 +408,14 @@ class LocalParetoBackend:
             return tuple(cases)
         grouped: dict[str, int] = {}
         selected: list[ReflectiveCase] = []
-        for case in sorted(cases, key=lambda item: (-item.severity, item.step, item.case_id)):
-            count = grouped.get(case.target_slot, 0)
+        for case in sorted(
+            cases, key=lambda item: (-item.severity, item.step, item.case_id)
+        ):
+            slot = case.resolved_slot(self.schema)
+            count = grouped.get(slot, 0)
             if count >= int(limit):
                 continue
-            grouped[case.target_slot] = count + 1
+            grouped[slot] = count + 1
             selected.append(case)
         return tuple(selected)
 
@@ -475,7 +435,7 @@ class LocalParetoBackend:
             self.archive = archive
             self._index = self._next_archive_index()
 
-        slots = tuple(config.target_slots)
+        slots = tuple(config.target_slots) or self.schema.slot_names()
         has_val = bool(config.val_scenarios)
         allow_stub_fb = bool(config.metadata.get("allow_stub_speech_fallback", False))
         initial_eval = evaluate(initial_genome, config.scenarios)
@@ -524,6 +484,7 @@ class LocalParetoBackend:
                 child: HarnessGenome | None = None
                 child_origin = "mutation"
                 selected_slots: tuple[str, ...] = slots
+                proposer_errors: dict[str, tuple[str, ...]] = {}
 
                 if (
                     child_slot == children_per_gen - 1
@@ -560,17 +521,9 @@ class LocalParetoBackend:
                         tuned = None
                     if (
                         tuned is not None
-                        and tuned.content_hash() != parent.genome.content_hash()
+                        and tuned.genome_hash != parent.genome.genome_hash
+                        and self._check_rung0(parent.genome, tuned)
                     ):
-                        if self.rung0_validator is not None:
-                            try:
-                                if not bool(self.rung0_validator(tuned)):
-                                    tuned = None
-                            except Exception:  # noqa: BLE001
-                                tuned = None
-                    else:
-                        tuned = None
-                    if tuned is not None:
                         child = tuned.with_slots(
                             {},
                             genome_id=f"{parent.genome.genome_id}-g{generation}-pt{self._index}",
@@ -592,9 +545,11 @@ class LocalParetoBackend:
                         else ()
                     )
                     if children_per_gen > 1 and len(slots) > 3:
-                        weights = _slot_regret_weights(cases, slots)
+                        weights = _slot_regret_weights(cases, slots, self.schema)
                         active_case_slots = {
-                            c.target_slot for c in cases if c.target_slot in set(slots)
+                            c.resolved_slot(self.schema)
+                            for c in cases
+                            if c.resolved_slot(self.schema) in set(slots)
                         }
                         min_focus = 2 if len(active_case_slots) >= 2 else 1
                         selected_slots = _select_mutation_mask(
@@ -605,14 +560,18 @@ class LocalParetoBackend:
                             min_focus_slots=min_focus,
                         )
                     proposal_error: str | None = None
+                    proposed: Mapping[str, str] = {}
                     try:
-                        proposed = self.proposer.propose(
-                            genome=parent.genome,
+                        batch = self.proposer.propose(
+                            parent.genome,
                             cases=cases,
                             target_slots=selected_slots,
                             generation=generation,
+                            archive=self.archive,
                         )
-                    except Exception as exc:  # noqa: BLE001 - a bad proposal must not abort evolution
+                        proposed = batch.updates
+                        proposer_errors = dict(batch.validation_errors)
+                    except Exception as exc:  # noqa: BLE001
                         proposed = {}
                         proposal_error = f"{type(exc).__name__}: {exc}"
                     sandbox_errors: dict[str, list[str]] = {}
@@ -623,10 +582,6 @@ class LocalParetoBackend:
                         errors_out=sandbox_errors,
                     )
                     if not updates:
-                        try:
-                            proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]
-                        except AttributeError:
-                            proposer_errors = None
                         reject_meta: dict[str, Any] = {
                             "reason": "empty_or_invalid_proposal",
                             "generation": int(generation),
@@ -640,7 +595,7 @@ class LocalParetoBackend:
                             reject_meta["proposal_exception"] = proposal_error
                         if sandbox_errors:
                             reject_meta["sandbox_validation_errors"] = sandbox_errors
-                        if isinstance(proposer_errors, Mapping) and proposer_errors:
+                        if proposer_errors:
                             reject_meta["proposer_validation_errors"] = {
                                 str(k): list(v) for k, v in proposer_errors.items()
                             }
@@ -664,16 +619,15 @@ class LocalParetoBackend:
                         race_decision = self.race_fn(
                             child, parent.genome, config.scenarios
                         )
-                    except Exception:  # noqa: BLE001 - racing failure falls back to full eval
+                    except Exception:  # noqa: BLE001
                         race_decision = None
                     if race_decision is not None:
-                        race_decision_dict = (
-                            race_decision.as_dict()
-                            if hasattr(race_decision, "as_dict")
-                            else dict(race_decision)
-                            if isinstance(race_decision, Mapping)
-                            else {"status": str(race_decision)}
-                        )
+                        if isinstance(race_decision, Mapping):
+                            race_decision_dict = dict(race_decision)
+                        elif isinstance(race_decision, BaseModel):
+                            race_decision_dict = race_decision.model_dump()
+                        else:
+                            race_decision_dict = {"status": str(race_decision)}
                         if str(race_decision_dict.get("status")) == "reject":
                             race_rejections += 1
                             self._record_rejection(
@@ -716,11 +670,7 @@ class LocalParetoBackend:
                 }
                 if race_decision_dict is not None:
                     extra_meta["race_decision"] = race_decision_dict
-                try:
-                    proposer_errors = self.proposer.last_validation_errors  # type: ignore[attr-defined]
-                except AttributeError:
-                    proposer_errors = None
-                if isinstance(proposer_errors, Mapping) and proposer_errors:
+                if proposer_errors:
                     extra_meta["proposer_validation_errors"] = {
                         str(k): list(v) for k, v in proposer_errors.items()
                     }
@@ -760,11 +710,7 @@ class LocalParetoBackend:
             metadata={
                 "backend": "local_pareto",
                 "objective_names": sorted(
-                    {
-                        key
-                        for record in history
-                        for key in record.objective_scores
-                    }
+                    {key for record in history for key in record.objective_scores}
                 ),
                 "archive_candidates": len(history),
                 "race_rejections": int(race_rejections),

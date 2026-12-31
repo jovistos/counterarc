@@ -11,15 +11,16 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from counterarc.core.genome_schema import (
-    DEFAULT_COGNITIVE_SCHEMA,
+from counterarc.core.genome import (
     GenomeSchema,
     HarnessGenome,
 )
+from counterarc.core.pareto import pareto_front
 from counterarc.core.sandbox import (
     SandboxValidator,
     extract_slot_params,
@@ -29,9 +30,10 @@ from counterarc.core.sandbox import (
 from .offline_ope import OfflineOPEScore, OfflineTraceEvaluator
 
 
-@dataclass(frozen=True)
-class ParamCoord:
+class ParamCoord(BaseModel):
     """One bounded numeric coordinate across a genome's Python slots."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     slot: str
     key: str
@@ -49,20 +51,29 @@ class ParamCoord:
         return max(0.0, min(1.0, float(value - self.low) / span))
 
 
-@dataclass(frozen=True)
-class TunedCandidate:
+class TunedCandidate(BaseModel):
     """A validated genome produced by offline ``PARAMS`` tuning."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     genome: HarnessGenome
     score: float
-    objectives: Mapping[str, float] = field(default_factory=dict)
+    objectives: dict[str, float] = Field(default_factory=dict)
     ope_score: OfflineOPEScore | None = None
     origin: str = "sep_cma_es"
 
+    @field_validator("objectives", mode="before")
+    @classmethod
+    def _coerce_objectives(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
-@dataclass(frozen=True)
-class ParamsTuningResult:
+
+class ParamsTuningResult(BaseModel):
     """Summary of an offline Latin-Hypercube + Sep-CMA-ES run."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     elites: tuple[TunedCandidate, ...]
     evaluated_count: int
@@ -80,7 +91,7 @@ def extract_param_vector(
     coords: list[ParamCoord] = []
     values: list[float] = []
     for slot in slots:
-        if not slot.endswith(".py"):
+        if genome.slot_kinds.get(slot) != "python":
             continue
         source = genome.slots.get(slot)
         if not source:
@@ -150,42 +161,21 @@ def _non_dominated_elites(
     candidates: Sequence[TunedCandidate],
     top_k: int,
 ) -> tuple[TunedCandidate, ...]:
-    """Returns up to ``top_k`` non-dominated elites ordered by primary score."""
+    """Returns up to ``top_k`` non-dominated elites via ``core.pareto.pareto_front``."""
     if not candidates:
         return ()
     obj_names = sorted({k for c in candidates for k in c.objectives})
     if not obj_names:
         ordered = sorted(candidates, key=lambda c: (-c.score, c.genome.genome_id))
         return tuple(ordered[:top_k])
-
-    def _vec(c: TunedCandidate) -> tuple[float, ...]:
-        return tuple(float(c.objectives.get(k, float("-inf"))) for k in obj_names)
-
-    front: list[TunedCandidate] = []
-    for cand in candidates:
-        cv = _vec(cand)
-        dominated = False
-        for other in candidates:
-            if other is cand:
-                continue
-            ov = _vec(other)
-            if all(o >= v for o, v in zip(ov, cv, strict=True)) and any(
-                o > v for o, v in zip(ov, cv, strict=True)
-            ):
-                dominated = True
-                break
-        if not dominated:
-            front.append(cand)
-    front.sort(key=lambda c: (-c.score, c.genome.genome_id))
-    if len(front) >= top_k:
-        return tuple(front[:top_k])
-    chosen_ids = {c.genome.genome_id for c in front}
-    remainder = [
-        c
-        for c in sorted(candidates, key=lambda c: (-c.score, c.genome.genome_id))
-        if c.genome.genome_id not in chosen_ids
-    ]
-    return tuple((*front, *remainder)[:top_k])
+    return pareto_front(
+        candidates,
+        objectives_fn=lambda c: tuple(
+            float(c.objectives.get(k, float("-inf"))) for k in obj_names
+        ),
+        tie_break_fn=lambda c: (-float(c.score), c.genome.genome_id),
+        backfill_to_k=top_k,
+    )
 
 
 class ParamsTuner:
@@ -194,8 +184,8 @@ class ParamsTuner:
     def __init__(
         self,
         *,
+        schema: GenomeSchema,
         sandbox: SandboxValidator | None = None,
-        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         seed: int = 0,
     ) -> None:
         self.sandbox = sandbox or SandboxValidator()
@@ -204,9 +194,9 @@ class ParamsTuner:
 
     def _validate(self, genome: HarnessGenome, slots: Sequence[str]) -> bool:
         for slot in slots:
-            if not slot.endswith(".py"):
+            spec = self.schema.slots.get(slot)
+            if spec is None or not spec.is_python:
                 continue
-            spec = self.schema.slot(slot)
             if not self.sandbox.validate_runtime(spec, genome.slots[slot]).ok:
                 return False
         return True

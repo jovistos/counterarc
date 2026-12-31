@@ -1,82 +1,90 @@
-"""Zero-dependency ports for harness evolution.
+"""Zero-dependency ports and Pydantic v2 models for harness evolution.
 
-The port owns every value object shared by local Pareto evolution and optional
-GEPA evolution.  This module contains no ``gepa`` import and no environment
-vocabulary.
+Owns every value object shared by local Pareto evolution and optional GEPA
+evolution. This module contains no ``gepa`` import and no environment vocabulary.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from counterarc.core.genome_schema import (
-    DEFAULT_COGNITIVE_SCHEMA,
-    HarnessGenome,
-    ReflectiveCase,
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
 )
 
+from counterarc.core.genome import HarnessGenome, ReflectiveCase
+from counterarc.core.ports import GenomeProposer, ProposalBatch
 
-@dataclass(frozen=True)
-class ScenarioResult:
+
+class ScenarioResult(BaseModel):
     """One scenario's score, multi-objective vector, and reflective trace."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     scenario_id: str
     score: float
-    objectives: Mapping[str, float] = field(default_factory=dict)
+    objectives: dict[str, float] = Field(default_factory=dict)
     reflective_cases: tuple[ReflectiveCase, ...] = ()
-    trajectory: Mapping[str, Any] = field(default_factory=dict)
-    metadata: Mapping[str, Any] = field(default_factory=dict)
+    trajectory: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "objectives",
-            {str(key): float(value) for key, value in dict(self.objectives).items()},
-        )
-        object.__setattr__(self, "trajectory", dict(self.trajectory))
-        object.__setattr__(self, "metadata", dict(self.metadata))
+    @field_validator("objectives", mode="before")
+    @classmethod
+    def _coerce_objectives(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "scenario_id": self.scenario_id,
-            "score": float(self.score),
-            "objectives": dict(self.objectives),
-            "reflective_cases": [case.to_dict() for case in self.reflective_cases],
-            "trajectory": dict(self.trajectory),
-            "metadata": dict(self.metadata),
-        }
+    @field_validator("trajectory", "metadata", mode="before")
+    @classmethod
+    def _coerce_dict(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
 
 
-@dataclass(frozen=True)
-class BatchEvalResult:
+class BatchEvalResult(BaseModel):
     """Candidate evaluation over a batch of scenarios/presets."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
 
     genome_id: str
     scenarios: tuple[ScenarioResult, ...]
-    aggregate_objectives: Mapping[str, float] = field(default_factory=dict)
+    aggregate_objectives: dict[str, float] = Field(default_factory=dict)
     primary_score: float = 0.0
-    metrics_by_faction: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
-    worlds: Mapping[str, Any] = field(default_factory=dict)
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-    compute_usage: Mapping[str, Any] = field(default_factory=dict)
+    metrics_by_faction: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    worlds: dict[str, Any] = Field(default_factory=dict, exclude=True)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    compute_usage: dict[str, Any] = Field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "scenarios", tuple(self.scenarios))
-        object.__setattr__(
-            self,
-            "aggregate_objectives",
-            {str(key): float(value) for key, value in dict(self.aggregate_objectives).items()},
-        )
-        object.__setattr__(
-            self,
-            "metrics_by_faction",
-            {str(key): dict(value) for key, value in dict(self.metrics_by_faction).items()},
-        )
-        object.__setattr__(self, "worlds", dict(self.worlds))
-        object.__setattr__(self, "metadata", dict(self.metadata))
-        object.__setattr__(self, "compute_usage", dict(self.compute_usage))
+    @field_validator("aggregate_objectives", mode="before")
+    @classmethod
+    def _coerce_agg_obj(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
+
+    @field_validator("metrics_by_faction", mode="before")
+    @classmethod
+    def _coerce_faction_metrics(cls, value: Any) -> dict[str, dict[str, Any]]:
+        if isinstance(value, Mapping):
+            return {str(k): dict(v) for k, v in value.items()}
+        return {}
+
+    @field_validator("worlds", "metadata", "compute_usage", mode="before")
+    @classmethod
+    def _coerce_mapping(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
 
     @classmethod
     def from_scenarios(
@@ -104,7 +112,9 @@ class BatchEvalResult:
             scenarios=clean,
             aggregate_objectives=aggregate,
             primary_score=sum(float(scenario.score) for scenario in clean) / len(clean),
-            metrics_by_faction=dict(metrics_by_faction or {}),
+            metrics_by_faction={
+                str(k): dict(v) for k, v in (metrics_by_faction or {}).items()
+            },
             worlds=dict(worlds or {}),
             metadata=dict(metadata or {}),
             compute_usage=dict(compute_usage or {}),
@@ -124,76 +134,63 @@ class BatchEvalResult:
             cases.extend(scenario.reflective_cases)
         return tuple(cases)
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "genome_id": self.genome_id,
-            "primary_score": float(self.primary_score),
-            "aggregate_objectives": dict(self.aggregate_objectives),
-            "scenarios": [scenario.to_dict() for scenario in self.scenarios],
-            "metrics_by_faction": {
-                key: dict(value) for key, value in self.metrics_by_faction.items()
-            },
-            "metadata": dict(self.metadata),
-            "compute_usage": dict(self.compute_usage),
-        }
 
-
-@dataclass(frozen=True)
-class CandidateRecord:
+class CandidateRecord(BaseModel):
     """One evaluated genome in an evolution run."""
 
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     candidate_id: str
-    genome: HarnessGenome
-    objective_scores: Mapping[str, float]
+    genome: HarnessGenome = Field(exclude=True)
+    objective_scores: dict[str, float]
     score: float = 0.0
     generation: int = 0
     parent_ids: tuple[str, ...] = ()
     archive_ref: str | None = None
-    metadata: Mapping[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "objective_scores",
-            {str(key): float(value) for key, value in dict(self.objective_scores).items()},
-        )
-        object.__setattr__(self, "parent_ids", tuple(str(item) for item in self.parent_ids))
-        object.__setattr__(self, "metadata", dict(self.metadata))
+    @field_validator("objective_scores", mode="before")
+    @classmethod
+    def _coerce_scores(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "candidate_id": self.candidate_id,
-            "genome_id": self.genome.genome_id,
-            "generation": int(self.generation),
-            "parent_ids": list(self.parent_ids),
-            "score": float(self.score),
-            "objective_scores": dict(self.objective_scores),
-            "archive_ref": self.archive_ref,
-            "metadata": dict(self.metadata),
-        }
+    @field_validator("parent_ids", mode="before")
+    @classmethod
+    def _coerce_parents(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        return tuple(str(item) for item in value)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _coerce_meta(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def genome_id(self) -> str:
+        return self.genome.genome_id
 
 
-@dataclass(frozen=True)
-class FeasibilityReport:
+class FeasibilityReport(BaseModel):
     """Hard constraint-violation summary for Deb's feasibility selection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     feasible: bool = True
     total_violation: float = 0.0
-    violations: Mapping[str, float] = field(default_factory=dict)
+    violations: dict[str, float] = Field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "violations",
-            {str(k): float(v) for k, v in dict(self.violations).items()},
-        )
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "feasible": bool(self.feasible),
-            "total_violation": float(self.total_violation),
-            "violations": dict(self.violations),
-        }
+    @field_validator("violations", mode="before")
+    @classmethod
+    def _coerce_violations(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
 
 def evaluate_batch_feasibility(
@@ -236,7 +233,9 @@ def evaluate_batch_feasibility(
             )
         clean_rate = max(
             0.0,
-            1.0 - min(total_speeches, total_sanitizations + total_speech_fallbacks) / float(total_speeches),
+            1.0
+            - min(total_speeches, total_sanitizations + total_speech_fallbacks)
+            / float(total_speeches),
         )
         if clean_rate < min_clean_speech_rate:
             violations["clean_speech_rate"] = round(
@@ -258,13 +257,18 @@ def evaluate_batch_feasibility(
     )
 
 
-@dataclass(frozen=True)
-class OptimizationConfig:
+class OptimizationConfig(BaseModel):
+    """Configuration for a multi-generation evolution run."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", arbitrary_types_allowed=True
+    )
+
     generations: int = 1
     scenarios: tuple[Any, ...] = ()
     val_scenarios: tuple[Any, ...] = ()
     report_scenarios: tuple[Any, ...] = ()
-    target_slots: tuple[str, ...] = DEFAULT_COGNITIVE_SCHEMA.slot_names()
+    target_slots: tuple[str, ...] = ()
     seed: int = 0
     archive_root: str | None = None
     run_id: str = "run"
@@ -272,32 +276,58 @@ class OptimizationConfig:
     reflection_batch_size: int = 2
     max_cases_per_slot: int = 4
     concurrency: int = 1
-    metadata: Mapping[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "generations", int(self.generations))
-        object.__setattr__(self, "scenarios", tuple(self.scenarios))
-        object.__setattr__(self, "val_scenarios", tuple(self.val_scenarios))
-        object.__setattr__(self, "report_scenarios", tuple(self.report_scenarios))
-        object.__setattr__(self, "target_slots", tuple(str(slot) for slot in self.target_slots))
-        object.__setattr__(self, "metadata", dict(self.metadata))
+    @field_validator("scenarios", "val_scenarios", "report_scenarios", mode="before")
+    @classmethod
+    def _coerce_tuple(cls, value: Any) -> tuple[Any, ...]:
+        if value is None:
+            return ()
+        return tuple(value)
+
+    @field_validator("target_slots", mode="before")
+    @classmethod
+    def _coerce_slots(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        return tuple(str(slot) for slot in value)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _coerce_metadata(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> OptimizationConfig:
         if self.generations < 0:
             raise ValueError("generations must be >= 0")
-        if int(self.concurrency) < 1:
+        if self.concurrency < 1:
             raise ValueError("concurrency must be >= 1")
-        object.__setattr__(self, "concurrency", int(self.concurrency))
         if self.max_metric_calls is not None and self.max_metric_calls < 1:
             raise ValueError("max_metric_calls must be >= 1")
+        return self
 
 
-@dataclass(frozen=True)
-class OptimizationResult:
+class OptimizationResult(BaseModel):
+    """Completed evolution run summary with Pareto front and history."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     initial_genome: HarnessGenome
     pareto_front: tuple[CandidateRecord, ...]
     history: tuple[CandidateRecord, ...]
     generations_completed: int
     archive_root: str | None = None
-    metadata: Mapping[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def _coerce_metadata(cls, value: Any) -> dict[str, Any]:
+        if isinstance(value, Mapping):
+            return dict(value)
+        return {}
 
     @property
     def best(self) -> CandidateRecord:
@@ -334,23 +364,13 @@ class OptimizationResult:
     def champion(self) -> HarnessGenome:
         return self.best.genome
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "initial_genome_id": self.initial_genome.genome_id,
-            "generations_completed": self.generations_completed,
-            "archive_root": self.archive_root,
-            "pareto_front": [record.as_dict() for record in self.pareto_front],
-            "history": [record.as_dict() for record in self.history],
-            "metadata": dict(self.metadata),
-        }
-
 
 EvaluationFn = Callable[[HarnessGenome, Sequence[Any]], BatchEvalResult]
 
 
 @runtime_checkable
 class EvolutionBackend(Protocol):
-    """Backend protocol consumed by the CLI and benchmark harnesses."""
+    """Backend protocol consumed by the CLI and benchmark workflows."""
 
     def optimize(
         self,
@@ -361,28 +381,17 @@ class EvolutionBackend(Protocol):
     ) -> OptimizationResult: ...
 
 
-@runtime_checkable
-class ArchiveProposer(Protocol):
-    """Proposer protocol used by the local Pareto loop."""
-
-    def propose(
-        self,
-        *,
-        genome: HarnessGenome,
-        cases: Sequence[ReflectiveCase],
-        target_slots: Sequence[str],
-        generation: int = 0,
-    ) -> Mapping[str, str]: ...
-
-
 __all__ = [
-    "ArchiveProposer",
     "BatchEvalResult",
     "CandidateRecord",
     "EvaluationFn",
     "EvolutionBackend",
+    "FeasibilityReport",
+    "GenomeProposer",
     "OptimizationConfig",
     "OptimizationResult",
+    "ProposalBatch",
     "ReflectiveCase",
     "ScenarioResult",
+    "evaluate_batch_feasibility",
 ]

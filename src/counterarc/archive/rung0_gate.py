@@ -6,75 +6,20 @@ before any live API tokens are spent evaluating a candidate genome.
 
 from __future__ import annotations
 
-import ast
-import hashlib
 import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from counterarc.core.genome_schema import DEFAULT_COGNITIVE_SCHEMA, GenomeSchema, HarnessGenome
+from counterarc.core.genome import (
+    GenomeSchema,
+    HarnessGenome,
+    canonical_changed_slots,
+    canonical_genome_hash,
+    canonical_slot_hash,
+    normalized_python_ast_hash,
+)
 from counterarc.core.sandbox import SandboxedSlotRunner, SandboxExecutionError
-
-
-def normalized_python_ast_hash(source: str) -> str:
-    """Hash Python source modulo comments, formatting, and docstrings."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return hashlib.sha256(source.encode("utf-8")).hexdigest()
-    for node in ast.walk(tree):
-        if isinstance(
-            node,
-            (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-        ):
-            if (
-                node.body
-                and isinstance(node.body[0], ast.Expr)
-                and isinstance(node.body[0].value, ast.Constant)
-                and isinstance(node.body[0].value.value, str)
-            ):
-                node.body = node.body[1:] or [ast.Pass()]
-    dumped = ast.dump(tree, annotate_fields=True, include_attributes=False)
-    return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
-
-
-def canonical_slot_hash(slot_name: str, source: str) -> str:
-    """Computes a canonical digest for one slot (AST for ``.py``, stripped ws/comments for ``.md``)."""
-    text = str(source)
-    if slot_name.endswith(".py"):
-        return normalized_python_ast_hash(text)
-    stripped = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
-    lines = [
-        line
-        for line in stripped.splitlines()
-        if not line.lstrip().startswith("# Reflection")
-    ]
-    normalized = " ".join("\n".join(lines).split())
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-
-
-def canonical_changed_slots(
-    candidate: HarnessGenome,
-    baseline: HarnessGenome,
-) -> list[str]:
-    """Returns slot names whose canonical AST / stripped-comment hash differs."""
-    return sorted(
-        slot
-        for slot in (set(candidate.slots) | set(baseline.slots))
-        if canonical_slot_hash(slot, candidate.slots.get(slot, ""))
-        != canonical_slot_hash(slot, baseline.slots.get(slot, ""))
-    )
-
-
-def canonical_genome_hash(genome: HarnessGenome) -> str:
-    """Computes a canonical digest ignoring Python comments/docstrings and MD comments/ws."""
-    hasher = hashlib.sha256()
-    for slot_name in sorted(genome.slots):
-        digest = canonical_slot_hash(slot_name, str(genome.slots[slot_name]))
-        hasher.update(f"{slot_name}:{digest}\n".encode())
-    return hasher.hexdigest()
 
 
 def _outputs_differ(lhs: Any, rhs: Any, *, tol: float = 1e-6) -> bool:
@@ -93,7 +38,7 @@ def _outputs_differ(lhs: Any, rhs: Any, *, tol: float = 1e-6) -> bool:
         if len(lhs) != len(rhs):
             return True
         return any(_outputs_differ(a, b, tol=tol) for a, b in zip(lhs, rhs, strict=True))
-    return lhs != rhs
+    return bool(lhs != rhs)
 
 
 @dataclass(frozen=True)
@@ -114,7 +59,7 @@ class Rung0BehavioralGate:
     def __init__(
         self,
         *,
-        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
+        schema: GenomeSchema,
         payload_bank: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
         tol: float = 1e-6,
         timeout_s: float = 0.25,
@@ -179,11 +124,23 @@ class Rung0BehavioralGate:
         for slot_name in sorted(candidate.slots):
             cand_text = str(candidate.slots.get(slot_name, ""))
             par_text = str(parent.slots.get(slot_name, ""))
-            if slot_name.endswith(".py"):
+            spec = self.schema.slots.get(slot_name)
+            is_py = (
+                spec.is_python
+                if spec is not None
+                else (
+                    candidate.slot_kinds.get(slot_name)
+                    or parent.slot_kinds.get(slot_name)
+                )
+                == "python"
+            )
+            if is_py:
                 if normalized_python_ast_hash(cand_text) != normalized_python_ast_hash(par_text):
                     changed_py.append(slot_name)
             else:
-                if " ".join(cand_text.split()) != " ".join(par_text.split()):
+                if canonical_slot_hash(
+                    slot_name, cand_text, kind="markdown"
+                ) != canonical_slot_hash(slot_name, par_text, kind="markdown"):
                     changed_md.append(slot_name)
 
         # Markdown-only mutations pass canonical dedup (behavioral diff needs an LLM).
@@ -219,7 +176,10 @@ class Rung0BehavioralGate:
                 continue
             diffs = 0
             for payload in payloads:
-                par_out = parent_runner.call(slot_name, entrypoint, payload)
+                try:
+                    par_out = parent_runner.call(slot_name, entrypoint, payload)
+                except SandboxExecutionError:
+                    par_out = None
                 try:
                     cand_out = cand_runner.call(slot_name, entrypoint, payload)
                 except SandboxExecutionError as exc:
@@ -231,7 +191,7 @@ class Rung0BehavioralGate:
                         inert_slots=(slot_name,),
                         payload_diffs=payload_diffs,
                     )
-                if _outputs_differ(par_out, cand_out, tol=self.tol):
+                if par_out is None or _outputs_differ(par_out, cand_out, tol=self.tol):
                     diffs += 1
             payload_diffs[slot_name] = diffs
             if diffs == 0:

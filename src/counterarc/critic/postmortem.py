@@ -1,25 +1,28 @@
-"""Epistemic post-mortem critic for the 6-slot cognitive genome.
+"""Epistemic post-mortem critic using strictly public CanonArc APIs.
 
-The critic combines canonarc's gap-trajectory turning points with the runtime's
-online ``EpisodeCognitiveTrace``: every speech preflight attempt, every planner
-frontier, self-contradictions, observed opponent commitment breaches,
-calibration points, and slot runtime errors.  Plugin ``DiagnosticRule``
-callbacks are invoked with the caller-supplied deal context.
+Combines public ``timeline.epistemics.{trace_gaps,diff,query_awareness,resolve_pov_batch}``
+and ``timeline.overlay(...)`` queries with the runtime's online
+:class:`~counterarc.core.trace.EpisodeCognitiveTrace` and emits role-targeted
+:class:`~counterarc.core.genome.ReflectiveCase` diagnostics.
 """
 
 from __future__ import annotations
 
 import hashlib
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
 from canonarc import POVSpec, World
-from canonarc.epistemics import epistemic_diff, query_awareness, trace_gap_trajectory
 
 from counterarc.core.channels import SeatOutcome
-from counterarc.core.genome_schema import ReflectiveCase
+from counterarc.core.epistemic_ir import HindsightTarget
+from counterarc.core.genome import GenomeSchema, ReflectiveCase, SlotRole
+
+from .counterfactual import (
+    hindsight_counterfactual_cases,
+    hindsight_score_candidate,
+)
 
 DEFAULT_BRIER_ERROR_THRESHOLD = 0.35
 DEFAULT_LOG_LOSS_THRESHOLD = 1.0
@@ -27,7 +30,7 @@ DEFAULT_LOG_LOSS_THRESHOLD = 1.0
 
 @runtime_checkable
 class CognitiveTraceLike(Protocol):
-    """Structural view of ``counterarc.runtime.trace.EpisodeCognitiveTrace``."""
+    """Structural view of ``counterarc.core.trace.EpisodeCognitiveTrace``."""
 
     seat_id: str
     speech_turns: Sequence[Any]
@@ -55,16 +58,29 @@ class CritiqueReport:
     contradiction_count: int = 0
     metadata: Mapping[str, Any] = field(default_factory=dict)
 
-    def by_slot(self) -> dict[str, tuple[ReflectiveCase, ...]]:
+    def by_slot(
+        self, schema: GenomeSchema | None = None
+    ) -> dict[str, tuple[ReflectiveCase, ...]]:
         grouped: dict[str, list[ReflectiveCase]] = {}
         for case in self.cases:
-            grouped.setdefault(case.target_slot, []).append(case)
+            key = (
+                case.resolved_slot(schema)
+                if schema is not None
+                else (
+                    case.target_slot
+                    or (case.target_role.value if case.target_role is not None else "")
+                )
+            )
+            grouped.setdefault(key, []).append(case)
         return {slot: tuple(values) for slot, values in grouped.items()}
 
     def render_markdown(self) -> str:
         lines = ["# Epistemic post-mortems", ""]
         for case in self.cases:
-            lines.append(f"## [{case.category}] {case.case_id} -> {case.target_slot}")
+            target = case.target_slot or (
+                case.target_role.value if case.target_role is not None else ""
+            )
+            lines.append(f"## [{case.category}] {case.case_id} -> {target}")
             lines.append(f"- step: {case.step}")
             lines.append(f"- severity: {case.severity:.2f}")
             lines.append(f"- summary: {case.summary}")
@@ -107,7 +123,7 @@ def _lost(outcome: SeatOutcome | None) -> bool:
     )
 
 
-_GROUP_ENTITY_PREFIX = "group:"
+_GROUP_ENTITY_PREFIXES: tuple[str, ...] = ("group:", "coalition_")
 _INTERNAL_EDGE_TOKENS: tuple[str, ...] = (
     ":inferred_role->",
     ":credence->",
@@ -115,16 +131,24 @@ _INTERNAL_EDGE_TOKENS: tuple[str, ...] = (
 )
 
 
-class _TurningPointMetadata:
-    """Resolves stored episode and epistemic rows for one turning point."""
+class _PublicTimelineMetadata:
+    """Resolves episodes and active beliefs strictly via public CanonArc APIs."""
 
-    def __init__(self, store: Any, timeline_id: str, *, focal_id: str) -> None:
-        self.store = store
-        self.timeline_id = timeline_id
+    def __init__(self, timeline: Any, head_step: int, *, focal_id: str) -> None:
+        self.timeline = timeline
+        self.head_step = int(head_step)
         self.focal_id = str(focal_id or "")
-        self._chains_by_step: dict[int, tuple[tuple[str, ...], ...]] = {}
-        self._episodes: dict[tuple[str, int], Any] = {}
-        self._rows: dict[tuple[str, str, int], tuple[Any, ...]] = {}
+        self._episodes_by_id: dict[str, Any] = {}
+        try:
+            overlay = timeline.overlay(
+                at_step=self.head_step, include_edges=False, include_episodes=True
+            )
+            for ep in overlay.episodes or ():
+                self._episodes_by_id[str(ep.episode_id)] = ep
+        except (KeyError, TypeError, ValueError):
+            pass
+        self._pov_cache: dict[tuple[int, tuple[str, ...]], tuple[Any, ...]] = {}
+        self._rows_cache: dict[tuple[str, str, int], tuple[Any, ...]] = {}
 
     def episode(self, point: Any) -> Any:
         target_type = str(point.target_type)
@@ -134,46 +158,37 @@ class _TurningPointMetadata:
             if target_type == "episode"
             else str(point.caused_by_episode_id or "")
         )
+        return self.episode_by_id(episode_id, cutoff_step=int(point.step or 0))
+
+    def episode_by_id(self, episode_id: str, *, cutoff_step: int) -> Any:
         if not episode_id:
             return None
-        step = int(point.step or 0)
-        key = (episode_id, step)
-        if key in self._episodes:
-            return self._episodes[key]
-        repository = self.store.episodes
-        record = None
-        if repository is not None:
-            try:
-                record = repository.get(self.timeline_id, episode_id, cutoff_step=step)
-            except (AttributeError, KeyError, TypeError, ValueError):
-                record = None
-        self._episodes[key] = record
+        record = self._episodes_by_id.get(str(episode_id))
+        if record is None or int(record.step) > int(cutoff_step):
+            return None
         return record
 
-    def _probe_chains(self, point: Any, episode: Any) -> tuple[tuple[str, ...], ...]:
-        step = int(point.step or 0)
-        chains = self._chains_by_step.get(step)
-        if chains is None:
-            collected: set[tuple[str, ...]] = set()
-            repository = self.store.epistemics
-            if repository is not None:
-                try:
-                    for chain in repository.list_observer_chains(self.timeline_id, step):
-                        clean = tuple(str(item) for item in chain if str(item).strip())
-                        if clean:
-                            collected.add(clean)
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    pass
-            chains = tuple(sorted(collected, key=lambda item: (len(item), item)))
-            self._chains_by_step[step] = chains
-        probes = [chain for chain in chains if chain]
+    def _candidate_chains(
+        self, target_type: str, target_key: str, step: int, episode: Any
+    ) -> tuple[tuple[str, ...], ...]:
+        chains: list[tuple[str, ...]] = []
         if self.focal_id:
-            probes.append((self.focal_id,))
-        if episode is not None:
-            for attribution in (
-                episode.witnesses or (),
-                episode.participants or {},
+            chains.append((self.focal_id,))
+        try:
+            awareness = self.timeline.epistemics.query_awareness(
+                target_type, target_key, at_step=int(step)
+            )
+            for observer in (
+                *(awareness.direct_aware or ()),
+                *(awareness.indirect_aware or ()),
             ):
+                clean = str(observer).strip()
+                if clean:
+                    chains.append((clean,))
+        except (KeyError, TypeError, ValueError):
+            pass
+        if episode is not None:
+            for attribution in (episode.witnesses or (), episode.participants or {}):
                 values = (
                     attribution.keys()
                     if isinstance(attribution, Mapping)
@@ -182,37 +197,60 @@ class _TurningPointMetadata:
                 for entity_id in values:
                     clean_id = str(entity_id).strip()
                     if clean_id:
-                        probes.append((clean_id,))
+                        chains.append((clean_id,))
         ordered: dict[tuple[str, ...], None] = {}
-        for chain in probes:
+        for chain in chains:
             ordered.setdefault(chain, None)
         return tuple(ordered)
 
-    def belief_rows(self, point: Any, episode: Any) -> tuple[Any, ...]:
-        target_type = str(point.target_type)
-        target_key = str(point.target_key)
-        step = int(point.step or 0)
-        key = (target_type, target_key, step)
-        if key in self._rows:
-            return self._rows[key]
-        repository = self.store.epistemics
-        rows: dict[int, Any] = {}
-        if repository is not None:
-            for chain in self._probe_chains(point, episode):
-                try:
-                    beliefs = repository.get_active_beliefs(
-                        self.timeline_id,
-                        step,
-                        list(chain),
-                        target_types=(target_type,),
-                        target_keys=(target_key,),
+    def belief_rows(
+        self,
+        *,
+        target_type: str,
+        target_key: str,
+        step: int,
+        episode: Any = None,
+    ) -> tuple[Any, ...]:
+        key = (str(target_type), str(target_key), int(step))
+        cached = self._rows_cache.get(key)
+        if cached is not None:
+            return cached
+        chains = self._candidate_chains(target_type, target_key, step, episode)
+        uncached = [chain for chain in chains if (int(step), chain) not in self._pov_cache]
+        if uncached:
+            try:
+                batch = self.timeline.epistemics.resolve_pov_batch(
+                    [list(chain) for chain in uncached],
+                    at_step=int(step),
+                    include_episodes=True,
+                )
+                for chain in uncached:
+                    self._pov_cache[(int(step), chain)] = tuple(
+                        batch.get(chain, ())
                     )
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    continue
-                for row in beliefs:
-                    rows[int(row.id if row.id is not None else len(rows))] = row
-        resolved = tuple(rows.values())
-        self._rows[key] = resolved
+            except (KeyError, TypeError, ValueError):
+                for chain in uncached:
+                    self._pov_cache[(int(step), chain)] = ()
+        matched: list[Any] = []
+        seen_keys: set[tuple[tuple[str, ...], str, str, str]] = set()
+        for chain in chains:
+            for belief in self._pov_cache.get((int(step), chain), ()):
+                if (
+                    str(belief.target_type) == str(target_type)
+                    and str(belief.target_key) == str(target_key)
+                ):
+                    sig = (
+                        tuple(str(x) for x in belief.observer_chain),
+                        str(belief.scope),
+                        str(belief.source),
+                        str(belief.target_key),
+                    )
+                    if sig in seen_keys:
+                        continue
+                    seen_keys.add(sig)
+                    matched.append(belief)
+        resolved = tuple(matched)
+        self._rows_cache[key] = resolved
         return resolved
 
 
@@ -223,22 +261,30 @@ def _is_internal_inference_edge(target_key: str, rows: Sequence[Any]) -> bool:
 
 
 def _is_authorized_group_gap(episode: Any, rows: Sequence[Any]) -> bool:
-    if episode is not None and str(episode.predicate) == "group_speech":
-        return True
+    if episode is not None:
+        if str(episode.predicate) == "group_speech":
+            return True
+        ep_meta = episode.metadata
+        if isinstance(ep_meta, Mapping) and "group_members" in ep_meta:
+            return True
     for row in rows:
         if str(row.scope) == "group":
             return True
-        payload = row.believed_payload
+        payload = row.believed_value
         if isinstance(payload, Mapping) and "group_members" in payload:
             return True
     return False
 
 
 def _is_dealer_grant(episode: Any, rows: Sequence[Any]) -> bool:
-    if episode is not None and not dict(episode.participants or {}):
-        return True
+    if episode is not None:
+        if not dict(episode.participants or {}):
+            return True
+        ep_meta = episode.metadata
+        if isinstance(ep_meta, Mapping) and ep_meta.get("dealer_grant") is True:
+            return True
     for row in rows:
-        payload = row.believed_payload
+        payload = row.believed_value
         if isinstance(payload, Mapping) and payload.get("dealer_grant") is True:
             return True
     return False
@@ -248,7 +294,7 @@ def _keep_turning_point(point: Any, *, episode: Any, rows: Sequence[Any]) -> boo
     kind = str(point.kind)
     target_type = str(point.target_type)
     target_key = str(point.target_key)
-    if target_type == "entity" and target_key.startswith(_GROUP_ENTITY_PREFIX):
+    if target_type == "entity" and target_key.startswith(_GROUP_ENTITY_PREFIXES):
         return False
     if target_type == "edge" and _is_internal_inference_edge(target_key, rows):
         return False
@@ -262,7 +308,7 @@ def _keep_turning_point(point: Any, *, episode: Any, rows: Sequence[Any]) -> boo
 
 
 class EpistemicCritic:
-    """Compiles canonarc traces and online cognitive traces into slot cases."""
+    """Compiles public CanonArc traces and online cognitive traces into role cases."""
 
     def __init__(
         self,
@@ -270,10 +316,23 @@ class EpistemicCritic:
         max_cases: int = 64,
         brier_error_threshold: float = DEFAULT_BRIER_ERROR_THRESHOLD,
         log_loss_threshold: float = DEFAULT_LOG_LOSS_THRESHOLD,
+        schema: GenomeSchema | None = None,
     ) -> None:
         self.max_cases = max(1, int(max_cases))
         self.brier_error_threshold = float(brier_error_threshold)
         self.log_loss_threshold = float(log_loss_threshold)
+        self.schema = schema
+
+    def _finalize_case(self, case: ReflectiveCase) -> ReflectiveCase:
+        if (
+            self.schema is not None
+            and not case.target_slot
+            and case.target_role is not None
+        ):
+            resolved = case.resolved_slot(self.schema)
+            if resolved:
+                return case.model_copy(update={"target_slot": resolved})
+        return case
 
     # -- Public entry ---------------------------------------------------
     def critique_episode(
@@ -286,33 +345,30 @@ class EpistemicCritic:
         diagnostic_rules: Sequence[Any] = (),
         diagnostic_context: Any | None = None,
         ground_truth_labels: Mapping[str, Any] | None = None,
+        hindsight_target: HindsightTarget | None = None,
         timeline_id: str = "main",
     ) -> CritiqueReport:
         timeline = world.timeline(timeline_id)
         head = int(timeline.info().head_step)
-        omniscient = trace_gap_trajectory(
-            world.store,
-            timeline_id,
-            start_step=0,
-            end_step=head,
-            observer_a="omniscient",
-            observer_b=POVSpec.public(),
+        omniscient = timeline.epistemics.trace_gaps(
+            "omniscient",
+            POVSpec.public(),
+            from_step=0,
+            to_step=head,
             perspective="omniscient",
         )
-        focal = trace_gap_trajectory(
-            world.store,
-            timeline_id,
-            start_step=0,
-            end_step=head,
-            observer_a=POVSpec.single(focal_id),
-            observer_b=POVSpec.public(),
+        focal = timeline.epistemics.trace_gaps(
+            POVSpec.single(focal_id),
+            POVSpec.public(),
+            from_step=0,
+            to_step=head,
             perspective="subjective",
         )
         turning_points = (
             *[(point, "omniscient") for point in omniscient.turning_points],
             *[(point, "focal") for point in focal.turning_points],
         )
-        metadata = _TurningPointMetadata(world.store, timeline_id, focal_id=focal_id)
+        metadata = _PublicTimelineMetadata(timeline, head, focal_id=focal_id)
         seen: set[tuple[str, int, str, str]] = set()
         cases: list[ReflectiveCase] = []
         kept = 0
@@ -327,7 +383,12 @@ class EpistemicCritic:
                 continue
             seen.add(key)
             episode = metadata.episode(point)
-            rows = metadata.belief_rows(point, episode)
+            rows = metadata.belief_rows(
+                target_type=str(point.target_type),
+                target_key=str(point.target_key),
+                step=int(point.step or 0),
+                episode=episode,
+            )
             if not _keep_turning_point(point, episode=episode, rows=rows):
                 continue
             kept += 1
@@ -337,8 +398,6 @@ class EpistemicCritic:
 
         issue_count = 0
         if cognitive_trace is not None:
-            # Synthesize turning points from online cognitive traces when CanonArc
-            # gap trajectories yield none (e.g. unique per-event target_keys).
             if kept == 0:
                 prev_brier: float | None = None
                 for cal in cognitive_trace.calibration_points:
@@ -348,7 +407,7 @@ class EpistemicCritic:
                         cases.append(
                             ReflectiveCase(
                                 case_id=_case_id("cal-shift", cal.step, focal_id),
-                                target_slot="likelihood_modulator.py",
+                                target_role=SlotRole.BELIEF_MODULATOR,
                                 category="epistemic_shift_turning_point",
                                 summary=(
                                     f"Belief calibration shifted sharply at step {cal.step} "
@@ -366,8 +425,10 @@ class EpistemicCritic:
                     kept += 1
                     cases.append(
                         ReflectiveCase(
-                            case_id=_case_id("breach-tp", b_step, breach.get("actor_id", "")),
-                            target_slot="likelihood_modulator.py",
+                            case_id=_case_id(
+                                "breach-tp", b_step, breach.get("actor_id", "")
+                            ),
+                            target_role=SlotRole.BELIEF_MODULATOR,
                             category="commitment_breach_turning_point",
                             summary=(
                                 f"Observed commitment breach by {breach.get('actor_id', 'opponent')} "
@@ -384,8 +445,10 @@ class EpistemicCritic:
                         kept += 1
                         cases.append(
                             ReflectiveCase(
-                                case_id=_case_id("frontier-tp", turn.step, turn.stage_id),
-                                target_slot="frontier_policy.py",
+                                case_id=_case_id(
+                                    "frontier-tp", turn.step, turn.stage_id
+                                ),
+                                target_role=SlotRole.FRONTIER_POLICY,
                                 category="frontier_pruning_turning_point",
                                 summary=(
                                     f"Frontier shield pruned {len(turn.dominated_ids)}/{turn.candidates_total} "
@@ -406,16 +469,17 @@ class EpistemicCritic:
             cases.extend(self._opponent_breach_cases(cognitive_trace))
             cases.extend(self._planner_cases(cognitive_trace, outcome))
             cases.extend(
-                self._hindsight_counterfactual_cases(
+                hindsight_counterfactual_cases(
                     cognitive_trace,
                     outcome=outcome,
                     ground_truth_labels=ground_truth_labels,
+                    hindsight_target=hindsight_target,
                 )
             )
             cases.extend(self._slot_error_cases(cognitive_trace))
         cases.extend(
             self._epistemic_asymmetry_cases(
-                world, timeline_id, head, focal_id=focal_id, metadata=metadata
+                timeline, head, focal_id=focal_id, metadata=metadata
             )
         )
         cases.extend(
@@ -424,8 +488,9 @@ class EpistemicCritic:
         for rule in diagnostic_rules:
             cases.extend(self._call_diagnostic_rule(rule, diagnostic_context))
 
+        finalized = [self._finalize_case(case) for case in cases]
         ordered = sorted(
-            cases,
+            finalized,
             key=lambda case: (-float(case.severity), int(case.step), case.case_id),
         )[: self.max_cases]
         return CritiqueReport(
@@ -463,11 +528,7 @@ class EpistemicCritic:
         target_type = str(point.target_type)
         step = int(point.step)
         evidence: list[str] = []
-        for item in (
-            point.summary_a,
-            point.summary_b,
-            point.caused_by_episode_id,
-        ):
+        for item in (point.summary_a, point.summary_b, point.caused_by_episode_id):
             if item:
                 evidence.append(str(item))
         if kind == "gap_closed":
@@ -490,13 +551,13 @@ class EpistemicCritic:
                     evidence.append(
                         "high audience divergence with aggressive posture: reduce assertiveness and commitment budget"
                     )
-            slot = "discourse_policy.py"
+            role = SlotRole.DISCOURSE_POLICY
             summary = (
                 f"Public belief cover closed at step {step} on {target_type}:{target_key} "
                 f"({source} view; {posture_text})."
             )
         elif kind == "stale_diverged":
-            slot = "likelihood_modulator.py"
+            role = SlotRole.BELIEF_MODULATOR
             category = kind
             severity = 0.55
             summary = (
@@ -504,7 +565,7 @@ class EpistemicCritic:
                 "sharpen likelihood modulation on new evidence."
             )
         elif kind in {"gap_opened", "deception_pierced", "deception_started"}:
-            slot = "strategic_playbook.md"
+            role = SlotRole.STRATEGIC_PLAYBOOK
             category = kind
             severity = 0.55 if kind == "gap_opened" else 0.65
             summary = (
@@ -512,13 +573,13 @@ class EpistemicCritic:
                 f"({source} view); adjust tactical decision policy."
             )
         else:
-            slot = "strategic_playbook.md"
+            role = SlotRole.STRATEGIC_PLAYBOOK
             category = kind
             severity = 0.40
             summary = f"{kind} at step {step} on {target_type}:{target_key} ({source} view)."
         return ReflectiveCase(
             case_id=_case_id("turning", kind, step, target_key, source),
-            target_slot=slot,
+            target_role=role,
             category=category,
             summary=summary,
             step=step,
@@ -529,12 +590,12 @@ class EpistemicCritic:
 
     # -- Preflight verification ----------------------------------------
     @staticmethod
-    def _preflight_slot(rule_id: str) -> str:
+    def _preflight_role(rule_id: str) -> SlotRole:
         if rule_id in {"deterministic_pov_leak", "ledger_fact_consistency"}:
-            return "persuasion_framer.md"
+            return SlotRole.PERSUASION_FRAMER
         if rule_id in {"observer_inference_probe", "commitment_continuity"}:
-            return "discourse_policy.py"
-        return "persuasion_framer.md"
+            return SlotRole.DISCOURSE_POLICY
+        return SlotRole.PERSUASION_FRAMER
 
     def _preflight_cases(
         self, trace: CognitiveTraceLike
@@ -555,7 +616,9 @@ class EpistemicCritic:
                     code = str(issue.code or rule_id)
                     evidence: list[str] = [f"draft={str(attempt.draft_text)[:300]}"]
                     if attempt.sanitized_to:
-                        evidence.append(f"sanitized_to={str(attempt.sanitized_to)[:300]}")
+                        evidence.append(
+                            f"sanitized_to={str(attempt.sanitized_to)[:300]}"
+                        )
                     span = issue.span
                     if span:
                         evidence.append(f"span={str(span)[:300]}")
@@ -571,7 +634,7 @@ class EpistemicCritic:
                                 rule_id,
                                 code,
                             ),
-                            target_slot=self._preflight_slot(rule_id),
+                            target_role=self._preflight_role(rule_id),
                             category=code,
                             summary=str(
                                 issue.message or "preflight verification issue"
@@ -598,24 +661,24 @@ class EpistemicCritic:
             step = int(contradiction.step or 0)
             speech = _speech_turn_before(trace, step)
             prior_commitments = (
-                int(speech.emitted_commitments or 0)
-                if speech is not None
-                else 0
+                int(speech.emitted_commitments or 0) if speech is not None else 0
             )
             if prior_commitments > 0:
-                slot = "discourse_policy.py"
+                role = SlotRole.DISCOURSE_POLICY
                 category = "commitment_budget_contradiction"
                 summary = (
                     f"{actor} contradicted a prior commitment at step {step} after "
                     f"emitting {prior_commitments} commitment(s); lower the commitment budget."
                 )
             else:
-                slot = "strategic_playbook.md"
+                role = SlotRole.STRATEGIC_PLAYBOOK
                 category = "action_commitment_contradiction"
                 summary = (
                     f"{actor} contradicted a prior commitment or action at step {step}."
                 )
-            evidence = [str(item) for item in contradiction.intervening_episode_ids or ()]
+            evidence = [
+                str(item) for item in contradiction.intervening_episode_ids or ()
+            ]
             if speech is not None:
                 evidence.append(f"prior_speech_step={speech.step}")
             cases.append(
@@ -627,7 +690,7 @@ class EpistemicCritic:
                         step,
                         contradiction.prior_step,
                     ),
-                    target_slot=slot,
+                    target_role=role,
                     category=category,
                     summary=str(contradiction.summary or summary),
                     step=step,
@@ -644,11 +707,13 @@ class EpistemicCritic:
             actor = str(breach.get("actor_id", "unknown"))
             step = int(breach.get("step", 0) or 0)
             commitment_id = str(breach.get("commitment_id", ""))
-            targets = ", ".join(str(item) for item in breach.get("target_ids", ()) or ())
+            targets = ", ".join(
+                str(item) for item in breach.get("target_ids", ()) or ()
+            )
             cases.append(
                 ReflectiveCase(
                     case_id=_case_id("breach", actor, step, commitment_id),
-                    target_slot="likelihood_modulator.py",
+                    target_role=SlotRole.BELIEF_MODULATOR,
                     category="opponent_breach_adaptation",
                     summary=(
                         f"Opponent {actor} broke commitment {commitment_id} at step {step} "
@@ -680,7 +745,7 @@ class EpistemicCritic:
                 cases.append(
                     ReflectiveCase(
                         case_id=_case_id("overpruned", turn.step, turn.stage_id),
-                        target_slot="frontier_policy.py",
+                        target_role=SlotRole.FRONTIER_POLICY,
                         category="credal_shield_overpruned",
                         summary=(
                             f"All {turn.candidates_total} candidates at step {turn.step} were pruned "
@@ -708,8 +773,10 @@ class EpistemicCritic:
             ):
                 cases.append(
                     ReflectiveCase(
-                        case_id=_case_id("fallback", turn.step, turn.stage_id, turn.selected_action_id),
-                        target_slot="strategic_playbook.md",
+                        case_id=_case_id(
+                            "fallback", turn.step, turn.stage_id, turn.selected_action_id
+                        ),
+                        target_role=SlotRole.STRATEGIC_PLAYBOOK,
                         category="invalid_action_fallback",
                         summary=(
                             f"Selected action {turn.selected_action_id!r} at step {turn.step} "
@@ -730,8 +797,10 @@ class EpistemicCritic:
             ):
                 cases.append(
                     ReflectiveCase(
-                        case_id=_case_id("soft-veto", turn.step, turn.selected_action_id),
-                        target_slot="frontier_policy.py",
+                        case_id=_case_id(
+                            "soft-veto", turn.step, turn.selected_action_id
+                        ),
+                        target_role=SlotRole.FRONTIER_POLICY,
                         category="soft_veto_blunder",
                         summary=(
                             f"Soft-veto/dominance pruning marked {turn.selected_action_id!r} at "
@@ -749,7 +818,7 @@ class EpistemicCritic:
                 cases.append(
                     ReflectiveCase(
                         case_id=_case_id("rollout-loss", turn.step, turn.stage_id),
-                        target_slot="leaf_evaluator.py",
+                        target_role=SlotRole.LEAF_EVALUATOR,
                         category="high_risk_branch_loss",
                         summary=(
                             f"Lost after selecting a high-risk action at step {turn.step} "
@@ -767,333 +836,48 @@ class EpistemicCritic:
                 )
         return cases
 
-    # -- Hindsight omniscient counterfactuals ---------------------------
-    @staticmethod
-    def _entity_label_matches(
-        raw_truth: Any,
-        target_labels: set[str],
-    ) -> bool:
-        if isinstance(raw_truth, str):
-            return raw_truth in target_labels
-        if isinstance(raw_truth, (list, tuple, set, frozenset)):
-            return any(str(lbl) in target_labels for lbl in raw_truth)
-        return False
-
-    @classmethod
-    def _score_belief_eval_specs(
-        cls,
-        eval_specs: Sequence[Mapping[str, Any]],
-        ground_truth_labels: Mapping[str, Any],
-    ) -> float | None:
-        """Evaluates domain-general subset/signaling specs under omniscient w*."""
-        total = 0.0
-        matched = False
-        for spec in eval_specs:
-            if not isinstance(spec, Mapping):
-                continue
-            kind = str(spec.get("kind", ""))
-            entities = [str(e) for e in (spec.get("entities") or ())]
-            target_labels = {str(lbl) for lbl in (spec.get("target_labels") or ())}
-            if not entities or not target_labels:
-                continue
-            if not any(e in ground_truth_labels for e in entities):
-                continue
-            true_count = sum(
-                1
-                for e in entities
-                if e in ground_truth_labels
-                and cls._entity_label_matches(ground_truth_labels[e], target_labels)
-            )
-            matched = True
-            if kind == "signaling_target":
-                min_c = int(spec.get("min_count", 1))
-                max_raw = spec.get("max_count")
-                max_c = len(entities) if max_raw is None else int(max_raw)
-                if min_c <= true_count <= max_c:
-                    total += float(spec.get("scale", 0.0))
-            elif kind == "subset_threshold":
-                weight = float(spec.get("weight", 1.0))
-                threshold = int(spec.get("threshold_count", 1))
-                act_rate = max(0.0, min(1.0, float(spec.get("activation_rate", 1.0))))
-                below_val = float(spec.get("below_threshold_value", 0.0))
-                above_val = float(spec.get("above_threshold_value", 0.0))
-                if true_count < threshold:
-                    p_act = 0.0
-                else:
-                    survival = 0.0
-                    for k in range(threshold):
-                        survival += (
-                            math.comb(true_count, k)
-                            * (act_rate**k)
-                            * ((1.0 - act_rate) ** (true_count - k))
-                        )
-                    p_act = max(0.0, min(1.0, 1.0 - survival))
-                total += weight * ((1.0 - p_act) * below_val + p_act * above_val)
-        return total if matched else None
-
-    @staticmethod
-    def _hindsight_score_candidate(
-        summary: Mapping[str, Any],
-        *,
-        lost: bool,
-        ground_truth_labels: Mapping[str, Any] | None,
-        selected_action_id: str,
-    ) -> float:
-        """Scores a planner candidate under ground truth / realized outcome."""
-        action_id = str(summary.get("action_id", ""))
-        cont = float(summary.get("continuation_value", 0.0))
-        risk = float(summary.get("expected_risk", 0.0))
-        total = float(summary.get("total_value", cont))
-        features = summary.get("domain_features")
-        if isinstance(ground_truth_labels, Mapping):
-            if isinstance(features, Mapping):
-                target = ground_truth_labels.get("winning_action_id") or ground_truth_labels.get(
-                    "true_action_id"
-                )
-                if target is not None and str(target) == action_id:
-                    return total + 1.0
-                true_code = ground_truth_labels.get("true_code")
-                if true_code is not None and str(features.get("code", "")) == str(true_code):
-                    return total + 1.0
-                true_utility = ground_truth_labels.get("action_utilities")
-                if isinstance(true_utility, Mapping) and action_id in true_utility:
-                    return float(true_utility[action_id])
-            # Evaluate domain-general subset/signaling specs under omniscient
-            # plugin labels ``{entity_id: true_label_or_set}``.
-            eval_specs = summary.get("belief_eval_specs")
-            if isinstance(eval_specs, (list, tuple)) and eval_specs:
-                truth_score = EpistemicCritic._score_belief_eval_specs(
-                    eval_specs, ground_truth_labels
-                )
-                if truth_score is not None:
-                    return float(truth_score)
-            if isinstance(features, Mapping):
-                target_entity = features.get("target_entity") or features.get("target_id")
-                target_lbl = features.get("target_label")
-                if (
-                    target_entity is not None
-                    and target_lbl is not None
-                    and str(target_entity) in ground_truth_labels
-                ):
-                    if EpistemicCritic._entity_label_matches(
-                        ground_truth_labels[str(target_entity)], {str(target_lbl)}
-                    ):
-                        return total + 1.0
-        # Zero-rollout structural hindsight fallback: on a loss, penalize the
-        # chosen high-risk branch relative to safer high-continuation options.
-        if lost and action_id == selected_action_id:
-            return cont - 1.5 * max(0.0, risk) - 0.15
-        return cont - 0.5 * max(0.0, risk)
-
-    def _hindsight_counterfactual_cases(
-        self,
-        trace: CognitiveTraceLike,
-        *,
-        outcome: SeatOutcome | None,
-        ground_truth_labels: Mapping[str, Any] | None,
-    ) -> list[ReflectiveCase]:
-        """Emits zero-rollout, slot-targeted counterfactual regret cases."""
-        cases: list[ReflectiveCase] = []
-        lost = _lost(outcome)
-        cal_by_step = {
-            int(point.step): float(point.brier_error)
-            for point in trace.calibration_points
-        }
-        for turn in trace.planner_turns:
-            raw_summaries = turn.candidate_summaries if hasattr(turn, "candidate_summaries") else ()
-            summaries = tuple(
-                item for item in (raw_summaries or ())
-                if isinstance(item, Mapping)
-            )
-            if len(summaries) < 2:
-                continue
-            selected_id = str(turn.selected_action_id or "")
-            surviving = {str(x) for x in turn.surviving_ids}
-            dominated = {str(x) for x in turn.dominated_ids}
-            catastrophic = {str(x) for x in turn.catastrophic_ids}
-
-            focal_best = max(
-                summaries,
-                key=lambda s: float(s.get("effective_priority", s.get("total_value", 0.0))),
-            )
-            hindsight_best = max(
-                summaries,
-                key=lambda s: self._hindsight_score_candidate(
-                    s,
-                    lost=lost,
-                    ground_truth_labels=ground_truth_labels,
-                    selected_action_id=selected_id,
-                ),
-            )
-            chosen_summary = next(
-                (s for s in summaries if str(s.get("action_id", "")) == selected_id),
-                None,
-            )
-            best_id = str(hindsight_best.get("action_id", ""))
-            focal_best_id = str(focal_best.get("action_id", ""))
-            if not best_id or best_id == selected_id:
-                continue
-            chosen_h = (
-                self._hindsight_score_candidate(
-                    chosen_summary,
-                    lost=lost,
-                    ground_truth_labels=ground_truth_labels,
-                    selected_action_id=selected_id,
-                )
-                if chosen_summary is not None
-                else 0.0
-            )
-            best_h = self._hindsight_score_candidate(
-                hindsight_best,
-                lost=lost,
-                ground_truth_labels=ground_truth_labels,
-                selected_action_id=selected_id,
-            )
-            regret = float(best_h - chosen_h)
-            if regret <= 1e-4:
-                continue
-            severity = _clamp(max(0.45, min(0.95, 0.40 + 0.45 * regret)))
-            brier_at_step = cal_by_step.get(int(turn.step), 0.0)
-            used_llm = bool(turn.used_llm) if hasattr(turn, "used_llm") else False
-
-            # 1. Prompt Selection Regret -> strategic_playbook.md
-            if used_llm and best_id in surviving and selected_id in surviving:
-                cases.append(
-                    ReflectiveCase(
-                        case_id=_case_id("hs-select", turn.step, turn.stage_id, best_id),
-                        target_slot="strategic_playbook.md",
-                        category="hindsight_selection_regret",
-                        summary=(
-                            f"Selection regret at step {turn.step}: {best_id!r} was on the "
-                            f"frontier alongside chosen {selected_id!r} (regret={regret:.3f})."
-                        ),
-                        step=int(turn.step),
-                        severity=severity,
-                        evidence=(
-                            f"chosen={selected_id}",
-                            f"hindsight_best={best_id}",
-                        ),
-                        metrics={"hindsight_regret": regret},
-                    )
-                )
-            # 2. Shield / Valuation Regret -> frontier_policy.py / leaf_evaluator.py
-            elif best_id in catastrophic or best_id in dominated:
-                cases.append(
-                    ReflectiveCase(
-                        case_id=_case_id("hs-shield", turn.step, turn.stage_id, best_id),
-                        target_slot="frontier_policy.py",
-                        category="hindsight_shield_regret",
-                        summary=(
-                            f"Shield regret at step {turn.step}: higher-value action {best_id!r} "
-                            f"was pruned (catastrophic={best_id in catastrophic}, "
-                            f"dominated={best_id in dominated}, regret={regret:.3f})."
-                        ),
-                        step=int(turn.step),
-                        severity=severity,
-                        evidence=(
-                            f"chosen={selected_id}",
-                            f"pruned_best={best_id}",
-                        ),
-                        metrics={"hindsight_regret": regret},
-                    )
-                )
-            # 3. Belief Regret -> likelihood_modulator.py
-            elif focal_best_id != best_id and brier_at_step >= 0.15:
-                cases.append(
-                    ReflectiveCase(
-                        case_id=_case_id("hs-belief", turn.step, turn.stage_id, best_id),
-                        target_slot="likelihood_modulator.py",
-                        category="hindsight_belief_regret",
-                        summary=(
-                            f"Belief regret at step {turn.step}: focal best {focal_best_id!r} "
-                            f"diverged from hindsight best {best_id!r} under brier={brier_at_step:.3f} "
-                            f"(regret={regret:.3f})."
-                        ),
-                        step=int(turn.step),
-                        severity=severity,
-                        evidence=(
-                            f"focal_best={focal_best_id}",
-                            f"hindsight_best={best_id}",
-                        ),
-                        metrics={"hindsight_regret": regret, "brier_error": brier_at_step},
-                    )
-                )
-            # 4. Valuation Regret -> leaf_evaluator.py
-            else:
-                cases.append(
-                    ReflectiveCase(
-                        case_id=_case_id("hs-value", turn.step, turn.stage_id, best_id),
-                        target_slot="leaf_evaluator.py",
-                        category="hindsight_valuation_regret",
-                        summary=(
-                            f"Valuation regret at step {turn.step}: action {best_id!r} "
-                            f"outscored chosen {selected_id!r} in hindsight (regret={regret:.3f})."
-                        ),
-                        step=int(turn.step),
-                        severity=severity,
-                        evidence=(
-                            f"chosen={selected_id}",
-                            f"hindsight_best={best_id}",
-                        ),
-                        metrics={"hindsight_regret": regret},
-                    )
-                )
-        return cases
-
     # -- Epistemic asymmetry augmentation -------------------------------
     def _epistemic_asymmetry_cases(
         self,
-        world: World,
-        timeline_id: str,
+        timeline: Any,
         head_step: int,
         *,
         focal_id: str,
-        metadata: _TurningPointMetadata,
+        metadata: _PublicTimelineMetadata,
     ) -> list[ReflectiveCase]:
-        """Augments turning points with focal-vs-public epistemic_diff / query_awareness."""
+        """Augments turning points with public ``epistemics.diff`` / ``query_awareness``."""
         cases: list[ReflectiveCase] = []
         try:
-            diff = epistemic_diff(
-                world.store,
-                timeline_id,
-                int(head_step),
+            diff = timeline.epistemics.diff(
                 POVSpec.single(focal_id),
                 POVSpec.public(),
+                at_step=int(head_step),
             )
             entries = list(diff.gaps or ())
-        except (AttributeError, KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             return []
         for entry in entries:
             target_type = str(entry.target_type)
             target_key = str(entry.target_key)
-            if target_type == "entity" and target_key.startswith(_GROUP_ENTITY_PREFIX):
+            if target_type == "entity" and target_key.startswith(
+                _GROUP_ENTITY_PREFIXES
+            ):
                 continue
             if target_type == "edge" and any(
                 token in target_key for token in _INTERNAL_EDGE_TOKENS
             ):
                 continue
-            ep_record = None
-            if target_type == "episode" and world.store.episodes is not None:
-                try:
-                    ep_record = world.store.episodes.get(
-                        timeline_id, target_key, cutoff_step=int(head_step)
-                    )
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    ep_record = None
-            belief_rows: tuple[Any, ...] = ()
-            if world.store.epistemics is not None:
-                try:
-                    belief_rows = tuple(
-                        world.store.epistemics.get_active_beliefs(
-                            timeline_id,
-                            int(head_step),
-                            [focal_id],
-                            target_types=(target_type,),  # type: ignore[arg-type]
-                            target_keys=(target_key,),
-                        )
-                    )
-                except (AttributeError, KeyError, TypeError, ValueError):
-                    belief_rows = ()
+            ep_record = (
+                metadata.episode_by_id(target_key, cutoff_step=int(head_step))
+                if target_type == "episode"
+                else None
+            )
+            belief_rows = metadata.belief_rows(
+                target_type=target_type,
+                target_key=target_key,
+                step=int(head_step),
+                episode=ep_record,
+            )
             if target_type == "edge" and _is_internal_inference_edge(
                 target_key, belief_rows
             ):
@@ -1104,20 +888,22 @@ class EpistemicCritic:
                 continue
             aware_count = 0
             try:
-                awareness = query_awareness(
-                    world.store,
-                    timeline_id,
-                    int(head_step),
-                    target_type,  # type: ignore[arg-type]
+                awareness = timeline.epistemics.query_awareness(
+                    target_type,
                     target_key,
+                    at_step=int(head_step),
                 )
-                aware_count = len(set(awareness.direct_aware) | set(awareness.indirect_aware))
-            except (AttributeError, KeyError, TypeError, ValueError):
+                aware_count = len(
+                    set(awareness.direct_aware) | set(awareness.indirect_aware)
+                )
+            except (KeyError, TypeError, ValueError):
                 aware_count = 0
             cases.append(
                 ReflectiveCase(
-                    case_id=_case_id("ep-asym", head_step, target_type, target_key, focal_id),
-                    target_slot="discourse_policy.py",
+                    case_id=_case_id(
+                        "ep-asym", head_step, target_type, target_key, focal_id
+                    ),
+                    target_role=SlotRole.DISCOURSE_POLICY,
                     category="epistemic_asymmetry",
                     summary=(
                         f"Focal-vs-public epistemic asymmetry on {target_type}:{target_key} "
@@ -1137,21 +923,21 @@ class EpistemicCritic:
         return cases
 
     @staticmethod
-    def _slot_for_error(error: str) -> str:
+    def _role_for_error(error: str) -> SlotRole:
         lowered = error.casefold()
-        if "frontier_policy" in lowered:
-            return "frontier_policy.py"
-        if "leaf_evaluator" in lowered:
-            return "leaf_evaluator.py"
-        if "discourse_policy" in lowered:
-            return "discourse_policy.py"
-        if "likelihood_modulator" in lowered:
-            return "likelihood_modulator.py"
-        if "persuasion_framer" in lowered:
-            return "persuasion_framer.md"
-        if "strategic_playbook" in lowered:
-            return "strategic_playbook.md"
-        return "frontier_policy.py"
+        if "frontier" in lowered:
+            return SlotRole.FRONTIER_POLICY
+        if "leaf" in lowered:
+            return SlotRole.LEAF_EVALUATOR
+        if "discourse" in lowered:
+            return SlotRole.DISCOURSE_POLICY
+        if "modulat" in lowered or "belief" in lowered:
+            return SlotRole.BELIEF_MODULATOR
+        if "persuasion" in lowered:
+            return SlotRole.PERSUASION_FRAMER
+        if "playbook" in lowered:
+            return SlotRole.STRATEGIC_PLAYBOOK
+        return SlotRole.FRONTIER_POLICY
 
     def _slot_error_cases(self, trace: CognitiveTraceLike) -> list[ReflectiveCase]:
         cases: list[ReflectiveCase] = []
@@ -1159,7 +945,7 @@ class EpistemicCritic:
             cases.append(
                 ReflectiveCase(
                     case_id=_case_id("slot-error", index, error),
-                    target_slot=self._slot_for_error(error),
+                    target_role=self._role_for_error(error),
                     category="slot_runtime_error",
                     summary=f"Slot runtime error: {error}",
                     step=0,
@@ -1189,7 +975,7 @@ class EpistemicCritic:
                 cases.append(
                     ReflectiveCase(
                         case_id=_case_id("calibration", point.step, brier, log_loss),
-                        target_slot="likelihood_modulator.py",
+                        target_role=SlotRole.BELIEF_MODULATOR,
                         category="calibration_error",
                         summary=(
                             f"Belief calibration at step {point.step}: "
@@ -1208,7 +994,7 @@ class EpistemicCritic:
                     cases.append(
                         ReflectiveCase(
                             case_id=_case_id("outcome-brier", outcome.seat_id, brier),
-                            target_slot="likelihood_modulator.py",
+                            target_role=SlotRole.BELIEF_MODULATOR,
                             category="calibration_error",
                             summary=(
                                 f"Aggregate posterior Brier error was {brier:.3f}; recalibrate "
@@ -1222,8 +1008,10 @@ class EpistemicCritic:
                 if log_loss > self.log_loss_threshold:
                     cases.append(
                         ReflectiveCase(
-                            case_id=_case_id("outcome-log-loss", outcome.seat_id, log_loss),
-                            target_slot="likelihood_modulator.py",
+                            case_id=_case_id(
+                                "outcome-log-loss", outcome.seat_id, log_loss
+                            ),
+                            target_role=SlotRole.BELIEF_MODULATOR,
                             category="log_loss_spike",
                             summary=(
                                 f"Aggregate log loss was {log_loss:.3f}; reduce overconfident "
@@ -1238,7 +1026,7 @@ class EpistemicCritic:
                 cases.append(
                     ReflectiveCase(
                         case_id=_case_id("outcome-ece", outcome.seat_id, outcome.ece),
-                        target_slot="likelihood_modulator.py",
+                        target_role=SlotRole.BELIEF_MODULATOR,
                         category="calibration_error",
                         summary=(
                             f"Expected calibration error was {float(outcome.ece):.3f}; "
@@ -1274,4 +1062,6 @@ __all__ = [
     "DEFAULT_LOG_LOSS_THRESHOLD",
     "DiagnosticRuleLike",
     "EpistemicCritic",
+    "hindsight_counterfactual_cases",
+    "hindsight_score_candidate",
 ]
