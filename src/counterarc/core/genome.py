@@ -32,6 +32,25 @@ class SlotRole(StrEnum):
     PERSUASION_FRAMER = "persuasion_framer"
 
 
+def _canonical_ast_dump(node: object) -> str:
+    """Version-stable Python 3.11+ AST serializer preserving canonical genome hashes."""
+    if isinstance(node, ast.AST):
+        cls_dict = type(node).__dict__
+        parts: list[str] = []
+        for field_name, value in ast.iter_fields(node):
+            if field_name == "type_params" and not value:
+                continue
+            if value is None and field_name in cls_dict and cls_dict[field_name] is None:
+                continue
+            parts.append(f"{field_name}={_canonical_ast_dump(value)}")
+        joined = ", ".join(parts)
+        return f"{type(node).__name__}({joined})"
+    if isinstance(node, list):
+        joined = ", ".join(_canonical_ast_dump(item) for item in node)
+        return f"[{joined}]"
+    return repr(node)
+
+
 def normalized_python_ast_hash(source: str) -> str:
     """Hash Python source modulo comments, formatting, and docstrings."""
     try:
@@ -50,7 +69,7 @@ def normalized_python_ast_hash(source: str) -> str:
                 and isinstance(node.body[0].value.value, str)
             ):
                 node.body = node.body[1:] or [ast.Pass()]
-    dumped = ast.dump(tree, annotate_fields=True, include_attributes=False)
+    dumped = _canonical_ast_dump(tree)
     return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
 
 

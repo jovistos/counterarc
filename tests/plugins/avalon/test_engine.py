@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import random
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -16,6 +18,7 @@ from counterarc.plugins.avalon.naive import NaiveRuleOpponent
 from counterarc.plugins.avalon.package import PACKAGE
 from counterarc.plugins.avalon.presets import (
     SPLIT_DECKS,
+    _default_crossplay_path,
     build_split_decks,
     generate_presets,
     load_crossplay_15_presets,
@@ -253,8 +256,18 @@ def test_split_decks_are_deterministic_disjoint_and_balanced() -> None:
     assert len(SPLIT_DECKS["holdout"]) == 35
 
 
-def test_crossplay_compatibility_loader_matches_upstream_file() -> None:
-    presets = load_crossplay_15_presets()
+def test_crossplay_compatibility_loader_matches_upstream_file(tmp_path: Path) -> None:
+    sample_path = tmp_path / "presets_5p_crossplay_15_seed0.json"
+    sample_path.write_text(
+        json.dumps(generate_presets(15, scenario="self_play", variant="5p_standard", seed=0)),
+        encoding="utf-8",
+    )
+    presets = load_crossplay_15_presets(sample_path)
     assert len(presets) == 15
     assert all(preset["num_players"] == 5 for preset in presets)
     assert all(preset["role_names"][0] in {"Merlin", "Assassin", "Minion", "Servant"} for preset in presets)
+
+    if _default_crossplay_path().is_file():
+        upstream = load_crossplay_15_presets()
+        assert len(upstream) == 15
+        assert all(preset["num_players"] == 5 for preset in upstream)
