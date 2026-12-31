@@ -1,11 +1,11 @@
 """First-party Avalon environment plugin for CounterArc v2.
 
 The underlying Avalon game engine and rule-based baseline opponents are adapted
-from the Avalon-LLM / AvalonBench repository (https://github.com/jonathanmli/Avalon-LLM),
-originally created by Jonathan Light, Min Cai, Sheng Shen, and Ziniu Hu
-("AvalonBench: Evaluating LLMs Playing the Game of Avalon", arXiv:2310.05036,
-and Light et al., "Strategist: Self-improvement of LLM Decision Making via
-Bi-Level Tree Search", ICLR 2025, arXiv:2408.10635).
+from the Avalon-LLM / AvalonBench repository (https://github.com/jonathanmli/Avalon-LLM,
+Apache-2.0 License), originally created by Jonathan Light, Min Cai, Sheng Shen,
+and Ziniu Hu ("AvalonBench: Evaluating LLMs Playing the Game of Avalon",
+arXiv:2310.05036, and Light et al., "Strategist: Self-improvement of LLM Decision
+Making via Bi-Level Tree Search", ICLR 2025, arXiv:2408.10635).
 """
 
 from __future__ import annotations

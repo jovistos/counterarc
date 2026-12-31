@@ -1,5 +1,11 @@
 # Copyright (c) Meta Platforms, Inc. and affiliates.
 # All rights reserved.
+# Modifications Copyright 2026 Jovan Drenovčanin.
+#
+# Licensed under the Creative Commons Attribution-NonCommercial 4.0 International
+# License (CC-BY-NC 4.0): https://creativecommons.org/licenses/by-nc/4.0/
+# NON-COMMERCIAL USE ONLY (this file and decrypto_words.txt are carved out from
+# CounterArc's Apache-2.0 license; see root NOTICE).
 #
 # Original Decrypto engine and wordlist adapted from:
 #   Repository: https://github.com/facebookresearch/decrypto
@@ -8,7 +14,9 @@
 #   Paper: Lupu, A., Willi, T., & Foerster, J. N. (2025).
 #          "The Decrypto Benchmark for Multi-Agent Reasoning and Theory of Mind."
 #          arXiv:2506.20664 (ICML).
-#   Upstream License: CC-BY-NC 4.0 (see facebookresearch/decrypto LICENSE).
+#   Modifications: Added Pydantic DecryptoConfig validation, typed code-parsing
+#                  helpers, and explicit per-instance typing while preserving
+#                  exact upstream rules, word bank, and RNG behavior.
 
 """Vendored, instance-isolated Decrypto rules engine.
 

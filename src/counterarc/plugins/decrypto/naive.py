@@ -1,4 +1,10 @@
-# Copyright (c) Meta Platforms, Inc. and affiliates. (baseline algorithms)
+# Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+# Modifications Copyright 2026 Jovan Drenovčanin.
+#
+# Licensed under the Creative Commons Attribution-NonCommercial 4.0 International
+# License (CC-BY-NC 4.0): https://creativecommons.org/licenses/by-nc/4.0/
+# NON-COMMERCIAL USE ONLY (carved out from CounterArc's Apache-2.0 license; see NOTICE).
+#
 # Adapted from facebookresearch/decrypto (https://github.com/facebookresearch/decrypto):
 #   - src/agents/embedding_baseline.py (Hungarian global assignment & hint selection)
 # Original Authors: Andrei Lupu, Timon Willi, and Jakob Nicolaus Foerster
@@ -6,6 +12,8 @@
 # Paper: Lupu, A., Willi, T., & Foerster, J. N. (2025).
 #        "The Decrypto Benchmark for Multi-Agent Reasoning and Theory of Mind."
 #        arXiv:2506.20664 (ICML).
+# Modifications: Adapted Hungarian assignment & clue selection to CounterArc's
+#                EpistemicParticipant and Embedder interfaces.
 
 """Offline Hungarian linear-assignment baseline for Decrypto cross-play."""
 

@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.11%2B-blue.svg" alt="Python 3.11+" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-green.svg" alt="License: Apache-2.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0%20%2B%20CC--BY--NC%204.0-green.svg" alt="License: Apache-2.0 AND CC-BY-NC-4.0" /></a>
   <a href="https://github.com/jovistos/canonarc"><img src="https://img.shields.io/badge/world%20engine-CanonArc%20%E2%89%A50.4-6f42c1.svg" alt="Powered by CanonArc" /></a>
   <a href="docs/README.md"><img src="https://img.shields.io/badge/docs-5--Layer%20Architecture-0a7bbc.svg" alt="System Docs" /></a>
   <a href="docs/textbook/README.md"><img src="https://img.shields.io/badge/textbook-Chapters%201--9-e07a5f.svg" alt="Conceptual Textbook" /></a>
@@ -350,9 +350,22 @@ For single-file debugging without `xdist` worker startup overhead:
 
 ---
 
+## Third-Party Game Engines & Acknowledgments
+
+CounterArc's core runtime, league, critic, and evolution layers are first-party code, while the four built-in environment plugins adapt and extend established open-source game engines, baseline agents, and benchmark protocols (full copyright texts and modification summaries in [NOTICE](NOTICE)):
+
+| Plugin | Upstream Repository & Authors | Upstream Code License | Benchmark & Algorithm Papers |
+| :--- | :--- | :--- | :--- |
+| **[`avalon`](docs/plugins/avalon.md)** | [`jonathanmli/Avalon-LLM`](https://github.com/jonathanmli/Avalon-LLM) — Light, Cai, Shen, Hu, et al. | `Apache-2.0` | *AvalonBench* (Light et al., 2023, `arXiv:2310.05036`); *Strategist* (Light et al., ICLR 2025, `arXiv:2408.10635`) |
+| **[`leduc`](docs/plugins/leduc.md)** | [`datamllab/rlcard`](https://github.com/datamllab/rlcard) — DATA Lab, Texas A&M University | `MIT` | *RLCard* (Zha et al., 2019, `arXiv:1910.04376`); *Bayes' Bluff* (Southey et al., UAI 2005) |
+| **[`welfare_diplomacy`](docs/plugins/welfare-diplomacy.md)** | [`taparkins/pydip`](https://github.com/taparkins/pydip) (Aric Parkinson) & [`hannaherlebach/welfare_diplomacy_baselines`](https://github.com/hannaherlebach/welfare_diplomacy_baselines) | `MIT` (`pydip`) & `Apache-2.0` (`baselines`) | *Welfare Diplomacy* (Mukobi et al., NeurIPS 2023, `arXiv:2310.08901`); *The Math of Adjudication* (Kruijswijk, 2009) |
+| **[`decrypto`](docs/plugins/decrypto.md)** | [`facebookresearch/decrypto`](https://github.com/facebookresearch/decrypto) — Lupu, Willi, & Foerster (FAIR / Oxford) | **`CC-BY-NC-4.0`** *(Non-Commercial)* | *The Decrypto Benchmark* (Lupu, Willi, & Foerster, ICML 2025, `arXiv:2506.20664`) |
+
+---
+
 ## Citation
 
-If you use CounterArc in academic research or multi-agent benchmarks, please cite:
+If you use CounterArc in academic research or multi-agent benchmarks, please cite CounterArc alongside the relevant upstream benchmark papers above:
 
 ```bibtex
 @software{drenovcanin2026counterarc,
@@ -361,10 +374,11 @@ If you use CounterArc in academic research or multi-agent benchmarks, please cit
   year         = {2026},
   version      = {0.1.0},
   url          = {https://github.com/jovistos/counterarc},
-  license      = {Apache-2.0}
+  license      = {Apache-2.0 AND CC-BY-NC-4.0}
 }
 ```
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE) — Copyright 2026 Jovan Drenovčanin.
+- **Core Framework & Permissive Plugins (`Apache-2.0`)**: CounterArc's core architecture (`core`, `runtime`, `league`, `critic`, `archive`, `optimizers`, `suite`) and the `avalon`, `leduc`, and `welfare_diplomacy` plugins are licensed under the **[Apache License 2.0](LICENSE)** — Copyright 2026 Jovan Drenovčanin (incorporating `MIT` and `Apache-2.0` third-party components attributed in **[NOTICE](NOTICE)**).
+- **Decrypto Non-Commercial Carve-Out (`CC-BY-NC-4.0`)**: `src/counterarc/plugins/decrypto/engine.py`, `src/counterarc/plugins/decrypto/naive.py`, and `src/counterarc/plugins/decrypto/decrypto_words.txt` are adapted from [`facebookresearch/decrypto`](https://github.com/facebookresearch/decrypto) (Copyright Meta Platforms, Inc. and affiliates) and remain subject to **[CC-BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)** (**non-commercial use only**). Removing `src/counterarc/plugins/decrypto/` yields a purely `Apache-2.0` / `MIT` distribution.

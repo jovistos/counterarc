@@ -6,7 +6,7 @@ The **Decrypto** plugin ([`src/counterarc/plugins/decrypto/`](../../src/countera
 
 ## 1. Topology, Variants, & Disjoint 680-Word Splits
 
-- **Adapter Class**: `DecryptoEnvPlugin` ([`decrypto/env.py`](../../src/counterarc/plugins/decrypto/env.py), [`decrypto/epistemics.py`](../../src/counterarc/plugins/decrypto/epistemics.py), [`decrypto/appraisal.py`](../../src/counterarc/plugins/decrypto/appraisal.py)), wrapping the instance-isolated `Decrypto` state machine ([`decrypto/engine.py`](../../src/counterarc/plugins/decrypto/engine.py), adapted from `facebookresearch/decrypto`) and the official 680-word bank [`decrypto_words.txt`](../../src/counterarc/plugins/decrypto/decrypto_words.txt).
+- **Adapter Class**: `DecryptoEnvPlugin` ([`decrypto/env.py`](../../src/counterarc/plugins/decrypto/env.py), [`decrypto/epistemics.py`](../../src/counterarc/plugins/decrypto/epistemics.py), [`decrypto/appraisal.py`](../../src/counterarc/plugins/decrypto/appraisal.py)), wrapping the instance-isolated `Decrypto` state machine ([`decrypto/engine.py`](../../src/counterarc/plugins/decrypto/engine.py), adapted from `facebookresearch/decrypto` under `CC-BY-NC-4.0` — non-commercial use only; see root [`NOTICE`](../../NOTICE)) and the official 680-word bank [`decrypto_words.txt`](../../src/counterarc/plugins/decrypto/decrypto_words.txt).
 - **`GameTopology`**:
   - 3 seats: `SEAT_IDS = ("encoder", "decoder", "interceptor")`
   - `payoff_kind="team_zero_sum"`, `factions=("encryptor", "interceptor")` (`encoder` & `decoder` belong to `"encryptor"`; `interceptor` belongs to `"interceptor"`)

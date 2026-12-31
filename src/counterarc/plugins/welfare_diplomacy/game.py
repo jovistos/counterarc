@@ -1,11 +1,11 @@
-# Copyright 2021 DeepMind Technologies Limited & 2023 Welfare Diplomacy Authors
-# (mukobi/welfare-diplomacy & hannaherlebach/welfare_diplomacy_baselines, Apache-2.0)
+# Copyright 2026 Jovan Drenovčanin
+# Licensed under the Apache License, Version 2.0 (see root LICENSE).
 #
-# References:
-#   - https://github.com/mukobi/welfare-diplomacy (commit 60520aaa4661e4c95abfd30ce6483990bb127567)
-#   - https://github.com/hannaherlebach/welfare_diplomacy_baselines
-#     (commit 6657a1ad485166dada1dba3cb09492869e69fb07)
-#   - Mukobi et al. (2023), "Welfare Diplomacy: Benchmarking Language Model Cooperation."
+# Built on the vendored taparkins/pydip DATC adjudicator (MIT License; see
+# adjudicator.py & NOTICE) and implements the published Welfare Diplomacy
+# game rules and Root Nash Social Welfare objective specified in:
+#   - Mukobi, G., Erlebach, H., Lauffer, N., Hammond, L., Chan, A., & Clifton, J.
+#     (2023). "Welfare Diplomacy: Benchmarking Language Model Cooperation."
 #     NeurIPS 2023 Datasets and Benchmarks Track (arXiv:2310.08901).
 
 """Welfare Diplomacy game state machine, slate enumerator, and Nash welfare metrics."""

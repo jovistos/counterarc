@@ -1,6 +1,5 @@
-# Copyright 2017 Aric Parkinson (taparkins/pydip, MIT License)
-# Copyright 2021 DeepMind Technologies Limited & 2023 Welfare Diplomacy Authors
-# (hannaherlebach/welfare_diplomacy_baselines, Apache-2.0 License)
+# Copyright (c) 2017 Aric Parkinson (taparkins/pydip, MIT License)
+# Modifications Copyright 2026 Jovan Drenovčanin (Apache-2.0)
 #
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documentation files (the "Software"), to deal
@@ -20,16 +19,18 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 #
-# Original open-source implementations reused and adapted here:
-#   1. DATC-Compliant Diplomacy Adjudicator:
-#      Repository: https://github.com/taparkins/pydip
-#      Commit:     6144170e619af44d20f4eec69a2a5730553d56e3
-#      License:    MIT (Copyright 2017 Aric Parkinson)
-#      Algorithm:  Lucas Kruijswijk, "The Math of Adjudication" (DipMath Chp. 6,
-#                  http://www.diplom.org/Zine/S2009M/Kruijswijk/DipMath_Chp6.htm)
-#   2. Welfare Diplomacy Voluntary Disbandment:
-#      Repository: https://github.com/mukobi/welfare-diplomacy
-#      Commit:     60520aaa4661e4c95abfd30ce6483990bb127567
+# Upstream open-source implementation adapted here:
+#   - DATC-Compliant Diplomacy Adjudicator:
+#     Repository: https://github.com/taparkins/pydip
+#     Commit:     6144170e619af44d20f4eec69a2a5730553d56e3
+#     License:    MIT (Copyright 2017 Aric Parkinson)
+#     Algorithm:  Lucas Kruijswijk, "The Math of Adjudication" (DipMath Chp. 6,
+#                 http://www.diplom.org/Zine/S2009M/Kruijswijk/DipMath_Chp6.htm)
+#
+# Published game-rule extension implemented on top of PyDip:
+#   - Voluntary Winter unit disbanding rule from Mukobi et al. (2023),
+#     "Welfare Diplomacy: Benchmarking Language Model Cooperation",
+#     NeurIPS 2023 Datasets and Benchmarks Track (arXiv:2310.08901).
 
 """Vendored, instance-isolated PyDip DATC Diplomacy adjudicator.
 
