@@ -10,15 +10,20 @@ Provides:
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
-from typing import TYPE_CHECKING
+import hashlib
+import math
+from collections.abc import Collection, Mapping, MutableMapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from canonarc.tom import ConstraintSpace
 from pydantic import BaseModel, ConfigDict
 
+from counterarc.core.channels import ObservationScope
 from counterarc.core.epistemic_ir import (
+    ActionCandidate,
     ActionLikelihoodOp,
     BeliefUpdateOp,
+    ObservationEvent,
     RelationalClaimOp,
 )
 from counterarc.core.sandbox import clamp
@@ -256,10 +261,301 @@ def appraise_speech_ops(
     )
 
 
+@runtime_checkable
+class ForkableListener(Protocol):
+    """Minimal structural interface for a forkable listener agent."""
+
+    @property
+    def belief_tracker(self) -> HeterogeneousBeliefTracker | None: ...
+
+    @property
+    def planner(self) -> Any | None: ...
+
+    def fork(self) -> ForkableListener: ...
+
+    def observe(self, events: Sequence[ObservationEvent]) -> None: ...
+
+
+def _listener_observes(
+    seat_id: str,
+    *,
+    speaker_id: str,
+    scope: ObservationScope,
+    group_members: Collection[str],
+) -> bool:
+    if seat_id == speaker_id:
+        return False
+    if scope == "public":
+        return True
+    if scope in {"group", "chain"}:
+        return seat_id in group_members
+    return False
+
+
+def _filter_ops_for_listener(
+    ops: Sequence[BeliefUpdateOp],
+    *,
+    listener_id: str,
+    event_scope: ObservationScope,
+    event_group: Sequence[str],
+) -> tuple[BeliefUpdateOp, ...]:
+    """Filters ``ops`` to those visible to ``listener_id`` (preventing mixed-scope leaks)."""
+    visible: list[BeliefUpdateOp] = []
+    for op in ops:
+        if isinstance(op, (ActionLikelihoodOp, RelationalClaimOp)):
+            clamped = op.clamped_to_envelope(event_scope, event_group)
+            if clamped.scope == "public":
+                visible.append(clamped)
+            elif clamped.scope == "group" and listener_id in clamped.group_members:
+                visible.append(clamped)
+        else:
+            visible.append(op)
+    return tuple(visible)
+
+
+class _PlannedActionLike(Protocol):
+    """Minimal typed projection of a planned action candidate."""
+
+    action_id: str
+    catastrophic: bool
+
+    @property
+    def effective_priority(self) -> float: ...
+
+
+class _PlanningResultLike(Protocol):
+    """Minimal typed projection of a planner evaluation result."""
+
+    candidates: Sequence[_PlannedActionLike]
+    all_candidates: Sequence[_PlannedActionLike]
+
+
+def _priority_mass(
+    planning: _PlanningResultLike,
+    target_action_ids: Collection[str],
+    *,
+    temperature: float = 1.0,
+) -> float:
+    """Computes softmax priority mass placed on ``target_action_ids``."""
+    targets = {str(aid) for aid in target_action_ids if str(aid)}
+    if not targets:
+        return 0.0
+    plans = tuple(planning.all_candidates or planning.candidates)
+    if not plans:
+        return 0.0
+    viable = [plan for plan in plans if not bool(plan.catastrophic)]
+    pool = viable if viable else list(plans)
+    tau = max(1e-6, float(temperature))
+    scores = [float(plan.effective_priority) / tau for plan in pool]
+    max_score = max(scores)
+    weights = [math.exp(max(-60.0, score - max_score)) for score in scores]
+    total = sum(weights)
+    if total <= 0.0:
+        return 0.0
+    return (
+        sum(
+            weight
+            for plan, weight in zip(pool, weights, strict=True)
+            if str(plan.action_id) in targets
+        )
+        / total
+    )
+
+
+def appraise_utterance_with_forked_listeners(
+    speaker_tracker: HeterogeneousBeliefTracker | None,
+    listeners: Mapping[str, ForkableListener],
+    *,
+    speaker_id: str,
+    draft_text: str,
+    step: int,
+    channel_id: str = "public",
+    scope: ObservationScope = "public",
+    group_members: Sequence[str] = (),
+    epistemic_ops: Sequence[BeliefUpdateOp] = (),
+    ally_ids: Collection[str] = (),
+    adversary_ids: Collection[str] = (),
+    fragile_labels: Sequence[str] = (),
+    audience_space: str = "public",
+    listener_next_actions: Mapping[str, Sequence[ActionCandidate]] | None = None,
+    ally_preferred_actions: Mapping[str, Collection[str]] | None = None,
+    adversary_feared_actions: Mapping[str, Collection[str]] | None = None,
+    pre_planning_cache: MutableMapping[str, Any] | None = None,
+) -> SpeechEpistemicAppraisal:
+    """Zero-LLM speech appraisal via forked listener observation and frontier rollout."""
+    base = (
+        appraise_speech_ops(
+            speaker_tracker,
+            epistemic_ops,
+            audience_space=audience_space,
+            fragile_labels=fragile_labels,
+        )
+        if speaker_tracker is not None and epistemic_ops
+        else SpeechEpistemicAppraisal()
+    )
+
+    clean_speaker = str(speaker_id)
+    clean_group = tuple(str(member) for member in group_members if str(member))
+    group_set = frozenset(clean_group)
+    ally_set = {str(seat) for seat in ally_ids if str(seat)}
+    adv_set = {str(seat) for seat in adversary_ids if str(seat)}
+    next_actions_map = listener_next_actions or {}
+    ally_pref_map = ally_preferred_actions or {}
+    adv_fear_map = adversary_feared_actions or {}
+
+    digest = hashlib.sha1(
+        f"{int(step)}:{clean_speaker}:{channel_id}:{scope}:{draft_text}".encode()
+    ).hexdigest()[:12]
+
+    ally_action_deltas: list[float] = []
+    adv_action_deltas: list[float] = []
+    adv_id_deltas: list[float] = []
+
+    for raw_lid, listener in listeners.items():
+        lid = str(raw_lid)
+        if not _listener_observes(
+            lid,
+            speaker_id=clean_speaker,
+            scope=scope,
+            group_members=group_set,
+        ):
+            continue
+
+        listener_ops = _filter_ops_for_listener(
+            epistemic_ops,
+            listener_id=lid,
+            event_scope=scope,
+            event_group=clean_group,
+        )
+        listener_event = ObservationEvent(
+            event_id=f"sim_speech_{int(step)}_{clean_speaker}_{digest}",
+            step=int(step),
+            kind="group_speech" if scope == "group" else "public_speech",
+            actor_id=clean_speaker,
+            summary=str(draft_text),
+            scope=scope,
+            group_members=clean_group if scope == "group" else (),
+            chain=clean_group if scope == "chain" else (),
+            channel_id=str(channel_id),
+            utterance_text=str(draft_text),
+            epistemic_ops=listener_ops,
+            metadata={"utterance_text": str(draft_text), "simulated_appraisal": True},
+        )
+
+        next_actions = next_actions_map.get(lid)
+        wants_ally_actions = bool(
+            next_actions
+            and lid in ally_pref_map
+            and (not ally_set or lid in ally_set)
+        )
+        wants_adv_actions = bool(
+            next_actions
+            and lid in adv_fear_map
+            and (not adv_set or lid in adv_set)
+        )
+        wants_planning = bool(
+            (wants_ally_actions or wants_adv_actions) and listener.planner is not None
+        )
+
+        pre_plan: Any | None = None
+        if wants_planning and next_actions is not None:
+            if pre_planning_cache is not None and lid in pre_planning_cache:
+                pre_plan = pre_planning_cache[lid]
+            else:
+                pre_fork = listener.fork()
+                if pre_fork.planner is not None:
+                    pre_plan = pre_fork.planner.evaluate(
+                        next_actions,
+                        step=int(step),
+                        actor_id=lid,
+                    )
+                    if pre_planning_cache is not None:
+                        pre_planning_cache[lid] = pre_plan
+
+        pre_tracker = listener.belief_tracker
+        post_fork = listener.fork()
+        post_fork.observe((listener_event,))
+
+        if (
+            wants_planning
+            and pre_plan is not None
+            and post_fork.planner is not None
+            and next_actions is not None
+        ):
+            post_plan = post_fork.planner.evaluate(
+                next_actions,
+                step=int(step),
+                actor_id=lid,
+            )
+            if wants_ally_actions:
+                preferred = ally_pref_map[lid]
+                delta = _priority_mass(post_plan, preferred) - _priority_mass(
+                    pre_plan, preferred
+                )
+                ally_action_deltas.append(float(delta))
+            if wants_adv_actions:
+                feared = adv_fear_map[lid]
+                delta = _priority_mass(post_plan, feared) - _priority_mass(
+                    pre_plan, feared
+                )
+                adv_action_deltas.append(max(0.0, float(delta)))
+
+        if (
+            lid in adv_set
+            and fragile_labels
+            and speaker_tracker is not None
+            and pre_tracker is not None
+            and post_fork.belief_tracker is not None
+        ):
+            try:
+                pre_risk = identification_risk(
+                    speaker_tracker.focal_space,
+                    [pre_tracker.focal_space],
+                    fragile_labels,
+                )
+                post_risk = identification_risk(
+                    speaker_tracker.focal_space,
+                    [post_fork.belief_tracker.focal_space],
+                    fragile_labels,
+                )
+                adv_id_deltas.append(max(0.0, float(post_risk - pre_risk)))
+            except (KeyError, ValueError):
+                pass
+
+    ally_action_shift = (
+        sum(ally_action_deltas) / float(len(ally_action_deltas))
+        if ally_action_deltas
+        else 0.0
+    )
+    adv_action_shift = max(adv_action_deltas, default=0.0)
+    forked_id_delta = max(adv_id_deltas, default=0.0)
+
+    base_pos_id = max(0.0, float(base.identification_delta))
+    extra_id_exposure = max(0.0, forked_id_delta - base_pos_id)
+    final_id_delta = (
+        forked_id_delta
+        if forked_id_delta > float(base.identification_delta)
+        else float(base.identification_delta)
+    )
+
+    return SpeechEpistemicAppraisal(
+        ally_alignment=float(base.ally_alignment) + float(ally_action_shift),
+        adversary_exposure=(
+            float(base.adversary_exposure)
+            + float(adv_action_shift)
+            + float(extra_id_exposure)
+        ),
+        public_shift=float(base.public_shift),
+        identification_delta=float(final_id_delta),
+    )
+
+
 __all__ = [
+    "ForkableListener",
     "SpeechEpistemicAppraisal",
     "UtterancePreview",
     "appraise_speech_ops",
+    "appraise_utterance_with_forked_listeners",
     "identification_risk",
     "preview_utterance",
 ]

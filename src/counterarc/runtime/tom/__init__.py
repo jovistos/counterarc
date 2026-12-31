@@ -11,9 +11,11 @@ from .space_backend import (
     world_probabilities,
 )
 from .speech_appraiser import (
+    ForkableListener,
     SpeechEpistemicAppraisal,
     UtterancePreview,
     appraise_speech_ops,
+    appraise_utterance_with_forked_listeners,
     identification_risk,
     preview_utterance,
 )
@@ -33,6 +35,7 @@ from .tracker import (
 
 __all__ = [
     "ActorBeliefState",
+    "ForkableListener",
     "GroupSpaceKind",
     "GroupSpaceMode",
     "GroupSpaceRole",
@@ -45,6 +48,7 @@ __all__ = [
     "UtterancePreview",
     "VALID_GROUP_SPACE_MODES",
     "appraise_speech_ops",
+    "appraise_utterance_with_forked_listeners",
     "belief_shift",
     "distributions_equal",
     "entity_tv",
