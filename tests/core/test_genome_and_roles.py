@@ -12,6 +12,7 @@ from counterarc.core.genome import (
 )
 from counterarc.core.sandbox import (
     SandboxedSlotRunner,
+    _contract_output_error,
     extract_slot_params,
 )
 from counterarc.runtime.schema import (
@@ -210,4 +211,40 @@ def test_slot_references_key_ignores_comments_and_docstrings() -> None:
     assert slot_references_key(docstring_only, "expected_info_gain") is False
     assert slot_references_key(executable_ref, "expected_info_gain") is True
     assert slot_references_key("def broken(:", "expected_info_gain") is False
+
+
+def test_frontier_handles_voi_schema_and_leaf_branch_probability_contract_doc() -> None:
+    frontier_spec = DEFAULT_COGNITIVE_SCHEMA.slot("frontier_policy.py")
+    assert "handles_voi" in frontier_spec.allowed_return_keys
+    assert "handles_voi" in frontier_spec.bool_keys
+    assert "handles_voi" in FRONTIER_CONTRACT_DOC
+    assert "must not multiply" in LEAF_CONTRACT_DOC
+    assert "branch_probability" in LEAF_CONTRACT_DOC
+
+    assert (
+        _contract_output_error(
+            frontier_spec,
+            {
+                "credal_conservatism": 0.5,
+                "dominance_epsilon": 0.0,
+                "pareto_axes": ["signal", "continuation", "safety"],
+                "terminal_safety_penalty": 1.0,
+                "protect_top_priority": False,
+                "handles_voi": True,
+                "priority_scores": {},
+                "soft_veto_ids": [],
+            },
+        )
+        is None
+    )
+    assert (
+        _contract_output_error(
+            frontier_spec,
+            {
+                "credal_conservatism": 0.5,
+                "handles_voi": 1,
+            },
+        )
+        is not None
+    )
 

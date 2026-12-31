@@ -1620,6 +1620,143 @@ def test_single_allowed_action_skips_action_llm_and_reuses_planning(
             world.close()
 
 
+def test_leaf_evaluator_receives_per_branch_expected_info_gain() -> None:
+    import math
+
+    import numpy as np
+
+    from counterarc.runtime.planner.leaves import (
+        leaf_to_dict,
+        response_branch_kl_gains,
+        subset_threshold_info_gain,
+    )
+
+    assert leaf_to_dict(PointLeafSpec(value=0.5), expected_info_gain=0.4)[
+        "expected_info_gain"
+    ] == pytest.approx(0.4)
+
+    voi_leaf_genome = GEN0_GENOME.with_slot(
+        "leaf_evaluator.py",
+        "def score_nonterminal_leaf(payload):\n"
+        "    return payload['value'] + 2.0 * payload['expected_info_gain']\n",
+    )
+    uncertain = _make_space(
+        entities=("p0", "p1"),
+        labels=("evil", "good"),
+        rows=[[1, 0], [1, 1]],
+        weights=[0.5, 0.5],
+    )
+    pinned = _make_space(
+        entities=("p0", "p1"),
+        labels=("evil", "good"),
+        rows=[[1, 0]],
+        weights=[1.0],
+    )
+
+    # 1. Verify response_branch_kl_gains satisfies E[KL(post || prior)] == I(W; R).
+    w = np.asarray([0.5, 0.5], dtype=float)
+    cols = [np.asarray([0.9, 0.1]), np.asarray([0.1, 0.9])]
+    log_cap = math.log(2.0)
+    resp_mi, kl_gains = response_branch_kl_gains(w, cols, log_cap)
+    assert resp_mi > 0.0
+    assert all(g > 0.0 for g in kl_gains)
+    assert 0.5 * kl_gains[0] + 0.5 * kl_gains[1] == pytest.approx(resp_mi, abs=1e-12)
+
+    # 2. SubsetThresholdLeafSpec and observation_op branches pass non-zero expected_info_gain.
+    runner = SandboxedSlotRunner(
+        voi_leaf_genome.slots,
+        expected_functions=DEFAULT_COGNITIVE_SCHEMA.expected_functions(),
+    )
+    tracker = HeterogeneousBeliefTracker(
+        uncertain, uncertain, focal_id="p0", slot_runner=runner, actor_ids=("p0", "p1")
+    )
+    planner = SpeculativeSignalingPlanner(None, "p0", tracker, runner, voi_weight=0.04)
+
+    subset_spec = SubsetThresholdLeafSpec(
+        entities=("p1",),
+        target_labels=("evil",),
+        threshold_count=1,
+        activation_rate=1.0,
+        below_threshold_value=1.0,
+        above_threshold_value=0.0,
+        risk_scale=0.0,
+    )
+    subset_cand = ActionCandidate(
+        action_id="subset_probe",
+        actor_id="p0",
+        outcome_branches=(
+            OutcomeBranchSpec(outcome="mission", probability=1.0, leaf=subset_spec),
+        ),
+    )
+    obs_cand = ActionCandidate(
+        action_id="obs_probe",
+        actor_id="p0",
+        outcome_branches=(
+            OutcomeBranchSpec(
+                outcome="fold_end",
+                probability=0.5,
+                terminal=True,
+                terminal_utility=0.5,
+                leaf=PointLeafSpec(value=0.5, terminal=True),
+                observation_op=ActionLikelihoodOp(
+                    actor_id="p1",
+                    action="fold",
+                    legal_actions=("fold", "call"),
+                    public_label_likelihoods={"evil": 0.9, "good": 0.1},
+                ),
+            ),
+            OutcomeBranchSpec(
+                outcome="continue_call",
+                probability=0.5,
+                terminal=False,
+                leaf=PointLeafSpec(value=0.5),
+                observation_op=ActionLikelihoodOp(
+                    actor_id="p1",
+                    action="call",
+                    legal_actions=("fold", "call"),
+                    public_label_likelihoods={"evil": 0.1, "good": 0.9},
+                ),
+            ),
+        ),
+    )
+    res_sub = planner.evaluate((subset_cand,), step=1)
+    expected_sub_ig = subset_threshold_info_gain(
+        subset_spec, tracker.focal_space, max(math.log(2.0), tracker.initial_log_capacity)
+    )
+    assert expected_sub_ig > 0.0
+    assert res_sub.by_id("subset_probe").continuation_value == pytest.approx(
+        0.5 + 2.0 * expected_sub_ig
+    )
+    assert planner.last_leaf_payloads
+    assert all(
+        p["expected_info_gain"] == pytest.approx(expected_sub_ig)
+        for p in planner.last_leaf_payloads
+    )
+    # Direct _continuation_stats() call without branch_info_gains still computes branch VoI.
+    direct_cont, *_ = planner._continuation_stats(subset_cand)
+    assert direct_cont == pytest.approx(0.5 + 2.0 * expected_sub_ig)
+
+    res_obs = planner.evaluate((obs_cand,), step=1)
+    assert planner.last_leaf_payloads
+    captured_obs_ig = planner.last_leaf_payloads[0]["expected_info_gain"]
+    assert captured_obs_ig > 0.0
+    assert res_obs.by_id("obs_probe").continuation_value == pytest.approx(
+        0.5 * 0.5 + 0.5 * (0.5 + 2.0 * captured_obs_ig)
+    )
+
+    # 3. Pinned focal space yields expected_info_gain == 0.0 on leaf payloads.
+    pinned_tracker = HeterogeneousBeliefTracker(
+        pinned, pinned, focal_id="p0", slot_runner=runner, actor_ids=("p0", "p1")
+    )
+    pinned_planner = SpeculativeSignalingPlanner(
+        None, "p0", pinned_tracker, runner, voi_weight=0.04
+    )
+    res_pin = pinned_planner.evaluate((obs_cand,), step=1)
+    assert res_pin.by_id("obs_probe").expected_info_gain == 0.0
+    assert pinned_planner.last_leaf_payloads[0]["expected_info_gain"] == 0.0
+    assert res_pin.by_id("obs_probe").continuation_value == pytest.approx(0.5)
+
+
 def test_frontier_ast_voi_detection_and_handles_voi_override() -> None:
     uncertain = _make_space(
         entities=("p0", "p1"),
