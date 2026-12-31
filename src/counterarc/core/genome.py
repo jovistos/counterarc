@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import math
 import re
 from collections.abc import Mapping, Sequence
 from enum import StrEnum
@@ -154,6 +155,171 @@ def canonical_changed_slots(
     return changed
 
 
+def _coerce_finite_float(value: Any, default: float = 0.0) -> float:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        converted = float(value)
+    except (TypeError, ValueError):
+        return default
+    return converted if math.isfinite(converted) else default
+
+
+def _neutral_default_for(template_value: Any) -> Any:
+    if isinstance(template_value, bool):
+        return False
+    if isinstance(template_value, int):
+        return 0
+    if isinstance(template_value, float):
+        return 0.0
+    if isinstance(template_value, str):
+        return ""
+    if template_value is None:
+        return None
+    if isinstance(template_value, Mapping):
+        return {}
+    if isinstance(template_value, Sequence):
+        return []
+    return None
+
+
+def _clone_default(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, tuple):
+        return list(value)
+    return value
+
+
+def _normalize_mapping_with_template(
+    raw: Mapping[str, Any],
+    template: Mapping[str, Any],
+    explicit_defaults: Mapping[str, Any],
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        str(k): _neutral_default_for(v) for k, v in template.items()
+    }
+    for k, v in explicit_defaults.items():
+        out[str(k)] = _clone_default(v)
+    for k, v in raw.items():
+        key = str(k)
+        out[key] = dict(v) if isinstance(v, Mapping) else v
+
+    # Preserve mathematical consistency on omitted derived keys.
+    if "support_weight" in out and "support_weight" not in raw and "support" in raw:
+        support_val = max(0.0, _coerce_finite_float(out.get("support"), 1.0))
+        out["support_weight"] = 2.0 * (support_val / (support_val + 1.0))
+
+    if (
+        "unconditional_signal" in out
+        and "continuation_value" in out
+    ):
+        sig = _coerce_finite_float(out.get("unconditional_signal"), 0.0)
+        cont = _coerce_finite_float(out.get("continuation_value"), 0.0)
+        if "signal_lower" in out and "signal_lower" not in raw:
+            out["signal_lower"] = sig
+        if "signal_upper" in out and "signal_upper" not in raw:
+            out["signal_upper"] = sig
+        sig_lo = _coerce_finite_float(out.get("signal_lower"), sig)
+        sig_hi = _coerce_finite_float(out.get("signal_upper"), sig)
+        if "signal_width" in out and "signal_width" not in raw:
+            out["signal_width"] = max(0.0, sig_hi - sig_lo)
+
+        if "continuation_lower" in out and "continuation_lower" not in raw:
+            out["continuation_lower"] = cont
+        if "continuation_upper" in out and "continuation_upper" not in raw:
+            out["continuation_upper"] = cont
+        cont_lo = _coerce_finite_float(out.get("continuation_lower"), cont)
+        cont_hi = _coerce_finite_float(out.get("continuation_upper"), cont)
+        if "continuation_width" in out and "continuation_width" not in raw:
+            out["continuation_width"] = max(0.0, cont_hi - cont_lo)
+
+        if "credal_width" in out and "credal_width" not in raw:
+            sw = _coerce_finite_float(out.get("signal_width"), max(0.0, sig_hi - sig_lo))
+            cw = _coerce_finite_float(
+                out.get("continuation_width"), max(0.0, cont_hi - cont_lo)
+            )
+            out["credal_width"] = sw + cw
+        if "safety_value" in out and "safety_value" not in raw:
+            exp_risk = _coerce_finite_float(out.get("expected_risk"), 0.0)
+            is_term = bool(out.get("terminal_transition", False))
+            out["safety_value"] = -exp_risk - (1.0 if is_term else 0.0)
+        if "total_value" in out and "total_value" not in raw:
+            out["total_value"] = sig + cont
+
+    # Derived prior-predictive surprisal keys for observation payloads.
+    if (
+        "actor_prior" in out
+        and "label_likelihoods" in out
+        and (
+            ("expected_action_likelihood" in out and "expected_action_likelihood" not in raw)
+            or ("prior_plausibility" in out and "prior_plausibility" not in raw)
+            or ("prior_surprise" in out and "prior_surprise" not in raw)
+            or ("actor_frequency_excess" in out and "actor_frequency_excess" not in raw)
+        )
+    ):
+        actor_prior = out.get("actor_prior")
+        label_ll = out.get("label_likelihoods")
+        raw_labels = out.get("labels")
+        if isinstance(actor_prior, Mapping) and isinstance(label_ll, Mapping):
+            labels = (
+                [str(lbl) for lbl in raw_labels]
+                if isinstance(raw_labels, Sequence)
+                and not isinstance(raw_labels, (str, bytes))
+                and raw_labels
+                else [str(lbl) for lbl in label_ll]
+            )
+            prior_mass = sum(
+                max(0.0, _coerce_finite_float(actor_prior.get(lbl, 0.0), 0.0))
+                for lbl in labels
+            )
+            peak_ll = max(
+                (
+                    max(0.0, _coerce_finite_float(label_ll.get(lbl, 0.0), 0.0))
+                    for lbl in labels
+                    if _coerce_finite_float(actor_prior.get(lbl, 0.0), 0.0) > 1e-12
+                ),
+                default=0.0,
+            )
+            if peak_ll > 0.0 and prior_mass > 0.0:
+                exp_ll = (
+                    sum(
+                        max(0.0, _coerce_finite_float(actor_prior.get(lbl, 0.0), 0.0))
+                        * max(0.0, _coerce_finite_float(label_ll.get(lbl, 0.0), 0.0))
+                        for lbl in labels
+                    )
+                    / prior_mass
+                )
+                prior_plaus = max(0.0, min(1.0, exp_ll / max(peak_ll, 1e-12)))
+            else:
+                exp_ll = 0.0
+                prior_plaus = 1.0
+            prior_surp = max(0.0, min(1.0, 1.0 - prior_plaus))
+            if "expected_action_likelihood" in out and "expected_action_likelihood" not in raw:
+                out["expected_action_likelihood"] = float(exp_ll)
+            if "prior_plausibility" in out and "prior_plausibility" not in raw:
+                out["prior_plausibility"] = float(prior_plaus)
+            if "prior_surprise" in out and "prior_surprise" not in raw:
+                out["prior_surprise"] = float(prior_surp)
+            if "actor_frequency_excess" in out and "actor_frequency_excess" not in raw:
+                choice_count = int(_coerce_finite_float(out.get("choice_count"), 2.0))
+                actor_total = int(_coerce_finite_float(out.get("actor_total_actions"), 0.0))
+                actor_share = _coerce_finite_float(out.get("actor_action_share"), 0.0)
+                if choice_count >= 2 and actor_total > 0:
+                    exp_rate = (
+                        max(1e-3, min(1.0, exp_ll))
+                        if peak_ll <= 1.0
+                        else (1.0 / float(max(1, choice_count)))
+                    )
+                    out["actor_frequency_excess"] = float(actor_share - exp_rate)
+                else:
+                    out["actor_frequency_excess"] = 0.0
+
+    return out
+
+
 class SlotSpec(BaseModel):
     """Declarative contract for one evolvable genome slot."""
 
@@ -173,6 +339,8 @@ class SlotSpec(BaseModel):
     required_sequence_items: dict[str, frozenset[str]] = Field(default_factory=dict)
     bool_keys: frozenset[str] = Field(default_factory=frozenset)
     id_collection_keys: frozenset[str] = Field(default_factory=frozenset)
+    payload_defaults: dict[str, Any] = Field(default_factory=dict)
+    nested_sequence_defaults: dict[str, dict[str, Any]] = Field(default_factory=dict)
     contract_samples: tuple[dict[str, Any], ...] = ()
     contract_doc: str = ""
     seed_content: str = ""
@@ -191,12 +359,23 @@ class SlotSpec(BaseModel):
         "map_value_bounds",
         "sequence_choices",
         "required_sequence_items",
+        "payload_defaults",
         mode="before",
     )
     @classmethod
     def _coerce_mapping(cls, value: Any) -> Any:
         if isinstance(value, Mapping):
             return dict(value)
+        return value
+
+    @field_validator("nested_sequence_defaults", mode="before")
+    @classmethod
+    def _coerce_nested_defaults(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return {
+                str(k): dict(v) if isinstance(v, Mapping) else {}
+                for k, v in value.items()
+            }
         return value
 
     @field_validator("contract_samples", mode="before")
@@ -215,6 +394,45 @@ class SlotSpec(BaseModel):
     @property
     def is_python(self) -> bool:
         return self.kind == "python"
+
+    def normalize_payload(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """Backfills missing guaranteed contract keys without clobbering present keys."""
+        template: Mapping[str, Any] = (
+            self.contract_samples[0] if self.contract_samples else {}
+        )
+        out = _normalize_mapping_with_template(payload, template, self.payload_defaults)
+
+        seq_keys: set[str] = set(self.nested_sequence_defaults)
+        for key, tmpl_val in template.items():
+            if (
+                isinstance(tmpl_val, Sequence)
+                and not isinstance(tmpl_val, (str, bytes))
+                and tmpl_val
+                and isinstance(tmpl_val[0], Mapping)
+            ):
+                seq_keys.add(str(key))
+
+        for seq_key in seq_keys:
+            raw_seq = out.get(seq_key)
+            if not isinstance(raw_seq, Sequence) or isinstance(raw_seq, (str, bytes)):
+                continue
+            tmpl_seq = template.get(seq_key)
+            item_template: Mapping[str, Any] = (
+                tmpl_seq[0]
+                if isinstance(tmpl_seq, Sequence)
+                and not isinstance(tmpl_seq, (str, bytes))
+                and tmpl_seq
+                and isinstance(tmpl_seq[0], Mapping)
+                else {}
+            )
+            item_defaults = self.nested_sequence_defaults.get(seq_key, {})
+            out[seq_key] = [
+                _normalize_mapping_with_template(item, item_template, item_defaults)
+                if isinstance(item, Mapping)
+                else item
+                for item in raw_seq
+            ]
+        return out
 
 
 class GenomeSchema(BaseModel):

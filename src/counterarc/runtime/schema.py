@@ -524,6 +524,10 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
                 "mixture_decay": (0.0, 0.50),
             },
             map_value_bounds={"label_multipliers": (0.10, 10.0)},
+            payload_defaults={
+                "choice_count": 2,
+                "prior_plausibility": 1.0,
+            },
             contract_samples=_LIKELIHOOD_SAMPLES,
             contract_doc=LIKELIHOOD_CONTRACT_DOC,
             seed_content=LIKELIHOOD_MODULATOR_PY,
@@ -535,6 +539,13 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
             requires_communication=False,
             entrypoint="score_nonterminal_leaf",
             return_kind="float",
+            payload_defaults={
+                "confidence": 1.0,
+                "support": 1.0,
+                "support_weight": 1.0,
+                "branch_probability": 1.0,
+                "expected_info_gain": 0.0,
+            },
             contract_samples=_LEAF_SAMPLES,
             contract_doc=LEAF_CONTRACT_DOC,
             seed_content=LEAF_EVALUATOR_PY,
@@ -572,6 +583,12 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
             map_value_bounds={"priority_scores": (-1e9, 1e9)},
             bool_keys=frozenset({"protect_top_priority", "handles_voi"}),
             id_collection_keys=frozenset({"soft_veto_ids"}),
+            nested_sequence_defaults={
+                "actions": {
+                    "expected_confidence": 1.0,
+                    "expected_info_gain": 0.0,
+                }
+            },
             contract_samples=(_FRONTIER_SAMPLE,),
             contract_doc=FRONTIER_CONTRACT_DOC,
             seed_content=FRONTIER_POLICY_PY,
@@ -601,6 +618,14 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
             },
             int_bounds={"commitment_budget": (0, 4)},
             map_value_bounds={"goal_priority_scores": (-1e9, 1e9)},
+            payload_defaults={
+                "listener_reliability": 1.0,
+            },
+            nested_sequence_defaults={
+                "goals": {
+                    "undominated": True,
+                }
+            },
             contract_samples=(_DISCOURSE_SAMPLE,),
             contract_doc=DISCOURSE_CONTRACT_DOC,
             seed_content=DISCOURSE_POLICY_PY,
