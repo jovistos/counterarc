@@ -51,12 +51,8 @@ def _canonical_ast_dump(node: object) -> str:
     return repr(node)
 
 
-def normalized_python_ast_hash(source: str) -> str:
-    """Hash Python source modulo comments, formatting, and docstrings."""
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return hashlib.sha256(source.encode("utf-8")).hexdigest()
+def _strip_docstrings(tree: ast.AST) -> None:
+    """Strips leading module/function/class docstring expressions in-place."""
     for node in ast.walk(tree):
         if isinstance(
             node,
@@ -69,8 +65,35 @@ def normalized_python_ast_hash(source: str) -> str:
                 and isinstance(node.body[0].value.value, str)
             ):
                 node.body = node.body[1:] or [ast.Pass()]
+
+
+def normalized_python_ast_hash(source: str) -> str:
+    """Hash Python source modulo comments, formatting, and docstrings."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return hashlib.sha256(source.encode("utf-8")).hexdigest()
+    _strip_docstrings(tree)
     dumped = _canonical_ast_dump(tree)
     return hashlib.sha256(dumped.encode("utf-8")).hexdigest()
+
+
+def slot_references_key(source: str, key: str) -> bool:
+    """Returns True iff executable Python AST references string constant ``key``.
+
+    Comments and leading module/function/class docstrings are stripped before
+    inspection so prose mentions never trigger false positives.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    _strip_docstrings(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value == key:
+                return True
+    return False
 
 
 def infer_slot_kind(slot_name: str) -> SlotKind | None:
@@ -403,4 +426,5 @@ __all__ = [
     "canonical_slot_hash",
     "infer_slot_kind",
     "normalized_python_ast_hash",
+    "slot_references_key",
 ]

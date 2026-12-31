@@ -483,7 +483,7 @@ Core bypasses this slot for terminal actions/branches (folding their declared `t
 
 FRONTIER_CONTRACT_DOC = """Pure function `appraise_frontier(payload: Mapping) -> dict` (payload containers are read-only Mapping/Sequence views; use Sequence/Mapping checks rather than list/dict).
 Core removes catastrophic actions before calling this slot, always includes `continuation` as a Pareto axis, and applies the exact credal-interval dominance operator afterwards. Guaranteed keys: actions (Sequence[Mapping] with action_id, unconditional_signal, signal_lower, signal_upper, signal_width, public_exposure, ally_bonus, commitment_breaches, continuation_value, continuation_lower, continuation_upper, continuation_width, credal_width, safety_value, total_value, expected_risk, expected_confidence, expected_info_gain, terminal_transition, domain_features), focal_id, focal_entropy, public_entropy.
-Returns: credal_conservatism [0,1], dominance_epsilon [0,10], pareto_axes subset of signal/continuation/safety/exploration including continuation, terminal_safety_penalty [0,2], protect_top_priority bool, priority_scores dict, soft_veto_ids list."""
+Returns: credal_conservatism [0,1], dominance_epsilon [0,10], pareto_axes subset of signal/continuation/safety/exploration including continuation, terminal_safety_penalty [0,2], protect_top_priority bool, priority_scores dict, soft_veto_ids list, optional handles_voi bool (overrides automatic VoI tie-breaker detection)."""
 
 DISCOURSE_CONTRACT_DOC = """Pure function `appraise_discourse(payload: Mapping) -> dict` (payload containers are read-only Mapping/Sequence views; use Sequence/Mapping checks rather than list/dict).
 Core supplies focal_audience_divergence [0,1], focal_entropy [0,1], audience_entropy [0,1], listener_breach_rate [0,1], speaker_id, channel_id, channel_scope, recipients (Sequence[str]), listener_reliability [0,1], undominated_action_count (int), top_action_credal_width (float), domain_context (Mapping), and goals (Sequence[Mapping] with goal_id, undominated, focal_utility, public_plausibility, persuasion_utility, expected_audience_shift, identification_delta). On bilateral group channels listener_breach_rate and listener_reliability describe only the channel recipients.
@@ -553,6 +553,7 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
                     "pareto_axes",
                     "terminal_safety_penalty",
                     "protect_top_priority",
+                    "handles_voi",
                     "priority_scores",
                     "soft_veto_ids",
                 }
@@ -569,7 +570,7 @@ DEFAULT_COGNITIVE_SCHEMA = GenomeSchema(
                 "pareto_axes": frozenset({"continuation"}),
             },
             map_value_bounds={"priority_scores": (-1e9, 1e9)},
-            bool_keys=frozenset({"protect_top_priority"}),
+            bool_keys=frozenset({"protect_top_priority", "handles_voi"}),
             id_collection_keys=frozenset({"soft_veto_ids"}),
             contract_samples=(_FRONTIER_SAMPLE,),
             contract_doc=FRONTIER_CONTRACT_DOC,
