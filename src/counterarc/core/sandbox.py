@@ -497,6 +497,17 @@ def num(mapping: Any, key: Any, default: Any = 0.0) -> float:
     return safe_float(mapping.get(key, default), default)
 
 
+def bounded_num(
+    mapping: Any,
+    key: Any,
+    lo: Any,
+    hi: Any,
+    default: Any = 0.0,
+) -> float:
+    """Reads one finite float from a mapping (with fallback) clamped into ``[lo, hi]``."""
+    return clamp(num(mapping, key, default), lo, hi)
+
+
 def saturate(value: Any, scale: Any = 1.0) -> float:
     """Non-negative saturating transform ``v / (v + s)`` in ``[0.0, 1.0)``."""
     s = max(1e-9, safe_float(scale, 1.0))
@@ -546,14 +557,38 @@ _MATH_PRELUDE: Mapping[str, Any] = {
     "safe_float": safe_float,
     "clamp": clamp,
     "num": num,
+    "bounded_num": bounded_num,
     "saturate": saturate,
     "signed_saturate": signed_saturate,
     "lerp": lerp,
+    "Mapping": Mapping,
+    "Sequence": Sequence,
 }
 
 
 def _ca_aug_sub(container: Any, key: Any, op_fn: Any, rhs: Any) -> None:
     container[key] = op_fn(container[key], rhs)
+
+
+def _normalize_isinstance_classinfo(classinfo: Any) -> Any:
+    if classinfo is dict:
+        return (dict, Mapping)
+    if classinfo is list:
+        return (list, tuple)
+    if classinfo is set:
+        return (set, frozenset)
+    if isinstance(classinfo, tuple):
+        return tuple(_normalize_isinstance_classinfo(item) for item in classinfo)
+    if _typing_mod.get_origin(classinfo) in (_typing_mod.Union, _types_mod.UnionType):
+        return tuple(
+            _normalize_isinstance_classinfo(item)
+            for item in _typing_mod.get_args(classinfo)
+        )
+    return classinfo
+
+
+def _sandbox_isinstance(obj: Any, classinfo: Any) -> bool:
+    return builtins.isinstance(obj, _normalize_isinstance_classinfo(classinfo))
 
 
 def _safe_builtins() -> dict[str, Any]:
@@ -563,6 +598,7 @@ def _safe_builtins() -> dict[str, Any]:
         if name in builtins.__dict__
     }
     result["__import__"] = _restricted_import
+    result["isinstance"] = _sandbox_isinstance
     result["pow"] = _safe_pow
     result["_ca_tick"] = _ca_tick
     result["_ca_iter"] = _ca_iter
@@ -1739,6 +1775,7 @@ __all__ = [
     "SandboxValidator",
     "SandboxViolation",
     "SandboxedSlotRunner",
+    "bounded_num",
     "clamp",
     "extract_slot_params",
     "lerp",
