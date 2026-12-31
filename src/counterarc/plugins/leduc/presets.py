@@ -8,7 +8,8 @@
 
 Enumerates all 240 canonical 2-player deals ``(p0_card, p1_card, public_card,
 small_blind_player)`` from the 6-card Leduc deck and partitions them into
-strictly disjoint ``train``, ``val``, and ``holdout`` splits.
+strictly disjoint ``train``, ``val``, and ``holdout`` splits backed by
+:class:`counterarc.core.presets.PresetDeckSpec`.
 """
 
 from __future__ import annotations
@@ -16,8 +17,11 @@ from __future__ import annotations
 import itertools
 import json
 import random
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+from counterarc.core.presets import PresetDeckSpec, load_deck
 
 from .engine import LEDUC_DECK_CODES, Card
 
@@ -235,6 +239,41 @@ def split_deck(split: str, *, seed: int = 0) -> list[dict[str, Any]]:
     return [dict(item, hands=list(item["hands"])) for item in decks[key]]
 
 
+def validate_preset_entry(
+    entry: Mapping[str, Any], *, default_seed: int = 0
+) -> dict[str, Any]:
+    """Validates and normalizes one Leduc JSON preset object."""
+    raw_hands = entry.get("hands")
+    hands = (
+        [Card.from_index(str(c)).get_index() for c in raw_hands]
+        if isinstance(raw_hands, list)
+        else None
+    )
+    if hands is not None and len(hands) != 2:
+        raise LeducPresetError("Leduc preset must specify 2 hands")
+    raw_pub = entry.get("public_card")
+    pub = Card.from_index(str(raw_pub)).get_index() if raw_pub is not None else None
+    sb_default = int(entry.get("small_blind", 1))
+    bb_default = int(entry.get("big_blind", 2 * sb_default))
+    return {
+        "variant": str(entry.get("variant", "standard")),
+        "num_players": 2,
+        "small_blind": sb_default,
+        "big_blind": bb_default,
+        "raise_amount": int(entry.get("raise_amount", bb_default)),
+        "allowed_raise_num": int(entry.get("allowed_raise_num", 2)),
+        "table_talk": bool(entry.get("table_talk", False)),
+        "hands": hands,
+        "public_card": pub,
+        "small_blind_player": (
+            int(entry["small_blind_player"])
+            if entry.get("small_blind_player") is not None
+            else None
+        ),
+        "seed": int(entry.get("seed", default_seed)),
+    }
+
+
 def load_preset_file(path: str | Path) -> list[dict[str, Any]]:
     """Loads Leduc Hold'em presets from a JSON file."""
     target = Path(path)
@@ -249,45 +288,49 @@ def load_preset_file(path: str | Path) -> list[dict[str, Any]]:
         raise LeducPresetError(f"Unsupported Leduc preset file format in {target}")
     presets: list[dict[str, Any]] = []
     for index, entry in enumerate(items):
-        if not isinstance(entry, dict):
+        if not isinstance(entry, Mapping):
             raise LeducPresetError(f"Preset #{index} must be a JSON object")
-        raw_hands = entry.get("hands")
-        hands = (
-            [Card.from_index(str(c)).get_index() for c in raw_hands]
-            if isinstance(raw_hands, list)
-            else None
-        )
-        if hands is not None and len(hands) != 2:
-            raise LeducPresetError(f"Preset #{index} must specify 2 hands")
-        raw_pub = entry.get("public_card")
-        pub = Card.from_index(str(raw_pub)).get_index() if raw_pub is not None else None
-        sb_default = int(entry.get("small_blind", 1))
-        bb_default = int(entry.get("big_blind", 2 * sb_default))
-        presets.append(
-            {
-                "variant": str(entry.get("variant", "standard")),
-                "num_players": 2,
-                "small_blind": sb_default,
-                "big_blind": bb_default,
-                "raise_amount": int(entry.get("raise_amount", bb_default)),
-                "allowed_raise_num": int(entry.get("allowed_raise_num", 2)),
-                "table_talk": bool(entry.get("table_talk", False)),
-                "hands": hands,
-                "public_card": pub,
-                "small_blind_player": (
-                    int(entry["small_blind_player"])
-                    if entry.get("small_blind_player") is not None
-                    else None
-                ),
-                "seed": int(entry.get("seed", index)),
-            }
-        )
+        presets.append(validate_preset_entry(entry, default_seed=index))
     return presets
+
+
+def _load_variant_deck(
+    variant: str, count: int | None, seed: int
+) -> list[dict[str, Any]]:
+    effective = int(count) if count else 2
+    return generate_presets(effective, variant=variant, seed=seed)
+
+
+LEDUC_PRESET_SPEC = PresetDeckSpec(
+    env_name="leduc",
+    split_loaders={
+        "train": lambda seed: split_deck("train", seed=seed),
+        "val": lambda seed: split_deck("val", seed=seed),
+        "holdout": lambda seed: split_deck("holdout", seed=seed),
+        "stratified_24": lambda seed: split_deck("stratified_24", seed=seed),
+        "full_240": lambda seed: split_deck("full_240", seed=seed),
+    },
+    variant_names=frozenset(VARIANT_NAMES),
+    variant_loader=_load_variant_deck,
+    default_loader=lambda count, seed: generate_presets(count, variant="standard", seed=seed),
+    validate_entry=validate_preset_entry,
+)
+
+
+def load_leduc_deck(
+    name_or_path: str,
+    *,
+    count: int | None = None,
+    seed: int = 0,
+) -> list[dict[str, Any]]:
+    """Loads any Leduc split, variant, or JSON deck via :func:`core.presets.load_deck`."""
+    return load_deck(LEDUC_PRESET_SPEC, name_or_path, count=count, seed=seed)
 
 
 __all__ = [
     "ALL_CANONICAL_DEALS",
     "FULL_240_DECK",
+    "LEDUC_PRESET_SPEC",
     "LEDUC_VARIANTS",
     "SPLIT_DECKS",
     "SPLIT_NAMES",
@@ -297,7 +340,9 @@ __all__ = [
     "LeducPresetError",
     "build_split_decks",
     "generate_presets",
+    "load_leduc_deck",
     "load_preset_file",
     "resolve_variant",
     "split_deck",
+    "validate_preset_entry",
 ]

@@ -1,8 +1,7 @@
 """Single-file GEPA adapter and optional evolution backend.
 
 This is the only module in CounterArc that imports ``gepa``.  All other layers
-speak the zero-dependency ``EvolutionBackend`` protocol.  Upgrading upstream
-GEPA therefore requires changes here and nowhere else.
+speak the zero-dependency ``EvolutionBackend`` protocol.
 """
 
 from __future__ import annotations
@@ -12,17 +11,16 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
-from counterarc.archive.proposer import MetaHarnessProposer
 from counterarc.archive.store import TraceArchive
-from counterarc.core.genome_schema import (
-    DEFAULT_COGNITIVE_SCHEMA,
-    GENOME_SLOT_NAMES,
+from counterarc.core.genome import (
     GenomeSchema,
     HarnessGenome,
+    SlotRole,
     SlotSpec,
 )
+from counterarc.core.ports import GenomeProposer
 from counterarc.core.sandbox import SandboxValidator
 from counterarc.optimizers.local_pareto import pareto_front
 from counterarc.optimizers.protocol import (
@@ -35,6 +33,20 @@ from counterarc.optimizers.protocol import (
     ScenarioResult,
     evaluate_batch_feasibility,
 )
+
+
+@runtime_checkable
+class _GepaEvalBatchLike(Protocol):
+    trajectories: Sequence[Any] | None
+
+
+@runtime_checkable
+class _GepaOptimizeResultLike(Protocol):
+    candidates: Sequence[Any]
+    val_aggregate_scores: Sequence[float]
+    parents: Sequence[Any]
+    val_aggregate_subscores: Sequence[Any] | None
+    total_metric_calls: int | None
 
 
 class _FileLogger:
@@ -88,6 +100,7 @@ def _genome_from_candidate(
     candidate: Mapping[str, Any],
     *,
     base_slots: Mapping[str, str] | None = None,
+    slot_order: Sequence[str] = (),
     genome_id: str | None = None,
     generation: int = 0,
 ) -> HarnessGenome:
@@ -96,14 +109,14 @@ def _genome_from_candidate(
         merged[str(slot)] = str(text)
     slots = {
         str(slot): str(merged.get(slot, ""))
-        for slot in GENOME_SLOT_NAMES
+        for slot in slot_order
         if slot in merged
     }
     for slot, text in merged.items():
         if str(slot) not in slots:
             slots[str(slot)] = str(text)
-    clean_id = genome_id or "gepa-" + hashlib.sha1(
-        "".join(f"{key}:{value}" for key, value in sorted(slots.items())).encode()
+    clean_id = genome_id or "gepa-" + hashlib.sha256(
+        "".join(f"{key}:{value}" for key, value in sorted(slots.items())).encode("utf-8")
     ).hexdigest()[:12]
     return HarnessGenome(
         genome_id=clean_id,
@@ -113,14 +126,24 @@ def _genome_from_candidate(
     )
 
 
-_INTERLEAVED_SLOT_ORDER: tuple[str, ...] = (
-    "discourse_policy.py",
-    "strategic_playbook.md",
-    "likelihood_modulator.py",
-    "persuasion_framer.md",
-    "frontier_policy.py",
-    "leaf_evaluator.py",
+_INTERLEAVED_ROLE_ORDER: tuple[SlotRole, ...] = (
+    SlotRole.DISCOURSE_POLICY,
+    SlotRole.STRATEGIC_PLAYBOOK,
+    SlotRole.BELIEF_MODULATOR,
+    SlotRole.PERSUASION_FRAMER,
+    SlotRole.FRONTIER_POLICY,
+    SlotRole.LEAF_EVALUATOR,
 )
+
+
+def _deterministic_iteration_index(raw_id: Any) -> int:
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        return abs(raw_id) % 10_000
+    text = str(raw_id).strip()
+    if text.isdigit():
+        return int(text) % 10_000
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % 10_000
 
 
 class GepaEvolutionBackend:
@@ -128,12 +151,12 @@ class GepaEvolutionBackend:
 
     def __init__(
         self,
-        proposer: MetaHarnessProposer,
+        proposer: GenomeProposer,
         *,
+        schema: GenomeSchema,
         archive: TraceArchive | None = None,
         evaluate: EvaluationFn | None = None,
         sandbox: SandboxValidator | None = None,
-        schema: GenomeSchema = DEFAULT_COGNITIVE_SCHEMA,
         max_metric_calls: int | None = None,
     ) -> None:
         self.proposer = proposer
@@ -146,7 +169,10 @@ class GepaEvolutionBackend:
         self._base_slots: Mapping[str, str] = {}
         self._generation_counter = 0
         self._archive_index = 0
-        self._feasibility_by_genome_id: dict[str, dict[str, Any]] = {}
+        # Keyed strictly by canonical ``genome.genome_hash`` so feasibility matches
+        # between ``evaluate()`` and ``_records_from_gepa_result()`` regardless of
+        # GEPA's transient candidate IDs.
+        self._feasibility_by_genome_hash: dict[str, dict[str, Any]] = {}
         if archive is not None:
             indices: list[int] = []
             for row in archive.ledger():
@@ -156,17 +182,26 @@ class GepaEvolutionBackend:
                     continue
             self._archive_index = max(indices) + 1 if indices else 0
 
+    def _interleaved_slot_order(self) -> tuple[str, ...]:
+        ordered: list[str] = []
+        for role in _INTERLEAVED_ROLE_ORDER:
+            if not self.schema.has_role(role):
+                continue
+            spec = self.schema.slot_for_role(role)
+            if spec.name not in ordered:
+                ordered.append(spec.name)
+        for name in self.schema.slot_names():
+            if name not in ordered:
+                ordered.append(name)
+        return tuple(ordered)
+
     # -- Adapter: evaluate ---------------------------------------------
     def _invalid_batch(self, batch: Sequence[Any], errors: Sequence[str]) -> Any:
         cls = _evaluation_batch_type()
         outputs = [{"error": "; ".join(errors)} for _ in batch]
         scores = [0.0 for _ in batch]
         trajectories = [
-            {
-                "error": "; ".join(errors),
-                "reflective_cases": [],
-            }
-            for _ in batch
+            {"error": "; ".join(errors), "reflective_cases": []} for _ in batch
         ]
         return cls(
             outputs=outputs,
@@ -180,11 +215,11 @@ class GepaEvolutionBackend:
         errors: list[str] = []
         for slot, text in candidate.items():
             slot_name = str(slot)
-            if not slot_name.endswith(".py"):
-                continue
             if slot_name not in self.schema.slots:
                 continue
             spec: SlotSpec = self.schema.slot(slot_name)
+            if not spec.is_python:
+                continue
             validation = self.sandbox.validate_runtime(spec, str(text))
             if not validation.ok:
                 errors.extend(f"{slot_name}: {error}" for error in validation.errors)
@@ -197,27 +232,42 @@ class GepaEvolutionBackend:
         capture_traces: bool = False,
     ) -> Any:
         cls = _evaluation_batch_type()
-        errors = self._validate_candidate(candidate)
-        if errors:
-            return self._invalid_batch(batch, errors)
-        if self.evaluate_fn is None:
-            return self._invalid_batch(
-                batch, ["no evaluation callback configured on GepaEvolutionBackend"]
-            )
         generation = self._generation_counter
         self._generation_counter += 1
         genome = _genome_from_candidate(
             candidate,
             base_slots=self._base_slots,
+            slot_order=self.schema.slot_names(),
             generation=generation,
         )
+        errors = self._validate_candidate(candidate)
+        if errors:
+            self._feasibility_by_genome_hash[genome.genome_hash] = {
+                "feasible": False,
+                "total_violation": 1.0,
+                "violations": {"validation_failed": 1.0},
+            }
+            return self._invalid_batch(batch, errors)
+        if self.evaluate_fn is None:
+            self._feasibility_by_genome_hash[genome.genome_hash] = {
+                "feasible": False,
+                "total_violation": 1.0,
+                "violations": {"evaluation_error": 1.0},
+            }
+            return self._invalid_batch(
+                batch, ["no evaluation callback configured on GepaEvolutionBackend"]
+            )
         try:
             evaluated = self.evaluate_fn(genome, batch)
         except Exception as exc:  # noqa: BLE001 - per-example failures score zero
+            self._feasibility_by_genome_hash[genome.genome_hash] = {
+                "feasible": False,
+                "total_violation": 1.0,
+                "violations": {"evaluation_error": 1.0},
+            }
             return self._invalid_batch(batch, [f"{type(exc).__name__}: {exc}"])
         scenarios = list(evaluated.scenarios)
         if len(scenarios) != len(batch):
-            # Align conservatively; GEPA requires one output/score per input.
             scenarios = scenarios[: len(batch)]
             while len(scenarios) < len(batch):
                 scenarios.append(
@@ -227,7 +277,7 @@ class GepaEvolutionBackend:
                         objectives={},
                     )
                 )
-        outputs = [scenario.to_dict() for scenario in scenarios]
+        outputs = [scenario.model_dump() for scenario in scenarios]
         scores = [float(scenario.score) for scenario in scenarios]
         objective_scores = [dict(scenario.objectives) for scenario in scenarios]
         trajectories: list[dict[str, Any]] | None = None
@@ -235,13 +285,17 @@ class GepaEvolutionBackend:
             trajectories = [
                 {
                     "genome_id": genome.genome_id,
-                    "scenario": scenario.to_dict(),
-                    "reflective_cases": [case.to_dict() for case in scenario.reflective_cases],
+                    "scenario": scenario.model_dump(),
+                    "reflective_cases": [
+                        case.model_dump() for case in scenario.reflective_cases
+                    ],
                     "score": float(scenario.score),
                 }
                 for scenario in scenarios
             ]
-        self._write_archive(evaluated, genome, generation)
+        self._record_evaluation(
+            evaluated, genome, generation, capture_traces=capture_traces
+        )
         return cls(
             outputs=outputs,
             scores=scores,
@@ -250,27 +304,14 @@ class GepaEvolutionBackend:
             num_metric_calls=len(scenarios),
         )
 
-    def _write_archive(
-        self, evaluated: BatchEvalResult, genome: HarnessGenome, generation: int
+    def _record_evaluation(
+        self,
+        evaluated: BatchEvalResult,
+        genome: HarnessGenome,
+        generation: int,
+        *,
+        capture_traces: bool = False,
     ) -> None:
-        if self.archive is None:
-            return
-        # Log per-call minibatch evaluations separately in eval_calls.jsonl so
-        # noisy 2-deal minibatches do not pollute TraceArchive/ledger.jsonl.
-        try:
-            eval_log = Path(self.archive.root) / "eval_calls.jsonl"
-            eval_log.parent.mkdir(parents=True, exist_ok=True)
-            entry = {
-                "generation": int(generation),
-                "genome_id": genome.genome_id,
-                "num_scenarios": len(evaluated.scenarios),
-                "primary_score": float(evaluated.primary_score),
-                "objectives": dict(evaluated.aggregate_objectives),
-            }
-            with eval_log.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, sort_keys=True) + "\n")
-        except OSError:
-            pass
         allow_stub_fb = bool(
             self._config.metadata.get("allow_stub_speech_fallback", False)
             if self._config is not None
@@ -279,15 +320,40 @@ class GepaEvolutionBackend:
         feasibility = evaluate_batch_feasibility(
             evaluated, allow_stub_speech_fallback=allow_stub_fb
         )
-        self._feasibility_by_genome_id[genome.genome_id] = feasibility.as_dict()
-        # Never write 2-deal minibatches to TraceArchive/ledger.jsonl even when
-        # val_scenarios is omitted (in which case val defaults to trainset).
         val_size = (
             len(self._config.val_scenarios or self._config.scenarios)
             if self._config is not None
             else 0
         )
-        if val_size > 0 and len(evaluated.scenarios) < val_size:
+        is_full_val_eval = (not capture_traces) and (
+            val_size <= 0 or len(evaluated.scenarios) >= val_size
+        )
+        # Record feasibility keyed by canonical genome_hash only on full valset
+        # evaluations so trainset reflection minibatches never overwrite valset
+        # feasibility (holds even when archive is None).
+        if is_full_val_eval:
+            self._feasibility_by_genome_hash[genome.genome_hash] = (
+                feasibility.model_dump()
+            )
+        if self.archive is None:
+            return
+        try:
+            eval_log = Path(self.archive.root) / "eval_calls.jsonl"
+            eval_log.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "generation": int(generation),
+                "genome_id": genome.genome_id,
+                "genome_hash": genome.genome_hash,
+                "num_scenarios": len(evaluated.scenarios),
+                "primary_score": float(evaluated.primary_score),
+                "objectives": dict(evaluated.aggregate_objectives),
+                "feasible": bool(feasibility.feasible),
+            }
+            with eval_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, sort_keys=True) + "\n")
+        except OSError:
+            pass
+        if not is_full_val_eval:
             return
         objectives = dict(evaluated.aggregate_objectives)
         if not objectives:
@@ -305,7 +371,7 @@ class GepaEvolutionBackend:
                 metadata={
                     "backend": "gepa",
                     "feasible": bool(feasibility.feasible),
-                    "feasibility": feasibility.as_dict(),
+                    "feasibility": feasibility.model_dump(),
                     **dict(evaluated.metadata),
                 },
                 overwrite=False,
@@ -323,15 +389,21 @@ class GepaEvolutionBackend:
     ) -> Mapping[str, Sequence[Mapping[str, Any]]]:
         grouped: dict[str, list[dict[str, Any]]] = {}
         all_cases: list[dict[str, Any]] = []
-        trajectories = eval_batch.trajectories if hasattr(eval_batch, "trajectories") else []
-        for trajectory in trajectories:
+        raw_trajectories = (
+            eval_batch.trajectories
+            if isinstance(eval_batch, _GepaEvalBatchLike)
+            else None
+        )
+        for trajectory in raw_trajectories or ():
             if not isinstance(trajectory, Mapping):
                 continue
             for raw in trajectory.get("reflective_cases", ()) or ():
                 if not isinstance(raw, Mapping):
                     continue
                 item = dict(raw)
-                slot = str(item.get("target_slot", ""))
+                case_obj = ReflectiveCase.model_validate(item)
+                slot = case_obj.resolved_slot(self.schema)
+                item["target_slot"] = slot
                 grouped.setdefault(slot, []).append(item)
                 all_cases.append(item)
         all_cases.sort(key=lambda item: -float(item.get("severity", 0.0)))
@@ -344,8 +416,6 @@ class GepaEvolutionBackend:
                     for item in all_cases[:4]
                 ]
             if not cases:
-                # Ensure the reflective proposer always sees the component and
-                # why no targeted trace was available.
                 records = [
                     {
                         "Inputs": {"component": str(component)},
@@ -385,8 +455,7 @@ class GepaEvolutionBackend:
             for index, record in enumerate(reflective_dataset.get(str(component), ())):
                 raw = record.get("case") if isinstance(record, Mapping) else None
                 if isinstance(raw, Mapping):
-                    case = ReflectiveCase.from_dict(raw)
-                    cases.append(case)
+                    cases.append(ReflectiveCase.model_validate(raw))
                 else:
                     feedback = (
                         str(record.get("Feedback", ""))
@@ -411,20 +480,24 @@ class GepaEvolutionBackend:
         *,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, str]:
-        genome = _genome_from_candidate(candidate, base_slots=self._base_slots)
+        genome = _genome_from_candidate(
+            candidate,
+            base_slots=self._base_slots,
+            slot_order=self.schema.slot_names(),
+        )
         cases = self._cases_from_dataset(reflective_dataset, components_to_update)
         generation = 0
         if metadata and "iteration_id" in metadata:
-            generation = abs(hash(str(metadata["iteration_id"]))) % 10_000
-        return dict(
-            self.proposer.propose(
-                genome=genome,
-                cases=cases,
-                target_slots=tuple(str(component) for component in components_to_update),
-                generation=generation,
-                metadata=metadata,
-            )
+            generation = _deterministic_iteration_index(metadata["iteration_id"])
+        batch = self.proposer.propose(
+            genome,
+            cases=cases,
+            target_slots=tuple(str(component) for component in components_to_update),
+            generation=generation,
+            metadata=metadata,
+            archive=self.archive,
         )
+        return dict(batch.updates)
 
     # -- Evolution backend ---------------------------------------------
     def optimize(
@@ -448,7 +521,9 @@ class GepaEvolutionBackend:
             if slot in initial_genome.slots
         ) or tuple(initial_genome.slots.keys())
         active_set = set(raw_active_slots)
-        interleaved = [slot for slot in _INTERLEAVED_SLOT_ORDER if slot in active_set]
+        interleaved = [
+            slot for slot in self._interleaved_slot_order() if slot in active_set
+        ]
         interleaved.extend(
             slot for slot in raw_active_slots if slot not in interleaved
         )
@@ -471,7 +546,6 @@ class GepaEvolutionBackend:
         }
         logger = None
         if config.archive_root:
-            # Redirect GEPA's logger so CLI JSON on stdout stays parseable.
             run_dir = Path(config.archive_root).parent / "gepa_state"
             optimize_kwargs["run_dir"] = str(run_dir)
             logger = _FileLogger(run_dir / "counterarc_gepa.log")
@@ -483,6 +557,11 @@ class GepaEvolutionBackend:
                 logger.close()
         records = self._records_from_gepa_result(result, initial_genome, config)
         frontier = pareto_front(records) if records else ()
+        total_calls = (
+            result.total_metric_calls
+            if isinstance(result, _GepaOptimizeResultLike)
+            else None
+        )
         return OptimizationResult(
             initial_genome=initial_genome,
             pareto_front=frontier,
@@ -491,11 +570,7 @@ class GepaEvolutionBackend:
             archive_root=str(self.archive.root) if self.archive is not None else None,
             metadata={
                 "backend": "gepa",
-                "total_metric_calls": (
-                    result.total_metric_calls
-                    if hasattr(result, "total_metric_calls")
-                    else None
-                ),
+                "total_metric_calls": total_calls,
                 "num_candidates": len(records),
             },
         )
@@ -506,28 +581,29 @@ class GepaEvolutionBackend:
         initial_genome: HarnessGenome,
         config: OptimizationConfig,
     ) -> list[CandidateRecord]:
-        candidates = list(
-            (result.candidates if hasattr(result, "candidates") else ()) or ()
-        )
+        if isinstance(result, _GepaOptimizeResultLike):
+            candidates = list(result.candidates or ())
+            scores = list(result.val_aggregate_scores or ())
+            parents = list(result.parents or ())
+            subscores = result.val_aggregate_subscores
+        elif isinstance(result, Mapping):
+            candidates = list(result.get("candidates") or ())
+            scores = list(result.get("val_aggregate_scores") or ())
+            parents = list(result.get("parents") or ())
+            subscores = result.get("val_aggregate_subscores")
+        else:
+            candidates = list(result.candidates or ())
+            scores = list(result.val_aggregate_scores or ())
+            parents = list(result.parents or ())
+            subscores = result.val_aggregate_subscores
         if not candidates:
             return []
-        scores = list(
-            (result.val_aggregate_scores if hasattr(result, "val_aggregate_scores") else ())
-            or ()
-        )
-        parents = list(
-            (result.parents if hasattr(result, "parents") else ()) or ()
-        )
-        subscores = (
-            result.val_aggregate_subscores
-            if hasattr(result, "val_aggregate_subscores")
-            else None
-        )
         records: list[CandidateRecord] = []
         for index, candidate in enumerate(candidates):
             genome = _genome_from_candidate(
                 dict(candidate) if isinstance(candidate, Mapping) else {},
                 base_slots=initial_genome.slots,
+                slot_order=self.schema.slot_names(),
                 genome_id=f"gepa-cand-{index:03d}",
                 generation=index,
             )
@@ -547,8 +623,13 @@ class GepaEvolutionBackend:
                     for parent in raw_parents
                     if isinstance(parent, int)
                 )
-            feas_info = self._feasibility_by_genome_id.get(
-                genome.genome_id, {"feasible": True, "total_violation": 0.0, "violations": {}}
+            feas_info = self._feasibility_by_genome_hash.get(
+                genome.genome_hash,
+                {
+                    "feasible": False,
+                    "total_violation": 1.0,
+                    "violations": {"missing_val_evaluation": 1.0},
+                },
             )
             records.append(
                 CandidateRecord(
@@ -560,12 +641,12 @@ class GepaEvolutionBackend:
                     parent_ids=parent_ids,
                     metadata={
                         "backend": "gepa",
-                        "feasible": bool(feas_info.get("feasible", True)),
+                        "feasible": bool(feas_info.get("feasible", False)),
                         "feasibility": feas_info,
                     },
                 )
             )
-        _ = initial_genome, config
+        _ = config
         return records
 
 

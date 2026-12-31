@@ -4,10 +4,9 @@ The live providers delegate to ``canonarc.extractors.OpenAICompatibleExtractor``
 so CounterArc does not duplicate HTTP, retry, or usage-accounting logic.  The
 ``stub`` provider is deterministic and is the default for CI.
 
-Stage tags and per-deal :class:`InferenceSession` bindings live in
-``contextvars``, so a single client can be shared by worker threads while each
-deal keeps an exact, isolated token/call/latency ledger.  Aggregate usage is
-protected by a lock.
+Stage tags, per-deal :class:`InferenceSession` bindings, and scoped temperature
+overrides live in ``contextvars``, so a single client can be shared by worker
+threads while each deal keeps an exact, isolated token/call/latency ledger.
 """
 
 from __future__ import annotations
@@ -17,10 +16,11 @@ import json
 import os
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 import numpy as np
 from canonarc.embedders import OllamaEmbedder, OpenAICompatibleEmbedder
@@ -46,6 +46,9 @@ _stage_var: contextvars.ContextVar[str] = contextvars.ContextVar(
 )
 _session_var: contextvars.ContextVar[InferenceSession | None] = contextvars.ContextVar(
     "counterarc_llm_session", default=None
+)
+_temp_override_var: contextvars.ContextVar[tuple[float | None, bool]] = contextvars.ContextVar(
+    "counterarc_llm_temp_override", default=(None, False)
 )
 
 
@@ -151,7 +154,7 @@ class LLMClient:
                 "deepseek, gemini, lmstudio, openai, stub."
             )
         self.provider: Provider = normalized
-        self.temperature = float(temperature)
+        self._base_temperature = float(temperature)
         self.max_tokens = max_tokens
         self.reasoning_effort = reasoning_effort
         self.stub_responder = stub_responder
@@ -174,7 +177,7 @@ class LLMClient:
                 model=model,
                 api_key=api_key,
                 base_url=base_url,
-                temperature=self.temperature,
+                temperature=self._base_temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
@@ -185,7 +188,7 @@ class LLMClient:
                 model=model,
                 api_key=api_key,
                 base_url=base_url,
-                temperature=self.temperature,
+                temperature=self._base_temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
@@ -196,7 +199,7 @@ class LLMClient:
                 model=model,
                 api_key=api_key,
                 base_url=base_url,
-                temperature=self.temperature,
+                temperature=self._base_temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
                 dotenv_path=dotenv_path,
@@ -214,13 +217,24 @@ class LLMClient:
                 model=model or "gpt-4o-mini",
                 api_key=resolved_key,
                 base_url=resolved_url,
-                temperature=self.temperature,
+                temperature=self._base_temperature,
                 max_tokens=max_tokens,
                 timeout=timeout,
                 **effort_kwargs,
             )
         self.model = self._extractor.model
         self.reasoning_effort = self._extractor.reasoning_effort
+
+    @property
+    def temperature(self) -> float:
+        override_temp, _force = _temp_override_var.get()
+        if override_temp is not None:
+            return override_temp
+        return self._base_temperature
+
+    @temperature.setter
+    def temperature(self, value: float) -> None:
+        self._base_temperature = float(value)
 
     @property
     def is_stub(self) -> bool:
@@ -258,6 +272,26 @@ class LLMClient:
             yield active
         finally:
             _session_var.reset(token)
+
+    @contextmanager
+    def override_temperature(
+        self, temperature: float, *, force: bool = False
+    ) -> Iterator[LLMClient]:
+        """Thread-safe scoped temperature override; ``force=True`` overrides call-site args."""
+        token = _temp_override_var.set((float(temperature), bool(force)))
+        try:
+            yield self
+        finally:
+            _temp_override_var.reset(token)
+
+    def resolve_temperature(self, call_temperature: float | None = None) -> float:
+        """Resolves the effective temperature under any active scoped override."""
+        override_temp, force_override = _temp_override_var.get()
+        if override_temp is not None and (force_override or call_temperature is None):
+            return override_temp
+        if call_temperature is not None:
+            return float(call_temperature)
+        return self._base_temperature
 
     def current_session(self) -> InferenceSession | None:
         return _session_var.get()
@@ -300,6 +334,7 @@ class LLMClient:
                     f"ComputeBudget token limit exhausted "
                     f"({active.budget.total_tokens}/{active.budget.max_tokens})."
                 )
+        resolved_temp = self.resolve_temperature(temperature)
         if self._extractor is None:
             started = time.perf_counter()
             if self.stub_responder is not None:
@@ -324,7 +359,7 @@ class LLMClient:
             prompt,
             system_prompt=system_prompt,
             max_tokens=effective_max_tokens,
-            temperature=self.temperature if temperature is None else temperature,
+            temperature=resolved_temp,
         )
         self._account(usage)
         return content, usage
@@ -336,34 +371,64 @@ def _copy_usage(usage: TokenUsage) -> TokenUsage:
 
 def build_llm_client(provider: str = "stub", **kwargs: Any) -> LLMClient:
     """Convenience constructor used by the CLI and tests."""
-
     return LLMClient(provider, **kwargs)
 
 
-class CachedEmbedder:
-    """In-memory caching facade bridging canonarc and plugin embedder interfaces."""
+@runtime_checkable
+class _BatchEmbedder(Protocol):
+    def embed_batch(self, texts: Sequence[str]) -> Sequence[Any]: ...
 
-    def __init__(self, inner: Any, *, max_cache_size: int = 8192) -> None:
+
+@runtime_checkable
+class _EmbedSeqEmbedder(Protocol):
+    def embed(self, texts: Sequence[str]) -> Sequence[Any]: ...
+
+
+@runtime_checkable
+class _SingleTextEmbedder(Protocol):
+    def embed_text(self, text: str) -> Any: ...
+
+
+@runtime_checkable
+class _HasModelAttr(Protocol):
+    model: str | None
+
+
+@runtime_checkable
+class _HasDimAttr(Protocol):
+    dim: int | None
+
+
+@runtime_checkable
+class _HasBaseUrlAttr(Protocol):
+    base_url: str | None
+
+
+@runtime_checkable
+class _HasEmbedderIdAttr(Protocol):
+    embedder_id: str | None
+
+
+class CachedEmbedder:
+    """Thread-safe LRU caching facade bridging canonarc and plugin embedders."""
+
+    def __init__(self, inner: Any, *, max_cache_size: int = 16_384) -> None:
         self.inner = inner
         self.max_cache_size = max(128, int(max_cache_size))
-        self._cache: dict[str, np.ndarray] = {}
+        self._cache: OrderedDict[str, np.ndarray] = OrderedDict()
         self._cache_lock = threading.Lock()
-        try:
-            self.model: str | None = inner.model
-        except AttributeError:
-            self.model = None
-        try:
-            self.dim: int | None = inner.dim
-        except AttributeError:
-            self.dim = None
-        try:
-            self.base_url: str | None = inner.base_url
-        except AttributeError:
-            self.base_url = None
-        try:
-            explicit_id = inner.embedder_id
-        except AttributeError:
-            explicit_id = None
+        self.model: str | None = (
+            inner.model if isinstance(inner, _HasModelAttr) else None
+        )
+        self.dim: int | None = (
+            inner.dim if isinstance(inner, _HasDimAttr) else None
+        )
+        self.base_url: str | None = (
+            inner.base_url if isinstance(inner, _HasBaseUrlAttr) else None
+        )
+        explicit_id = (
+            inner.embedder_id if isinstance(inner, _HasEmbedderIdAttr) else None
+        )
         if explicit_id:
             self.embedder_id = str(explicit_id)
         elif self.model is not None:
@@ -372,13 +437,13 @@ class CachedEmbedder:
             self.embedder_id = type(inner).__qualname__
 
     def _raw_batch(self, texts: list[str]) -> list[np.ndarray]:
-        if hasattr(self.inner, "embed_batch"):
+        if isinstance(self.inner, _BatchEmbedder):
             vecs = self.inner.embed_batch(texts)
-        elif hasattr(self.inner, "embed"):
+        elif isinstance(self.inner, _EmbedSeqEmbedder):
             vecs = self.inner.embed(texts)
         elif callable(self.inner):
             vecs = self.inner(texts)
-        elif hasattr(self.inner, "embed_text"):
+        elif isinstance(self.inner, _SingleTextEmbedder):
             vecs = [self.inner.embed_text(text) for text in texts]
         else:
             raise TypeError(f"Unsupported inner embedder {type(self.inner)!r}")
@@ -388,19 +453,37 @@ class CachedEmbedder:
         keys = [str(text) for text in texts]
         if not keys:
             return []
+        missing: list[str] = []
+        seen_missing: set[str] = set()
         with self._cache_lock:
-            missing = list(dict.fromkeys(key for key in keys if key not in self._cache))
+            for key in keys:
+                if key in self._cache:
+                    self._cache.move_to_end(key)
+                elif key not in seen_missing:
+                    seen_missing.add(key)
+                    missing.append(key)
+        fetched_map: dict[str, np.ndarray] = {}
         if missing:
             fetched = self._raw_batch(missing)
+            fetched_map = dict(zip(missing, fetched, strict=True))
             with self._cache_lock:
-                if len(self._cache) + len(fetched) > self.max_cache_size:
-                    self._cache.clear()
-                for key, vec in zip(missing, fetched, strict=True):
+                for key, vec in fetched_map.items():
                     self._cache[key] = vec
+                    self._cache.move_to_end(key)
                     if self.dim is None and vec.ndim == 1 and vec.shape[0] > 0:
                         self.dim = int(vec.shape[0])
+                while len(self._cache) > self.max_cache_size:
+                    self._cache.popitem(last=False)
         with self._cache_lock:
-            return [self._cache[key] for key in keys]
+            out: list[np.ndarray] = []
+            for key in keys:
+                cached = self._cache.get(key)
+                if cached is not None:
+                    self._cache.move_to_end(key)
+                    out.append(cached)
+                else:
+                    out.append(fetched_map[key])
+            return out
 
     def embed_text(self, text: str) -> np.ndarray:
         return self.embed_batch([str(text)])[0]
@@ -417,7 +500,7 @@ def build_embedder(
     *,
     default_provider: str = "lmstudio",
     base_url: str | None = None,
-) -> Any | None:
+) -> CachedEmbedder | None:
     """Builds a cached canonarc neural embedder from a spec string."""
     if not spec or not str(spec).strip():
         return None

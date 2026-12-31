@@ -3,7 +3,7 @@
 CounterArc v2 separates **domain-general epistemic cognition and evolutionary game theory** from **domain-specific game rules** using a strict five-layer directed acyclic graph (DAG) of Python subpackages under `src/counterarc/`.
 
 > [!IMPORTANT]
-> Every architectural boundary documented here is enforced statically on every test run by [`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py). Accidental reverse imports, domain string leaks, reflection tunnels, or private `canonarc` accesses fail CI immediately before any runtime code executes.
+> Every architectural boundary documented here is enforced statically on every test run by [`tests/architecture/test_import_dag_and_isolation.py`](../../tests/architecture/test_import_dag_and_isolation.py). Accidental reverse imports, domain string leaks, reflection tunnels, or private `canonarc` accesses fail CI immediately before any runtime code executes.
 
 ---
 
@@ -82,7 +82,7 @@ flowchart BT
 
 ## 2. Six Hard Static Isolation Invariants
 
-[`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py) parses the AST and token stream of every `.py` file under `src/counterarc/` to enforce six non-negotiable architectural invariants:
+[`tests/architecture/test_import_dag_and_isolation.py`](../../tests/architecture/test_import_dag_and_isolation.py) parses the AST and token stream of every `.py` file under `src/counterarc/` to enforce six non-negotiable architectural invariants:
 
 1. **Five-Layer Import DAG (`test_strict_five_layer_import_dag`)**: Every `import` and relative `from . import` is resolved to its fully qualified module path and checked against `_allowed_prefixes(path)`. Notice that Layer 2 (`runtime`), Layer 3 (`league`), and Layer 4 (`critic`/`archive`/`optimizers`) are **siblings** above `core`: neither `league` nor `critic` nor `optimizers` imports `CounterArcAgent`, and `runtime` never imports `league` or `plugins`. Only Layer 5 (`suite`) wires them together.
 2. **Zero Domain Vocabulary Leakage (`test_zero_avalon_domain_strings_outside_plugin`, `test_zero_welfare_diplomacy_domain_strings_outside_plugin`, `test_zero_manichean_label_strings_outside_avalon`, `test_public_core_does_not_export_domain_types`)**:
@@ -111,7 +111,7 @@ During a single match, [`drive_match()`](../../src/counterarc/core/match.py) med
 ```mermaid
 sequenceDiagram
     participant Driver as drive_match (core/match.py)
-    participant Env as EpisodeEnv (plugins/<env>/plugin.py)
+    participant Env as EpisodeEnv (plugins/<env>/env.py)
     participant Agent as CounterArcAgent (runtime/agent.py)
     participant Mem as WorldMemoryAdapter & BeliefTracker
     participant Plan as Planner, Coordinator & Selector
@@ -164,11 +164,11 @@ sequenceDiagram
 
 ### 3.2 Outer Loop: Tournament Evaluation & Reflective Genome Evolution (`Layers 3 + 4 + 5`)
 
-Around `drive_match()`, [`BenchmarkSuite`](../../src/counterarc/suite/harness.py) orchestrates duplicate-deal seat rotations, statistical hypothesis tests, equilibrium meta-solvers, hindsight post-mortem critique, offline trace replay, and multi-objective genome search:
+Around `drive_match()`, [`MatchEvaluator`](../../src/counterarc/suite/evaluator.py) and `suite/` workflows orchestrate duplicate-deal seat rotations, statistical hypothesis tests, equilibrium meta-solvers, hindsight post-mortem critique, offline trace replay, and multi-objective genome search:
 
 ```mermaid
 flowchart LR
-    Seed["Seed Genome (GEN0_GENOME)"] --> Eval["BenchmarkSuite.evaluate_batch"]
+    Seed["Seed Genome (GEN0_GENOME)"] --> Eval["MatchEvaluator.evaluate_batch"]
 
     subgraph Tournament["Layer 3: Duplicate Tournament"]
         Eval --> Exec["ParallelMatchExecutor (Per-Deal InferenceSession)"]

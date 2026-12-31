@@ -8,9 +8,11 @@ agent's exact private belief-tracker + memory state without replaying prefixes.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from counterarc.core.channels import TurnDecision
+from counterarc.core.llm import LLMClient
+from counterarc.core.match import observations_for_seat
 from counterarc.core.ports import EpisodeEnv, EpistemicParticipant, TurnContext
 from counterarc.core.topology import SeatId
 
@@ -21,7 +23,12 @@ from .cfr import (
     exact_policy_nash_conv,
     leduc_infoset_key,
 )
-from .plugin import LeducEnvPlugin
+from .env import LeducEnvPlugin
+
+
+@runtime_checkable
+class _HasLLMClient(Protocol):
+    client: LLMClient | None
 
 
 def _canonical_cards(sb_rank: str, bb_rank: str, pub_rank: str) -> tuple[str, str, str]:
@@ -40,18 +47,6 @@ def _canonical_cards(sb_rank: str, bb_rank: str, pub_rank: str) -> tuple[str, st
             raise ValueError(f"cannot assign distinct suits to {(sb_rank, bb_rank, pub_rank)}")
         assigned.append(picked)
     return assigned[0], assigned[1], assigned[2]
-
-
-def _filter_visible(events: Sequence[Any], seat: str) -> tuple[Any, ...]:
-    out = []
-    for event in events:
-        if event.scope == "public":
-            out.append(event)
-        elif event.scope == "group" and seat in event.group_members:
-            out.append(event)
-        elif event.scope == "chain" and seat in event.chain:
-            out.append(event)
-    return tuple(out)
 
 
 def _match_action_id(legal: Sequence[Any], action_name: str) -> str:
@@ -135,7 +130,7 @@ def _advance_agent_state(
     env = LeducEnvPlugin(preset)
     agent = participant_builder(env, focal_seat)
     agent.initialize_epistemics(env.epistemic_seed(focal_seat))
-    init_obs = _filter_visible(env.initial_observations(), focal_seat)
+    init_obs = observations_for_seat(env.initial_observations(), focal_seat)
     if init_obs:
         agent.observe(init_obs)
     for action_name in path_actions:
@@ -148,7 +143,7 @@ def _advance_agent_state(
         events = env.apply(
             (TurnDecision(actor_id=actor, stage_id=stage.stage_id, action_id=aid),)
         )
-        visible = _filter_visible(events, focal_seat)
+        visible = observations_for_seat(events, focal_seat)
         if visible:
             agent.observe(visible)
     return agent
@@ -167,8 +162,6 @@ def extract_leduc_prefix_policy(
     nodes = _compile_betting_tree(small_blind, big_blind, raise_amount, allowed_raise_num)
     policy: dict[str, dict[str, float]] = {}
 
-    # Canonical valid (sb_rank, bb_rank, pub_rank) representatives covering every
-    # (focal_is_sb, hole_rank, public_rank) observation.
     all_deals = [(sb, bb, pub) for sb, bb, pub, _ in CHANCE_DEALS]
 
     def _pick_deal(is_sb: bool, hole_rank: str, pub_rank: str | None) -> tuple[str, str, str]:
@@ -181,8 +174,6 @@ def extract_leduc_prefix_policy(
             return (sb, bb, pub)
         return all_deals[0]
 
-    # Collect unique infosets grouped by (is_sb, hole_rank, pub_rank) so we can
-    # share one root agent and fork() along betting branches when available.
     grouped_infosets: dict[tuple[bool, str, str | None], list[tuple[int, str]]] = {}
     for n_idx, node in enumerate(nodes):
         is_sb = node.actor == 0
@@ -222,11 +213,10 @@ def extract_leduc_prefix_policy(
         root_env = LeducEnvPlugin(preset)
         root_agent = participant_builder(root_env, focal_seat)
         root_agent.initialize_epistemics(root_env.epistemic_seed(focal_seat))
-        init_obs = _filter_visible(root_env.initial_observations(), focal_seat)
+        init_obs = observations_for_seat(root_env.initial_observations(), focal_seat)
         if init_obs:
             root_agent.observe(init_obs)
 
-        # Cache agent states by exact action path prefix when forking is available.
         prefix_agents: dict[tuple[str, ...], EpistemicParticipant] = {(): root_agent}
 
         def _agent_at_path(
@@ -245,7 +235,6 @@ def extract_leduc_prefix_policy(
             existing = _prefix_agents.get(path)
             if existing is not None:
                 return participant_forker(existing)
-            # Find longest cached prefix and step forward on a fork().
             split = len(path) - 1
             while split > 0 and path[:split] not in _prefix_agents:
                 split -= 1
@@ -262,7 +251,7 @@ def extract_leduc_prefix_policy(
                     (TurnDecision(actor_id=actor, stage_id=stage.stage_id, action_id=aid),)
                 )
                 if idx >= split:
-                    visible = _filter_visible(events, _focal)
+                    visible = observations_for_seat(events, _focal)
                     if visible:
                         base_agent.observe(visible)
                     _prefix_agents[path[: idx + 1]] = participant_forker(base_agent)
@@ -291,21 +280,13 @@ def extract_leduc_prefix_policy(
                 participants=env.participants(),
                 sanitizer=env.sanitizer_for(actor, stage),
             )
-            # Force deterministic greedy decoding (temperature=0.0) when
-            # extracting a 1-hot prefix-tree policy from a live LLM client.
-            client = agent.client if hasattr(agent, "client") else None
-            orig_temp = (
-                client.temperature
-                if client is not None and hasattr(client, "temperature")
-                else None
-            )
-            try:
-                if client is not None and orig_temp is not None and orig_temp != 0.0:
-                    client.temperature = 0.0
+            client = agent.client if isinstance(agent, _HasLLMClient) else None
+            if isinstance(client, LLMClient):
+                with client.override_temperature(0.0, force=True):
+                    decision = agent.decide(stage, legal, context=ctx)
+            else:
                 decision = agent.decide(stage, legal, context=ctx)
-            finally:
-                if client is not None and orig_temp is not None and client.temperature != orig_temp:
-                    client.temperature = orig_temp
+
             raw_dist = (
                 decision.metadata.get("action_distribution")
                 if isinstance(decision.metadata, Mapping)
@@ -327,12 +308,9 @@ def extract_leduc_prefix_policy(
                 policy[key] = {a: dist_probs[a] / total_mass for a in node.legal}
             else:
                 chosen_name = _map_decision_to_name(decision.action_id, node.legal)
-                # Guard free fold strictly just like runtime.
                 if chosen_name == "fold" and "check" in node.legal:
                     chosen_name = "check"
-                policy[key] = {
-                    a: (1.0 if a == chosen_name else 0.0) for a in node.legal
-                }
+                policy[key] = {a: (1.0 if a == chosen_name else 0.0) for a in node.legal}
 
     return policy
 

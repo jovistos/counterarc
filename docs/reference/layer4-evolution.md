@@ -1,16 +1,16 @@
 # Layer 4 Reference — `counterarc.critic`, `archive`, & `optimizers`
 
 Layer 4 wraps the online runtime and league evaluator inside a **reflective, archive-grounded, multi-objective evolutionary lab** consisting of three cooperating subpackages:
-1. **`counterarc.critic`**: 6-slot epistemic hindsight post-mortem attribution and RLVR dense step-reward export.
+1. **`counterarc.critic`**: 6-slot epistemic hindsight post-mortem attribution (`postmortem.py`) and zero-rollout omniscient counterfactual scoring (`counterfactual.py`).
 2. **`counterarc.archive`**: Append-only filesystem lineage store (`TraceArchive`), archive-grounded LLM mutation proposer (`MetaHarnessProposer`), and zero-token Rung-0 behavioral equivalence gate (`Rung0BehavioralGate`).
 3. **`counterarc.optimizers`**: Zero-dependency `EvolutionBackend` protocol, Deb's lexicographic feasibility gates, `LocalParetoBackend`, single-file isolated `GepaEvolutionBackend`, zero-LLM offline trace-replay evaluator (`OfflineTraceEvaluator`), and continuous `PARAMS` optimizer (`ParamsTuner`).
 
 ---
 
-## 1. 6-Slot Epistemic Hindsight Critic (`critic/postmortem.py` & `rlvr_export.py`)
+## 1. 6-Slot Epistemic Hindsight Critic (`critic/postmortem.py` & `counterfactual.py`)
 
 ### 1.1 `EpistemicCritic` — Eight-Source Causal Blame Attribution
-Rather than handing a generic "you lost this match" transcript to a prompt optimizer, [`EpistemicCritic.critique_episode(...)`](../../src/counterarc/critic/postmortem.py#L240-L430) inspects the seat's exported `canonarc.World`, `EpisodeCognitiveTrace`, `SeatOutcome`, and omniscient `ground_truth_labels` ($w^*$) to emit up to `max_cases=64` severity-ranked [`ReflectiveCase`](../../src/counterarc/core/genome_schema.py#L245-L298) diagnostics, each routed to the exact responsible slot of the 6-slot genome:
+Rather than handing a generic "you lost this match" transcript to a prompt optimizer, [`EpistemicCritic.critique_episode(...)`](../../src/counterarc/critic/postmortem.py) inspects the seat's exported `canonarc.World`, `EpisodeCognitiveTrace`, `SeatOutcome`, and omniscient `ground_truth_labels` / `HindsightTarget` ($w^*$) to emit up to `max_cases=64` severity-ranked [`ReflectiveCase`](../../src/counterarc/core/genome.py) diagnostics, each routed by `SlotRole` to the exact responsible slot of the 6-slot genome:
 
 | Attribution Source | Condition Detected | Target Genome Slot(s) |
 |---|---|---|
@@ -30,8 +30,8 @@ When omniscient re-scoring reveals hindsight regret $u(a^*_{\text{hindsight}} \m
 3. **Planner's top focal priority $\neq a^*_{\text{hindsight}}$ and step $\text{Brier} \ge 0.15$** $\implies$ **`likelihood_modulator.py`** (`hindsight_belief_regret`): miscalibrated beliefs misled the planner.
 4. **Otherwise** $\implies$ **`leaf_evaluator.py`** (`hindsight_valuation_regret`): continuation/risk leaf valuation misranked the branches.
 
-### 1.2 RLVR Dense Step-Reward Exporter (`critic/rlvr_export.py`)
-`RLVRExporter` and `step_reward_from_scorecard` convert per-turn `VerificationScorecard`s plus `calibration`, `stealth`, `consistency`, and `persuasion` sub-metrics into streaming JSONL `StepReward` rows (`total = 0.5 * (overall_score + mean(components))`) for downstream Reinforcement Learning with Verifiable Rewards (GRPO / Expert Iteration).
+### 1.2 Typed `HindsightTarget` Counterfactuals (`critic/counterfactual.py`)
+`hindsight_score_candidate` and `hindsight_best_action` combine `HindsightEvaluatorEnv.hindsight_targets()` (`optimal_action_ids_by_step`, `true_action_utilities_by_step`, `entity_labels`) with `belief_eval_specs` to score exact counterfactual action regret without extra rollouts.
 
 ---
 
@@ -99,7 +99,7 @@ Zero-dependency multi-objective evolutionary engine (`--backend local`):
   1. **Reflective LLM Mutation**: `MetaHarnessProposer.propose(...)` + `Rung0BehavioralGate`.
   2. **Slot-Wise Pareto Crossover (`crossover_prob=0.30`)**: Recombines differing slots from two distinct Pareto elites when `len(frontier) >= 2`, verified by `Rung0BehavioralGate`.
   3. **Offline Continuous `PARAMS` Tuning (`--tune-params`)**: Runs `OfflineTraceEvaluator` + `ParamsTuner` on harvested `payload_bank.json`.
-- **Sequential CRN Paired Racing (`race_fn`)**: Screens every child against its parent on prefix deal stages `(4, 8, 16)` via `BenchmarkSuite.race_against_incumbent(..., early_stop_only=True)` before running full batch and validation evaluations.
+- **Sequential CRN Paired Racing (`race_fn`)**: Screens every child against its parent on prefix deal stages `(4, 8, 16)` via `MatchEvaluator.race_against_incumbent(..., early_stop_only=True)` before running full batch and validation evaluations.
 
 ### 3.3 Single-File Isolated `GepaEvolutionBackend` (`gepa_backend.py`)
 Optional adapter (`pip install -e '.[gepa]'`, `--backend gepa`) bridging `gepa.api.optimize` to `EvolutionBackend`:

@@ -1,141 +1,174 @@
-"""Zero-LLM offline trace-replay evaluator (OPE) for rapid genome screening.
+"""Zero-LLM offline trace-replay evaluator (OPE) with 1:1 online math parity.
 
-Replays harvested per-step telemetry from ``TraceArchive``'s payload bank:
-
-* ``likelihood_modulator.py``: fast exact Bayesian belief-update replay over
-  captured ``ActionLikelihoodOp`` / modulation sequences and ground-truth
-  labels, scored with proper half-Brier score (``0.5 * sum((p - y)^2)``) and
-  cross-entropy log-loss.
-* ``leaf_evaluator.py``: counterfactual value-ranking concordance against
-  realized normalized deal utilities.
-* ``frontier_policy.py``: catastrophic-prune penalty when a winning or
-  highest-realized-utility action is dropped by the shield, plus ranking score.
-
-All imports stay strictly inside ``counterarc.core``, ``counterarc.archive``,
-and ``canonarc``'s public ``tom`` API to preserve the 5-layer DAG.
+Delegates:
+* Belief replay to :func:`counterarc.core.bayesian.label_space_tempered_update`
+  and :func:`counterarc.core.calibration.multiclass_brier_and_logloss` (fixing
+  all 6 historical online-vs-offline belief drifts).
+* Frontier replay to :func:`counterarc.core.pareto.credal_pareto_shield` (fixing
+  all 4 historical online-vs-offline shield drifts).
+* Slot resolution to :class:`~counterarc.core.genome.SlotRole` on the injected
+  :class:`~counterarc.core.genome.GenomeSchema`.
 """
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from counterarc.core.bayesian import label_space_tempered_update
+from counterarc.core.calibration import multiclass_brier_and_logloss
 from counterarc.core.epistemic_ir import ObservationEvent
-from counterarc.core.genome_schema import DEFAULT_COGNITIVE_SCHEMA, HarnessGenome
+from counterarc.core.genome import GenomeSchema, HarnessGenome, SlotRole
+from counterarc.core.pareto import ShieldCandidate, credal_pareto_shield
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float
 
 
-@dataclass(frozen=True)
-class ReplayBeliefStep:
+class ReplayBeliefStep(BaseModel):
     """One captured observation + modulation payload paired with ground truth."""
 
-    actor_id: str
-    payload: Mapping[str, Any]
-    labels: tuple[str, ...]
-    label_likelihoods: Mapping[str, float]
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    actor_id: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    labels: tuple[str, ...] = ()
+    label_likelihoods: dict[str, float] = Field(default_factory=dict)
     true_label: str = ""
     legal_action_count: int = 2
     step: int = 0
-    prior_before: Mapping[str, float] = field(default_factory=dict)
+    prior_before: dict[str, float] = Field(default_factory=dict)
+    public_prior_before: dict[str, float] = Field(default_factory=dict)
+    public_label_likelihoods: dict[str, float] | None = None
+    mixture_weights_before: tuple[float, float, float] = (
+        1.0 / 3.0,
+        1.0 / 3.0,
+        1.0 / 3.0,
+    )
+    prior_weights: tuple[float, float, float] = (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+    likelihood_floor: float | None = None
+    label_world_counts: dict[str, int] | None = None
 
-    def to_dict(self) -> dict[str, Any]:
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_raw_record(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        raw = dict(data)
+        raw_mw = raw.get("mixture_weights_before")
+        mw: tuple[float, float, float] = (
+            (float(raw_mw[0]), float(raw_mw[1]), float(raw_mw[2]))
+            if isinstance(raw_mw, (list, tuple)) and len(raw_mw) == 3
+            else (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+        )
+        raw_pw = raw.get("prior_weights")
+        pw: tuple[float, float, float] = (
+            (float(raw_pw[0]), float(raw_pw[1]), float(raw_pw[2]))
+            if isinstance(raw_pw, (list, tuple)) and len(raw_pw) == 3
+            else (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)
+        )
+        raw_pub_ll = raw.get("public_label_likelihoods")
+        pub_ll = (
+            {str(k): float(v) for k, v in raw_pub_ll.items()}
+            if isinstance(raw_pub_ll, Mapping)
+            else None
+        )
+        raw_floor = raw.get("likelihood_floor")
+        raw_lac = raw.get("legal_action_count")
+        lac = 2 if raw_lac is None else max(0, int(raw_lac))
+        raw_lwc = raw.get("label_world_counts")
+        lwc = (
+            {str(k): max(0, int(v)) for k, v in raw_lwc.items()}
+            if isinstance(raw_lwc, Mapping)
+            else None
+        )
         return {
-            "actor_id": self.actor_id,
-            "payload": dict(self.payload),
-            "labels": list(self.labels),
-            "label_likelihoods": {k: float(v) for k, v in self.label_likelihoods.items()},
-            "true_label": self.true_label,
-            "legal_action_count": int(self.legal_action_count),
-            "step": int(self.step),
-            "prior_before": {k: float(v) for k, v in self.prior_before.items()},
+            "actor_id": str(raw.get("actor_id", "")),
+            "payload": dict(raw.get("payload", {})),
+            "labels": tuple(str(x) for x in raw.get("labels", ())),
+            "label_likelihoods": {
+                str(k): float(v)
+                for k, v in dict(raw.get("label_likelihoods", {})).items()
+            },
+            "true_label": str(raw.get("true_label", "")),
+            "legal_action_count": lac,
+            "step": int(raw.get("step", 0)),
+            "prior_before": {
+                str(k): float(v)
+                for k, v in dict(raw.get("prior_before", {})).items()
+            },
+            "public_prior_before": {
+                str(k): float(v)
+                for k, v in dict(raw.get("public_prior_before", {})).items()
+            },
+            "public_label_likelihoods": pub_ll,
+            "mixture_weights_before": mw,
+            "prior_weights": pw,
+            "likelihood_floor": None if raw_floor is None else float(raw_floor),
+            "label_world_counts": lwc,
         }
 
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> ReplayBeliefStep:
-        return cls(
-            actor_id=str(raw.get("actor_id", "")),
-            payload=dict(raw.get("payload", {})),
-            labels=tuple(str(x) for x in raw.get("labels", ())),
-            label_likelihoods={
-                str(k): float(v) for k, v in dict(raw.get("label_likelihoods", {})).items()
-            },
-            true_label=str(raw.get("true_label", "")),
-            legal_action_count=max(1, int(raw.get("legal_action_count", 2))),
-            step=int(raw.get("step", 0)),
-            prior_before={
-                str(k): float(v) for k, v in dict(raw.get("prior_before", {})).items()
-            },
-        )
 
-
-@dataclass(frozen=True)
-class ReplayLeafRecord:
+class ReplayLeafRecord(BaseModel):
     """One captured leaf-evaluation payload paired with realized utility."""
 
-    payload: Mapping[str, Any]
-    realized_utility: float
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    payload: dict[str, Any] = Field(default_factory=dict)
+    realized_utility: float = 0.5
     group_id: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_raw(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
         return {
-            "payload": dict(self.payload),
-            "realized_utility": float(self.realized_utility),
-            "group_id": self.group_id,
+            "payload": dict(data.get("payload", {})),
+            "realized_utility": float(data.get("realized_utility", 0.5)),
+            "group_id": str(data.get("group_id", "")),
         }
 
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> ReplayLeafRecord:
-        return cls(
-            payload=dict(raw.get("payload", {})),
-            realized_utility=float(raw.get("realized_utility", 0.5)),
-            group_id=str(raw.get("group_id", "")),
-        )
 
-
-@dataclass(frozen=True)
-class ReplayFrontierRecord:
+class ReplayFrontierRecord(BaseModel):
     """One captured frontier-policy turn paired with the best realized action."""
 
-    payload: Mapping[str, Any]
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    payload: dict[str, Any] = Field(default_factory=dict)
     chosen_action_id: str = ""
     best_action_id: str = ""
     realized_utility: float = 0.5
 
-    def to_dict(self) -> dict[str, Any]:
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_raw(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
         return {
-            "payload": dict(self.payload),
-            "chosen_action_id": self.chosen_action_id,
-            "best_action_id": self.best_action_id,
-            "realized_utility": float(self.realized_utility),
+            "payload": dict(data.get("payload", {})),
+            "chosen_action_id": str(data.get("chosen_action_id", "")),
+            "best_action_id": str(data.get("best_action_id", "")),
+            "realized_utility": float(data.get("realized_utility", 0.5)),
         }
 
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any]) -> ReplayFrontierRecord:
-        return cls(
-            payload=dict(raw.get("payload", {})),
-            chosen_action_id=str(raw.get("chosen_action_id", "")),
-            best_action_id=str(raw.get("best_action_id", "")),
-            realized_utility=float(raw.get("realized_utility", 0.5)),
-        )
 
-
-@dataclass(frozen=True)
-class ReplayEpisode:
+class ReplayEpisode(BaseModel):
     """Optional full ObservationEvent sequence for external tracker injection."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     episode_id: str
     events: tuple[ObservationEvent, ...] = ()
-    ground_truth_labels: Mapping[str, str] = field(default_factory=dict)
+    ground_truth_labels: dict[str, str] = Field(default_factory=dict)
     realized_utility: float = 0.5
 
 
-@dataclass(frozen=True)
-class OfflineOPEScore:
+class OfflineOPEScore(BaseModel):
     """Multi-objective offline evaluation summary for a candidate genome."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     genome_id: str
     brier_score: float = 0.0
@@ -155,22 +188,6 @@ class OfflineOPEScore:
             "calibration_utility": float(self.calibration_utility),
             "q_ranking_score": float(self.q_ranking_score),
             "safety_no_prune": float(1.0 - self.catastrophic_prune_penalty),
-        }
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "genome_id": self.genome_id,
-            "brier_score": float(self.brier_score),
-            "log_loss": float(self.log_loss),
-            "calibration_utility": float(self.calibration_utility),
-            "q_ranking_score": float(self.q_ranking_score),
-            "catastrophic_prune_penalty": float(self.catastrophic_prune_penalty),
-            "combined_score": float(self.combined_score),
-            "belief_steps_replayed": int(self.belief_steps_replayed),
-            "leaf_records_replayed": int(self.leaf_records_replayed),
-            "frontier_records_replayed": int(self.frontier_records_replayed),
-            "valid": bool(self.valid),
-            "error": self.error,
         }
 
 
@@ -201,61 +218,81 @@ def _replay_belief_step(
     runner: SandboxedSlotRunner,
     step: ReplayBeliefStep,
     *,
+    slot_name: str,
+    entrypoint: str,
     likelihood_floor: float = 1e-3,
 ) -> tuple[float, float] | None:
-    """Replays one Bayesian label update through ``likelihood_modulator.py``."""
+    """Exact 1-step Bayesian replay matching ``HeterogeneousBeliefTracker`` + ``CalibrationEvaluator``."""
     labels = step.labels
     if not labels or not step.true_label or step.true_label not in labels:
         return None
-    raw = runner.call("likelihood_modulator.py", "modulate_observation", dict(step.payload))
+    raw = runner.call(slot_name, entrypoint, dict(step.payload))
     mapping = dict(raw) if isinstance(raw, Mapping) else {}
     sharpness = clamp(safe_float(mapping.get("evidence_sharpness", 1.0), 1.0), 0.0, 4.0)
     strategic_bias = clamp(safe_float(mapping.get("strategic_bias", 1.0), 1.0), 0.25, 4.0)
     noise_blend = clamp(safe_float(mapping.get("noise_blend", 0.0), 0.0), 0.0, 0.95)
+    mixture_decay = clamp(safe_float(mapping.get("mixture_decay", 0.0), 0.0), 0.0, 0.50)
     raw_mults = mapping.get("label_multipliers")
-    mults = raw_mults if isinstance(raw_mults, Mapping) else {}
+    mults: dict[str, float] | None = None
+    if isinstance(raw_mults, Mapping):
+        mults = {
+            str(lbl): clamp(safe_float(val, 1.0), 0.10, 10.0)
+            for lbl, val in raw_mults.items()
+            if isinstance(lbl, str)
+        }
 
     n = len(labels)
-    uniform_p = 1.0 / float(max(1, step.legal_action_count))
+    default_p = 1.0 / float(n)
+    # Preserve exact 0.0-prior eliminated labels (never resurrect with 1e-6).
     prior = np.asarray(
-        [max(1e-6, safe_float(step.prior_before.get(lbl, 1.0 / n), 1.0 / n)) for lbl in labels],
+        [
+            max(0.0, safe_float(step.prior_before.get(lbl, default_p), default_p))
+            for lbl in labels
+        ],
         dtype=float,
     )
-    prior = prior / float(prior.sum())
-    strategic = np.asarray(
-        [max(likelihood_floor, safe_float(step.label_likelihoods.get(lbl, uniform_p), uniform_p)) for lbl in labels],
-        dtype=float,
-    )
-    if mults:
-        m_arr = np.asarray(
-            [clamp(safe_float(mults.get(lbl, 1.0), 1.0), 0.10, 10.0) for lbl in labels],
+    if float(prior.sum()) <= 0.0:
+        prior = np.full(n, default_p, dtype=float)
+    public_prior: np.ndarray | None = None
+    if step.public_prior_before:
+        pub_arr = np.asarray(
+            [
+                max(
+                    0.0,
+                    safe_float(step.public_prior_before.get(lbl, default_p), default_p),
+                )
+                for lbl in labels
+            ],
             dtype=float,
         )
-        tilted = strategic * m_arr
-        mean_s = float(np.mean(strategic))
-        mean_t = float(np.mean(tilted))
-        if mean_s > 0.0 and mean_t > 0.0 and math.isfinite(mean_t):
-            strategic = np.maximum(likelihood_floor, tilted * (mean_s / mean_t))
+        if float(pub_arr.sum()) > 0.0:
+            public_prior = pub_arr
 
-    w_u = 1.0
-    w_s = strategic_bias
-    raw_mix = (w_u * uniform_p + w_s * strategic) / (w_u + w_s)
-    blended = (1.0 - noise_blend) * raw_mix + noise_blend * uniform_p
-    lik = np.power(np.maximum(blended, likelihood_floor), sharpness)
-    post = prior * lik
-    total = float(post.sum())
-    if total <= 0.0 or not math.isfinite(total):
-        post = prior
-    else:
-        post = post / total
-
-    true_idx = labels.index(step.true_label)
-    target = np.zeros(n, dtype=float)
-    target[true_idx] = 1.0
-    # Proper half-Brier score in [0, 1].
-    half_brier = float(0.5 * np.sum((post - target) ** 2))
-    log_loss = float(-math.log(max(1e-6, float(post[true_idx]))))
-    return half_brier, log_loss
+    floor = (
+        float(step.likelihood_floor)
+        if step.likelihood_floor is not None
+        else float(likelihood_floor)
+    )
+    posterior, _new_weights = label_space_tempered_update(
+        prior,
+        labels,
+        step.label_likelihoods,
+        legal_action_count=step.legal_action_count,
+        mixture_weights=step.mixture_weights_before,
+        prior_weights=step.prior_weights,
+        evidence_sharpness=sharpness,
+        strategic_bias=strategic_bias,
+        noise_blend=noise_blend,
+        mixture_decay=mixture_decay,
+        label_multipliers=mults,
+        label_world_counts=step.label_world_counts,
+        public_prior=public_prior,
+        public_label_likelihoods=step.public_label_likelihoods,
+        likelihood_floor=floor,
+    )
+    probs = {label: float(posterior[idx]) for idx, label in enumerate(labels)}
+    brier, log_loss, _samples = multiclass_brier_and_logloss(probs, step.true_label)
+    return brier, log_loss
 
 
 class OfflineTraceEvaluator:
@@ -264,39 +301,64 @@ class OfflineTraceEvaluator:
     def __init__(
         self,
         *,
+        schema: GenomeSchema,
         belief_steps: Sequence[ReplayBeliefStep] = (),
         leaf_records: Sequence[ReplayLeafRecord] = (),
         frontier_records: Sequence[ReplayFrontierRecord] = (),
         episodes: Sequence[ReplayEpisode] = (),
-        tracker_replay_fn: Callable[[HarnessGenome, Sequence[ReplayEpisode]], tuple[float, float]] | None = None,
+        tracker_replay_fn: (
+            Callable[[HarnessGenome, Sequence[ReplayEpisode]], tuple[float, float]] | None
+        ) = None,
         likelihood_floor: float = 1e-3,
+        voi_weight: float = 0.04,
     ) -> None:
+        self.schema = schema
         self.belief_steps = tuple(belief_steps)
         self.leaf_records = tuple(leaf_records)
         self.frontier_records = tuple(frontier_records)
         self.episodes = tuple(episodes)
         self.tracker_replay_fn = tracker_replay_fn
         self.likelihood_floor = float(likelihood_floor)
+        self.voi_weight = float(voi_weight)
+
+    def _slot_spec(self, role: SlotRole) -> tuple[str, str]:
+        spec = self.schema.slot_for_role(role)
+        if spec is None or not spec.entrypoint:
+            raise KeyError(f"GenomeSchema has no Python slot for role {role!r}")
+        return spec.name, spec.entrypoint
 
     @classmethod
     def from_payload_bank(
         cls,
         payload_bank: Mapping[str, Sequence[Mapping[str, Any]]],
+        *,
+        schema: GenomeSchema,
     ) -> OfflineTraceEvaluator:
         """Builds an evaluator directly from ``TraceArchive.read_payload_bank()``."""
+        belief_spec = schema.slot_for_role(SlotRole.BELIEF_MODULATOR)
+        leaf_spec = schema.slot_for_role(SlotRole.LEAF_EVALUATOR)
+        frontier_spec = schema.slot_for_role(SlotRole.FRONTIER_POLICY)
+
         belief_steps: list[ReplayBeliefStep] = []
-        for raw in payload_bank.get("likelihood_modulator.py", ()):
-            if isinstance(raw, Mapping) and raw.get("true_label") and raw.get("labels"):
-                belief_steps.append(ReplayBeliefStep.from_dict(raw))
+        if belief_spec is not None:
+            for raw in payload_bank.get(belief_spec.name, ()):
+                if isinstance(raw, Mapping) and raw.get("true_label") and raw.get("labels"):
+                    belief_steps.append(ReplayBeliefStep.model_validate(raw))
+
         leaf_records: list[ReplayLeafRecord] = []
-        for raw in payload_bank.get("leaf_evaluator.py", ()):
-            if isinstance(raw, Mapping) and "payload" in raw:
-                leaf_records.append(ReplayLeafRecord.from_dict(raw))
+        if leaf_spec is not None:
+            for raw in payload_bank.get(leaf_spec.name, ()):
+                if isinstance(raw, Mapping) and "payload" in raw:
+                    leaf_records.append(ReplayLeafRecord.model_validate(raw))
+
         frontier_records: list[ReplayFrontierRecord] = []
-        for raw in payload_bank.get("frontier_policy.py", ()):
-            if isinstance(raw, Mapping) and "payload" in raw:
-                frontier_records.append(ReplayFrontierRecord.from_dict(raw))
+        if frontier_spec is not None:
+            for raw in payload_bank.get(frontier_spec.name, ()):
+                if isinstance(raw, Mapping) and "payload" in raw:
+                    frontier_records.append(ReplayFrontierRecord.model_validate(raw))
+
         return cls(
+            schema=schema,
             belief_steps=belief_steps,
             leaf_records=leaf_records,
             frontier_records=frontier_records,
@@ -305,129 +367,70 @@ class OfflineTraceEvaluator:
     def active_slots(self) -> tuple[str, ...]:
         """Returns only Python slots with active OPE replay records."""
         active: list[str] = []
-        if self.belief_steps or (self.tracker_replay_fn is not None and self.episodes):
-            active.append("likelihood_modulator.py")
-        if len(self.leaf_records) >= 2:
-            active.append("leaf_evaluator.py")
-        if self.frontier_records:
-            active.append("frontier_policy.py")
+        belief_spec = self.schema.slot_for_role(SlotRole.BELIEF_MODULATOR)
+        leaf_spec = self.schema.slot_for_role(SlotRole.LEAF_EVALUATOR)
+        frontier_spec = self.schema.slot_for_role(SlotRole.FRONTIER_POLICY)
+        if belief_spec is not None and (
+            self.belief_steps or (self.tracker_replay_fn is not None and self.episodes)
+        ):
+            active.append(belief_spec.name)
+        if leaf_spec is not None and len(self.leaf_records) >= 2:
+            active.append(leaf_spec.name)
+        if frontier_spec is not None and self.frontier_records:
+            active.append(frontier_spec.name)
         return tuple(active)
 
-    @staticmethod
-    def _credal_interval(
-        point: float, lower: float, upper: float, *, conservatism: float
-    ) -> tuple[float, float]:
-        lo_raw = min(point, float(lower))
-        hi_raw = max(point, float(upper))
-        return (
-            float(point - conservatism * (point - lo_raw)),
-            float(point + conservatism * (hi_raw - point)),
-        )
-
-    @classmethod
     def _replay_frontier_record(
-        cls,
+        self,
         runner: SandboxedSlotRunner,
         frec: ReplayFrontierRecord,
+        *,
+        slot_name: str,
+        entrypoint: str,
     ) -> tuple[float, float]:
-        """Replays credal dominance, soft vetoes, and priority ranking.
-
-        Returns ``(prune_penalty, ranking_score)`` in ``[0, 1]``.
-        """
-        raw_cfg = runner.call(
-            "frontier_policy.py", "appraise_frontier", dict(frec.payload)
-        )
-        cfg = dict(raw_cfg) if isinstance(raw_cfg, Mapping) else {}
-        conservatism = clamp(safe_float(cfg.get("credal_conservatism", 1.0), 1.0), 0.0, 1.0)
-        epsilon = clamp(safe_float(cfg.get("dominance_epsilon", 0.0), 0.0), 0.0, 10.0)
-        terminal_pen = clamp(safe_float(cfg.get("terminal_safety_penalty", 1.0), 1.0), 0.0, 2.0)
-        protect_top = cfg.get("protect_top_priority", False) is True
-        valid_axes = ("signal", "continuation", "safety", "exploration")
-        raw_axes = cfg.get("pareto_axes")
-        if isinstance(raw_axes, (list, tuple, set, frozenset)):
-            selected_axes = {str(a) for a in raw_axes if str(a) in valid_axes}
-        else:
-            selected_axes = {"signal", "continuation", "safety"}
-        selected_axes.add("continuation")
-        axes = tuple(a for a in valid_axes if a in selected_axes)
-
-        raw_scores = cfg.get("priority_scores")
-        priority_map: dict[str, float] = {}
-        if isinstance(raw_scores, Mapping):
-            for k, v in raw_scores.items():
-                if not isinstance(v, bool):
-                    fv = safe_float(v, float("nan"))
-                    if math.isfinite(fv):
-                        priority_map[str(k)] = fv
-
-        raw_vetoes = cfg.get("soft_veto_ids")
-        vetoes = (
-            {str(x) for x in raw_vetoes}
-            if isinstance(raw_vetoes, (list, tuple, set, frozenset))
-            else set()
-        )
-
+        """Replays credal dominance via ``core.pareto.credal_pareto_shield`` (1:1 parity)."""
         raw_actions = frec.payload.get("actions")
         actions = [
-            dict(a) for a in (raw_actions or ())
+            dict(a)
+            for a in (raw_actions or ())
             if isinstance(a, Mapping) and a.get("action_id") is not None
         ]
-        # Run credal-dominance pruning matching SpeculativeSignalingPlanner._apply_shield.
-        pruned_ids: set[str] = set()
+        eligible_actions = [
+            act for act in actions if not bool(act.get("catastrophic", False))
+        ] or actions
+        slot_payload = dict(frec.payload)
         if actions:
-            intervals: list[tuple[tuple[float, float], ...]] = []
-            for act in actions:
-                sig = safe_float(act.get("unconditional_signal", 0.0), 0.0)
-                sig_lo = safe_float(act.get("signal_lower", sig), sig)
-                sig_hi = safe_float(act.get("signal_upper", sig), sig)
-                cont = safe_float(act.get("continuation_value", 0.0), 0.0)
-                cont_lo = safe_float(act.get("continuation_lower", cont), cont)
-                cont_hi = safe_float(act.get("continuation_upper", cont), cont)
-                risk = safe_float(act.get("expected_risk", 0.0), 0.0)
-                is_term = bool(act.get("terminal_transition", False))
-                safety_val = -risk - (terminal_pen if is_term else 0.0)
-                info_gain = safe_float(act.get("expected_info_gain", 0.0), 0.0)
-                coords = {
-                    "signal": cls._credal_interval(sig, sig_lo, sig_hi, conservatism=conservatism),
-                    "continuation": cls._credal_interval(cont, cont_lo, cont_hi, conservatism=conservatism),
-                    "safety": (safety_val, safety_val),
-                    "exploration": (info_gain, info_gain),
-                }
-                intervals.append(tuple(coords[a] for a in axes))
-            undominated_ids: list[str] = []
-            for i, act in enumerate(actions):
-                c_ivs = intervals[i]
-                dominated = False
-                for j in range(len(actions)):
-                    if i == j:
-                        continue
-                    o_ivs = intervals[j]
-                    if all(o_lo >= c_hi - epsilon for (_c_lo, c_hi), (o_lo, _o_hi) in zip(c_ivs, o_ivs, strict=True)) and any(
-                        o_lo > c_hi + epsilon for (_c_lo, c_hi), (o_lo, _o_hi) in zip(c_ivs, o_ivs, strict=True)
-                    ):
-                        dominated = True
-                        break
-                aid = str(act["action_id"])
-                if not dominated:
-                    undominated_ids.append(aid)
-                else:
-                    pruned_ids.add(aid)
-            if not undominated_ids:
-                undominated_ids = [str(act["action_id"]) for act in actions]
-                pruned_ids.clear()
-            if protect_top and undominated_ids:
-                top_aid = max(
-                    undominated_ids,
-                    key=lambda aid: (priority_map.get(aid, 0.0), aid),
-                )
-                vetoes.discard(top_aid)
-            remaining = [aid for aid in undominated_ids if aid not in vetoes]
-            if remaining:
-                pruned_ids.update(aid for aid in undominated_ids if aid in vetoes)
-        else:
-            pruned_ids = set(vetoes)
+            slot_payload["actions"] = eligible_actions
+        raw_cfg = runner.call(slot_name, entrypoint, slot_payload)
+        if not isinstance(raw_cfg, Mapping):
+            raise ValueError(f"{slot_name} must return a dict")
 
-        # Prune penalty.
+        focal_entropy = safe_float(frec.payload.get("focal_entropy", 0.0), 0.0)
+        frontier_src = runner.slots.get(slot_name, "")
+        frontier_handles_voi = "expected_info_gain" in frontier_src
+
+        if actions:
+            shield_candidates = [
+                ShieldCandidate.from_payload_dict(act) for act in actions
+            ]
+            shield = credal_pareto_shield(
+                shield_candidates,
+                raw_policy=raw_cfg,
+                focal_entropy=focal_entropy,
+                voi_weight=self.voi_weight,
+                frontier_handles_voi=frontier_handles_voi,
+            )
+            pruned_ids = set(shield.pruned_ids)
+            priority_map = shield.priority_scores
+        else:
+            raw_vetoes = raw_cfg.get("soft_veto_ids")
+            pruned_ids = (
+                {str(x) for x in raw_vetoes}
+                if isinstance(raw_vetoes, (list, tuple, set, frozenset))
+                else set()
+            )
+            priority_map = {}
+
         if frec.best_action_id and frec.best_action_id in pruned_ids:
             penalty = 1.0
         elif (
@@ -436,12 +439,9 @@ class OfflineTraceEvaluator:
             and frec.realized_utility >= 0.75
         ):
             penalty = 0.75
-        elif frec.chosen_action_id and frec.chosen_action_id in vetoes and frec.realized_utility >= 0.75:
-            penalty = 0.75
         else:
             penalty = 0.0
 
-        # Priority ranking concordance across actions (prefers high-value/best action).
         ranking_score = 0.5
         if len(actions) >= 2 and priority_map:
             preds: list[float] = []
@@ -455,12 +455,11 @@ class OfflineTraceEvaluator:
                 if has_best:
                     targets.append(1.0 if aid == frec.best_action_id else 0.0)
                 else:
-                    # Fallback proxy target: continuation minus risk weighted by realized outcome.
                     cont = safe_float(act.get("continuation_value", 0.0), 0.0)
                     risk = safe_float(act.get("expected_risk", 0.0), 0.0)
                     base_proxy = cont - 0.5 * max(0.0, risk)
                     if aid == frec.chosen_action_id:
-                        base_proxy += (frec.realized_utility - 0.5)
+                        base_proxy += frec.realized_utility - 0.5
                     targets.append(base_proxy)
             if len(preds) >= 2:
                 ranking_score = _concordance(preds, targets)
@@ -471,7 +470,7 @@ class OfflineTraceEvaluator:
         try:
             runner = SandboxedSlotRunner(
                 genome.slots,
-                expected_functions=DEFAULT_COGNITIVE_SCHEMA.expected_functions(),
+                expected_functions=self.schema.expected_functions(),
             )
         except Exception as exc:  # noqa: BLE001
             return OfflineOPEScore(
@@ -506,81 +505,96 @@ class OfflineTraceEvaluator:
                     error=f"tracker_replay: {type(exc).__name__}: {exc}",
                 )
 
-        for step in self.belief_steps:
-            try:
-                pair = _replay_belief_step(
-                    runner, step, likelihood_floor=self.likelihood_floor
-                )
-            except Exception as exc:  # noqa: BLE001
-                return OfflineOPEScore(
-                    genome_id=genome.genome_id,
-                    brier_score=1.0,
-                    log_loss=5.0,
-                    calibration_utility=0.0,
-                    q_ranking_score=0.0,
-                    catastrophic_prune_penalty=1.0,
-                    combined_score=0.0,
-                    valid=False,
-                    error=f"likelihood_modulator.py: {type(exc).__name__}: {exc}",
-                )
-            if pair is not None:
-                brier_values.append(pair[0])
-                ll_values.append(pair[1])
+        if self.belief_steps:
+            belief_slot, belief_fn = self._slot_spec(SlotRole.BELIEF_MODULATOR)
+            for step in self.belief_steps:
+                try:
+                    pair = _replay_belief_step(
+                        runner,
+                        step,
+                        slot_name=belief_slot,
+                        entrypoint=belief_fn,
+                        likelihood_floor=self.likelihood_floor,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    return OfflineOPEScore(
+                        genome_id=genome.genome_id,
+                        brier_score=1.0,
+                        log_loss=5.0,
+                        calibration_utility=0.0,
+                        q_ranking_score=0.0,
+                        catastrophic_prune_penalty=1.0,
+                        combined_score=0.0,
+                        valid=False,
+                        error=f"{belief_slot}: {type(exc).__name__}: {exc}",
+                    )
+                if pair is not None:
+                    brier_values.append(pair[0])
+                    ll_values.append(pair[1])
 
         mean_brier = sum(brier_values) / len(brier_values) if brier_values else 0.0
         mean_ll = sum(ll_values) / len(ll_values) if ll_values else 0.0
         cal_utility = clamp(1.0 - mean_brier, 0.0, 1.0) if brier_values else 1.0
 
-        # Leaf evaluator counterfactual Q-ranking concordance.
         leaf_preds: list[float] = []
         leaf_targets: list[float] = []
-        for rec in self.leaf_records:
-            try:
-                raw_val = runner.call(
-                    "leaf_evaluator.py", "score_nonterminal_leaf", dict(rec.payload)
-                )
-                pred = safe_float(raw_val, 0.0)
-            except Exception as exc:  # noqa: BLE001
-                return OfflineOPEScore(
-                    genome_id=genome.genome_id,
-                    brier_score=mean_brier,
-                    log_loss=mean_ll,
-                    calibration_utility=cal_utility,
-                    q_ranking_score=0.0,
-                    catastrophic_prune_penalty=1.0,
-                    combined_score=0.0,
-                    valid=False,
-                    error=f"leaf_evaluator.py: {type(exc).__name__}: {exc}",
-                )
-            leaf_preds.append(float(pred))
-            leaf_targets.append(float(rec.realized_utility))
-        q_ranking = _concordance(leaf_preds, leaf_targets) if len(leaf_preds) >= 2 else 0.5
+        if self.leaf_records:
+            leaf_slot, leaf_fn = self._slot_spec(SlotRole.LEAF_EVALUATOR)
+            for rec in self.leaf_records:
+                try:
+                    raw_val = runner.call(leaf_slot, leaf_fn, dict(rec.payload))
+                    pred = safe_float(raw_val, 0.0)
+                except Exception as exc:  # noqa: BLE001
+                    return OfflineOPEScore(
+                        genome_id=genome.genome_id,
+                        brier_score=mean_brier,
+                        log_loss=mean_ll,
+                        calibration_utility=cal_utility,
+                        q_ranking_score=0.0,
+                        catastrophic_prune_penalty=1.0,
+                        combined_score=0.0,
+                        valid=False,
+                        error=f"{leaf_slot}: {type(exc).__name__}: {exc}",
+                    )
+                leaf_preds.append(float(pred))
+                leaf_targets.append(float(rec.realized_utility))
+        q_ranking = (
+            _concordance(leaf_preds, leaf_targets) if len(leaf_preds) >= 2 else 0.5
+        )
 
-        # Frontier policy credal-dominance pruning + priority ranking concordance.
         prune_penalties: list[float] = []
         frontier_rankings: list[float] = []
-        for frec in self.frontier_records:
-            try:
-                penalty, f_rank = self._replay_frontier_record(runner, frec)
-            except Exception as exc:  # noqa: BLE001
-                return OfflineOPEScore(
-                    genome_id=genome.genome_id,
-                    brier_score=mean_brier,
-                    log_loss=mean_ll,
-                    calibration_utility=cal_utility,
-                    q_ranking_score=q_ranking,
-                    catastrophic_prune_penalty=1.0,
-                    combined_score=0.0,
-                    valid=False,
-                    error=f"frontier_policy.py: {type(exc).__name__}: {exc}",
-                )
-            prune_penalties.append(float(penalty))
-            frontier_rankings.append(float(f_rank))
+        if self.frontier_records:
+            frontier_slot, frontier_fn = self._slot_spec(SlotRole.FRONTIER_POLICY)
+            for frec in self.frontier_records:
+                try:
+                    penalty, f_rank = self._replay_frontier_record(
+                        runner,
+                        frec,
+                        slot_name=frontier_slot,
+                        entrypoint=frontier_fn,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    return OfflineOPEScore(
+                        genome_id=genome.genome_id,
+                        brier_score=mean_brier,
+                        log_loss=mean_ll,
+                        calibration_utility=cal_utility,
+                        q_ranking_score=q_ranking,
+                        catastrophic_prune_penalty=1.0,
+                        combined_score=0.0,
+                        valid=False,
+                        error=f"{frontier_slot}: {type(exc).__name__}: {exc}",
+                    )
+                prune_penalties.append(float(penalty))
+                frontier_rankings.append(float(f_rank))
         mean_prune = (
             sum(prune_penalties) / len(prune_penalties) if prune_penalties else 0.0
         )
         mean_frontier_rank = (
-            sum(frontier_rankings) / len(frontier_rankings) if frontier_rankings else 0.5
+            sum(frontier_rankings) / len(frontier_rankings)
+            if frontier_rankings
+            else 0.5
         )
         if prune_penalties and len(leaf_preds) >= 2:
             combined_q_ranking = 0.65 * q_ranking + 0.35 * mean_frontier_rank
@@ -589,7 +603,6 @@ class OfflineTraceEvaluator:
         else:
             combined_q_ranking = q_ranking
 
-        # Combine components weighted by whichever replay signals exist.
         weighted_sum = 0.0
         weight_total = 0.0
         if brier_values:

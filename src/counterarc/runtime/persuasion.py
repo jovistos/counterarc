@@ -1,62 +1,63 @@
 """Intent-first credible persuasion framing with discourse-policy posture.
 
 The framer measures how far the focal belief has drifted from the audience it
-is addressing, asks ``discourse_policy.py`` for a quantitative rhetorical
-posture, ranks undominated goals by that posture, and selects only the public
-evidence facts the posture's information density can carry.
+is addressing, asks the ``SlotRole.DISCOURSE_POLICY`` slot for a quantitative
+rhetorical posture, ranks undominated goals by that posture, and selects only
+the public evidence facts the posture's information density can carry.
 """
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from canonarc import RetrievalQuery
 from canonarc.epistemics import POVSpec
-from canonarc.models import (
-    CommitmentRecord,
-    EpisodeInput,
-    EpistemicUpdate,
-    SituatedIntent,
-    StepDelta,
-)
+from canonarc.models import CommitmentRecord, SituatedIntent
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from counterarc.core.epistemic_ir import ActionCandidate, GoalOption
+from counterarc.core.genome import SlotRole
 from counterarc.core.sandbox import SandboxedSlotRunner, clamp, safe_float
+from counterarc.core.telemetry import TurnTelemetryCollector
 
-from .belief_tracker import HeterogeneousBeliefTracker, UtterancePreview, belief_shift
 from .planner import PlanningResult, SpeculativeSignalingPlanner
+from .schema import DEFAULT_COGNITIVE_SCHEMA
+from .tom import HeterogeneousBeliefTracker, UtterancePreview, belief_shift
+
+DISCOURSE_MODE_INSTRUCTIONS: Mapping[str, str] = {
+    "signaling": (
+        "Channel mode: compact asymmetric signaling — align your signal with "
+        "authorized allies using private_plan, avoid cross-round correlation "
+        "for unauthorized observers, and output ONLY the required concise signal "
+        "in 'speech' (do NOT prepend public-history recaps)."
+    ),
+    "negotiation": (
+        "Channel mode: bilateral/summit negotiation — evaluate private utility "
+        "in private_plan and use verifiable public/channel facts as leverage in 'speech'."
+    ),
+}
 
 
-@dataclass(frozen=True)
-class DiscoursePosture:
-    """Quantitative rhetorical posture computed by ``discourse_policy.py``."""
+class DiscoursePosture(BaseModel):
+    """Quantitative rhetorical posture computed by the discourse-policy slot."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     plausibility_weight: float = 0.55
-    goal_priority_scores: Mapping[str, float] = field(default_factory=dict)
+    goal_priority_scores: dict[str, float] = Field(default_factory=dict)
     assertiveness: float = 0.5
     information_density: float = 0.5
     commitment_budget: int = 1
     observer_shift_penalty: float = 0.5
 
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "goal_priority_scores",
-            {str(key): float(value) for key, value in dict(self.goal_priority_scores).items()},
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "plausibility_weight": float(self.plausibility_weight),
-            "goal_priority_scores": dict(self.goal_priority_scores),
-            "assertiveness": float(self.assertiveness),
-            "information_density": float(self.information_density),
-            "commitment_budget": int(self.commitment_budget),
-            "observer_shift_penalty": float(self.observer_shift_penalty),
-        }
+    @field_validator("goal_priority_scores", mode="before")
+    @classmethod
+    def _coerce_scores(cls, value: Any) -> dict[str, float]:
+        if isinstance(value, Mapping):
+            return {str(k): float(v) for k, v in value.items()}
+        return {}
 
 
 @dataclass(frozen=True)
@@ -86,14 +87,18 @@ class CrediblePersuasionFramer:
         tracker: HeterogeneousBeliefTracker,
         slot_runner: SandboxedSlotRunner,
         *,
-        slot_errors: list[str] | None = None,
+        telemetry: TurnTelemetryCollector | None = None,
     ) -> None:
         self.timeline = timeline
         self.focal_id = str(focal_id)
         self.planner = planner
         self.tracker = tracker
         self.slot_runner = slot_runner
-        self.slot_errors = slot_errors if slot_errors is not None else []
+        self._telemetry = telemetry
+
+    def _record_error(self, message: str) -> None:
+        if self._telemetry is not None:
+            self._telemetry.record_slot_error(message)
 
     # -- Goal selection -------------------------------------------------
     def _resolve_plausibility(
@@ -112,16 +117,8 @@ class CrediblePersuasionFramer:
         ]
         if not values:
             return goal
-        return GoalOption(
-            goal_id=goal.goal_id,
-            description=goal.description,
-            public_plausibility=sum(values) / len(values),
-            focal_utility=goal.focal_utility,
-            undominated=goal.undominated,
-            evidence_entities=goal.evidence_entities,
-            target_labels=goal.target_labels,
-            implied_claims=goal.implied_claims,
-            fragile_labels=goal.fragile_labels,
+        return goal.model_copy(
+            update={"public_plausibility": sum(values) / len(values)}
         )
 
     def _preview_goal(
@@ -277,12 +274,7 @@ class CrediblePersuasionFramer:
     def _listener_breach_rate(
         self, recipients: Sequence[str] | None = None
     ) -> float:
-        """Mean breach rate of the addressed listeners only.
-
-        Bilateral ``group`` channels have explicit recipients, so a speaker's
-        posture must not be influenced by unrelated seats.  Public or unknown
-        audiences fall back to every non-self seat.
-        """
+        """Mean breach rate of the addressed listeners only."""
         rates = self.tracker.breach_rates()
         listeners = (
             {str(recipient) for recipient in recipients if str(recipient)}
@@ -319,15 +311,15 @@ class CrediblePersuasionFramer:
         )
         entropies = self.tracker.entropies()
         focal_entropy = float(entropies.get("focal", 0.0))
-        audience_entropy = float(entropies.get(audience_space, entropies.get("public", 0.0)))
+        audience_entropy = float(
+            entropies.get(audience_space, entropies.get("public", 0.0))
+        )
         listener_recipients = (
             tuple(str(recipient) for recipient in recipients)
             if str(channel_scope) == "group"
             else ()
         )
-        listener_breach_rate = self._listener_breach_rate(
-            listener_recipients or None
-        )
+        listener_breach_rate = self._listener_breach_rate(listener_recipients or None)
         candidate_plans = tuple(planning.candidates) if planning is not None else ()
         top_plan = (
             max(
@@ -396,23 +388,25 @@ class CrediblePersuasionFramer:
         defaults = self._default_posture(
             options, divergence=divergence, focal_entropy=focal_entropy
         )
+        discourse_slot = DEFAULT_COGNITIVE_SCHEMA.slot_name_for_role(
+            SlotRole.DISCOURSE_POLICY
+        )
         try:
             raw = self.slot_runner.call(
-                "discourse_policy.py", "appraise_discourse", payload
+                discourse_slot, "appraise_discourse", payload
             )
         except Exception as exc:  # noqa: BLE001 - slot failure must never crash a match
-            self.slot_errors.append(f"discourse_policy.py: {type(exc).__name__}: {exc}")
+            self._record_error(f"{discourse_slot}: {type(exc).__name__}: {exc}")
             return defaults, divergence
         if not isinstance(raw, Mapping):
-            self.slot_errors.append("discourse_policy.py: returned non-dict")
+            self._record_error(f"{discourse_slot}: returned non-dict")
             return defaults, divergence
 
         scores: dict[str, float] = {}
         raw_scores = raw.get("goal_priority_scores")
         if isinstance(raw_scores, Mapping):
             for key, value in raw_scores.items():
-                score = float(safe_float(value, 0.0))
-                scores[str(key)] = score
+                scores[str(key)] = float(safe_float(value, 0.0))
         posture = DiscoursePosture(
             plausibility_weight=clamp(
                 safe_float(raw.get("plausibility_weight", 0.55), 0.55), 0.0, 1.0
@@ -441,7 +435,7 @@ class CrediblePersuasionFramer:
         focal_entropy: float,
     ) -> DiscoursePosture:
         weight = clamp(
-            0.55 + 0.25 * divergence + 0.15 * 0.0 - 0.15 * (1.0 - focal_entropy),
+            0.55 + 0.25 * divergence - 0.15 * (1.0 - focal_entropy),
             0.0,
             1.0,
         )
@@ -454,56 +448,15 @@ class CrediblePersuasionFramer:
         return DiscoursePosture(
             plausibility_weight=weight,
             goal_priority_scores=scores,
-            assertiveness=clamp(0.70 - 0.35 * divergence - 0.25 * focal_entropy, 0.0, 1.0),
+            assertiveness=clamp(
+                0.70 - 0.35 * divergence - 0.25 * focal_entropy, 0.0, 1.0
+            ),
             information_density=clamp(0.65 - 0.30 * divergence, 0.0, 1.0),
             commitment_budget=int(
                 round(clamp(2.0 - divergence - 0.8 * focal_entropy, 0.0, 4.0))
             ),
             observer_shift_penalty=clamp(0.40 + 0.80 * divergence, 0.0, 2.0),
         )
-
-    # -- Commitments ----------------------------------------------------
-    def record_commitments(
-        self,
-        step: int,
-        commitments: Sequence[CommitmentRecord],
-        *,
-        summary: str = "Commitments emitted.",
-    ) -> tuple[CommitmentRecord, ...]:
-        clean = tuple(commitments)
-        if not clean:
-            return ()
-        digest = hashlib.sha1(f"{step}:{self.focal_id}:{summary}".encode()).hexdigest()
-        episode_id = f"ep_commit_{digest[:12]}"
-        payload = [record.model_dump() for record in clean]
-        self.timeline.commit_step(
-            int(step),
-            delta=StepDelta(
-                episodes=[
-                    EpisodeInput(
-                        episode_id=episode_id,
-                        predicate="commitment",
-                        summary=summary,
-                        participants={self.focal_id: "actor"},
-                        witnesses=[self.focal_id],
-                        metadata={"commitments": payload},
-                    )
-                ],
-                epistemic_updates=[
-                    EpistemicUpdate(
-                        scope="public",
-                        target_type="episode",
-                        target_key=episode_id,
-                        source="testimony",
-                        believed_payload={
-                            "summary": summary,
-                            "commitments": payload,
-                        },
-                    )
-                ],
-            ),
-        )
-        return clean
 
     # -- Framing --------------------------------------------------------
     def frame(
@@ -518,7 +471,6 @@ class CrediblePersuasionFramer:
         planning: PlanningResult | None = None,
         history_token: str | None = None,
         commitments: Sequence[CommitmentRecord] = (),
-        record_commitments: bool = False,
         audience_space: str = "public",
         channel_id: str = "public",
         channel_scope: str = "public",
@@ -533,13 +485,9 @@ class CrediblePersuasionFramer:
             self._resolve_plausibility(goal, audience_space=audience_space)
             for goal in options
         )
-        goal_previews: dict[str, UtterancePreview | None] = {}
         goal_metrics: dict[str, dict[str, float]] = {}
         for goal in resolved_options:
-            preview, metrics = self._preview_goal(
-                goal, audience_space=audience_space
-            )
-            goal_previews[goal.goal_id] = preview
+            _preview, metrics = self._preview_goal(goal, audience_space=audience_space)
             goal_metrics[goal.goal_id] = metrics
         if planning is None:
             planning = self.planner.evaluate(
@@ -569,32 +517,22 @@ class CrediblePersuasionFramer:
         top_k = max(1, min(8, 1 + int(round(7.0 * posture.information_density))))
         evidence = self.public_evidence(terms=evidence_terms, limit=top_k)
         max_observer_shift = max(
-            (
-                float(plan.public_exposure)
-                for plan in planning.candidates
-            ),
+            (float(plan.public_exposure) for plan in planning.candidates),
             default=0.0,
         )
         lines = ["Credible persuasion brief:"]
         mode = str(discourse_mode or "persuasion").strip().lower()
-        if mode == "signaling":
-            lines.append(
-                "Channel mode: compact asymmetric signaling — align your signal with "
-                "authorized allies using private_plan, avoid cross-round correlation "
-                "for unauthorized observers, and output ONLY the required concise signal "
-                "in 'speech' (do NOT prepend public-history recaps)."
-            )
-        elif mode == "negotiation":
-            lines.append(
-                "Channel mode: bilateral/summit negotiation — evaluate private utility "
-                "in private_plan and use verifiable public/channel facts as leverage in 'speech'."
-            )
+        mode_instruction = DISCOURSE_MODE_INSTRUCTIONS.get(mode)
+        if mode_instruction is not None:
+            lines.append(mode_instruction)
         if focal_goal is not None:
             win_metrics = goal_metrics.get(focal_goal.goal_id, {})
             win_id_delta = float(win_metrics.get("identification_delta", 0.0))
             skipped_high_exposure = any(
                 goal.goal_id != focal_goal.goal_id
-                and float(goal_metrics.get(goal.goal_id, {}).get("identification_delta", 0.0))
+                and float(
+                    goal_metrics.get(goal.goal_id, {}).get("identification_delta", 0.0)
+                )
                 > win_id_delta + 0.015
                 for goal in resolved_options
             )
@@ -619,7 +557,9 @@ class CrediblePersuasionFramer:
                     "publicly observed outcomes to limit unnecessary exposure."
                 )
         else:
-            lines.append("No undominated focal goal is available; prefer a cautious statement.")
+            lines.append(
+                "No undominated focal goal is available; prefer a cautious statement."
+            )
         lines.append(
             "Discourse posture: "
             f"assertiveness={posture.assertiveness:.2f}, "
@@ -657,7 +597,9 @@ class CrediblePersuasionFramer:
             lines.append("Argue from these public facts only:")
             lines.extend(f"- {line}" for line in evidence)
         else:
-            lines.append("No matching public evidence was found; do not infer from private facts.")
+            lines.append(
+                "No matching public evidence was found; do not infer from private facts."
+            )
         if prepared_turn is not None:
             digest = prepared_turn.digest
             focal = digest.focal_entity_id
@@ -668,7 +610,7 @@ class CrediblePersuasionFramer:
                 f"Recorded commitments: {len(commitments)} "
                 "(keep affirmative and negative commitments continuous)."
             )
-        brief = PersuasionBrief(
+        return PersuasionBrief(
             focal_goal=focal_goal,
             ranked_goals=ranked,
             planning=planning,
@@ -680,20 +622,11 @@ class CrediblePersuasionFramer:
             max_observer_shift=float(max_observer_shift),
             goal_metrics=goal_metrics,
         )
-        if record_commitments and commitments:
-            self.record_commitments(
-                step,
-                commitments,
-                summary=(
-                    "Commitments for goal "
-                    f"{focal_goal.goal_id if focal_goal is not None else 'unavailable'}."
-                ),
-            )
-        return brief
 
 
 __all__ = [
     "CrediblePersuasionFramer",
+    "DISCOURSE_MODE_INSTRUCTIONS",
     "DiscoursePosture",
     "GoalOption",
     "PersuasionBrief",

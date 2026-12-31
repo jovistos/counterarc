@@ -8,12 +8,12 @@ CounterArc prevents both classes of leakage through physical memory isolation, t
 
 ## 1. Physical Per-Seat World Isolation
 
-Every `CounterArcAgent` owns a dedicated [`WorldMemoryAdapter`](../../src/counterarc/runtime/memory.py) wrapping an isolated in-memory [`canonarc.World.ephemeral()`](../../src/counterarc/runtime/memory.py#L310-L346) instance and `"main"` timeline:
+Every `CounterArcAgent` owns a dedicated [`WorldMemoryAdapter`](../../src/counterarc/runtime/memory/adapter.py) wrapping an isolated in-memory [`canonarc.World.ephemeral()`](../../src/counterarc/runtime/memory/adapter.py) instance and `"main"` timeline:
 
 - **Zero shared world state**: Seat A and Seat B never share a `canonarc.World`, SQLite store, or `Timeline`. Seat A physically cannot query events that [`drive_match()`](../../src/counterarc/core/match.py) never delivered to Seat A.
 - **Copy-on-write branching (`fork()` & `snapshot()`)**:
   - When an algorithm needs counterfactual or prefix-tree rollouts (such as Leduc's exact 288-infoset [`extract_leduc_prefix_policy`](../../src/counterarc/plugins/leduc/nash_eval.py#L139-L319)), calling [`CounterArcAgent.fork()`](../../src/counterarc/runtime/agent.py#L272-L345) invokes `WorldMemoryAdapter.fork()` -> `timeline.branch(head_step, f"{focal_id}_fork_{uuid}")` alongside `belief_tracker.fork()`.
-  - Speculative lookahead inside [`SpeculativeSignalingPlanner._simulate_public_action`](../../src/counterarc/runtime/planner.py#L312-L359) uses `with self.timeline.speculate() as speculative:`, automatically rolling back speculative episodes when exiting the context manager.
+  - Speculative lookahead inside [`SpeculativeSignalingPlanner._simulate_public_action`](../../src/counterarc/runtime/planner/signaling.py) uses `with self.timeline.speculate() as speculative:`, automatically rolling back speculative episodes when exiting the context manager.
 
 ---
 
@@ -22,7 +22,7 @@ Every `CounterArcAgent` owns a dedicated [`WorldMemoryAdapter`](../../src/counte
 Every [`ObservationEvent`](../../src/counterarc/core/epistemic_ir.py#L397-L415) emitted by an `EpisodeEnv` carries an explicit `scope: ObservationScope` (`"public" | "group" | "chain"`). Visibility is enforced at **two independent layers**:
 
 1. **Match-Driver Gate (`core/match.py`)**: [`event_visible_to(event, seat_id)`](../../src/counterarc/core/match.py#L75-L83) and [`observations_for_seat(events, seat_id)`](../../src/counterarc/core/match.py#L86-L90) strip out every event the seat is not authorized to witness before `agent.observe(...)` is ever called.
-2. **Seat Timeline Provenance (`runtime/memory.py`)**: Inside the recipient's `WorldMemoryAdapter.ingest_event(event)`, the observation is committed with an explicit `canonarc.models.EpistemicUpdate` recording *who else* knows this fact—so the seat can distinguish public common knowledge from coalition secrets and private perceptions!
+2. **Seat Timeline Provenance (`runtime/memory/adapter.py`)**: Inside the recipient's `WorldMemoryAdapter.ingest_event(event)`, the observation is committed with an explicit `canonarc.models.EpistemicUpdate` recording *who else* knows this fact—so the seat can distinguish public common knowledge from coalition secrets and private perceptions!
 
 | `ObservationEvent.scope` | Driver Delivery Rule (`event_visible_to`) | `canonarc` `EpistemicUpdate` Committed | Visible to `POVSpec.public()`? | Primary Domain Examples |
 |---|---|---|---|---|
@@ -34,7 +34,7 @@ Every [`ObservationEvent`](../../src/counterarc/core/epistemic_ir.py#L397-L415) 
 
 ## 3. Parallel Theory-of-Mind Belief Spaces
 
-Because an action or utterance looks different to an observer who lacks the actor's private secrets, [`HeterogeneousBeliefTracker`](../../src/counterarc/runtime/belief_tracker.py) maintains parallel exact [`canonarc.tom.ConstraintSpace`](../../src/counterarc/runtime/belief_tracker.py#L412-L581) distributions with strictly isolated per-space action ledgers (`_ActionHistoryLedger`), claim ledgers (`_ClaimHistoryLedger`), and L0/L1/L2 actor mixture states (`ActorBeliefState`):
+Because an action or utterance looks different to an observer who lacks the actor's private secrets, [`HeterogeneousBeliefTracker`](../../src/counterarc/runtime/tom/tracker.py) maintains parallel exact [`canonarc.tom.ConstraintSpace`](../../src/counterarc/runtime/tom/space_backend.py) distributions with strictly isolated per-space action ledgers (`_ActionHistoryLedger`), claim ledgers (`_ClaimHistoryLedger`), and L0/L1/L2 actor mixture states (`ActorBeliefState`):
 
 ```mermaid
 flowchart LR
@@ -110,19 +110,19 @@ flowchart TD
 
 ## 5. Public `canonarc` API Boundary Map
 
-CounterArc treats `canonarc` (`>= 0.3.0`) strictly as an external library with a sealed public contract. [`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py#L44-L63) whitelists the 16 allowed `canonarc` subpackages (`bible`, `embedders`, `engine`, `epistemics`, `extractors`, `hooks`, `keys`, `models`, `observability`, `policy`, `presets`, `store`, `tom`, `verify`, `workflows`) and forbids `. _runtime` and `timeline.store`.
+CounterArc treats `canonarc` (`>= 0.4.0`) strictly as an external library with a sealed public contract. [`tests/architecture/test_import_dag_and_isolation.py`](../../tests/architecture/test_import_dag_and_isolation.py) whitelists the 16 allowed `canonarc` subpackages (`bible`, `embedders`, `engine`, `epistemics`, `extractors`, `hooks`, `keys`, `models`, `observability`, `policy`, `presets`, `store`, `tom`, `verify`, `workflows`) and forbids `. _runtime` and `timeline.store`.
 
 | `canonarc` Subpackage | Symbols Consumed by CounterArc | Where Used in CounterArc |
 |---|---|---|
-| `canonarc` (root) | `World`, `WorldPlugins`, `POVSpec` | `runtime/memory.py`, `runtime/speech.py` |
+| `canonarc` (root) | `World`, `WorldPlugins`, `POVSpec` | `runtime/memory/adapter.py`, `runtime/speech.py` |
 | `canonarc.embedders` | `OllamaEmbedder`, `OpenAICompatibleEmbedder` | `core/llm.py` (`build_embedder`) |
-| `canonarc.engine.config` | `RetrievalQuery` | `runtime/memory.py`, `coordinator.py`, `planner.py`, `persuasion.py`, `speech.py` |
+| `canonarc.engine.config` | `RetrievalQuery` | `runtime/memory/adapter.py`, `coordinator.py`, `planner/signaling.py`, `persuasion.py`, `speech.py` |
 | `canonarc.epistemics` | `POVSpec`, `trace_gap_trajectory`, `epistemic_diff`, `query_awareness` | `critic/postmortem.py`, `league/anti_cipher.py`, `runtime/*` |
 | `canonarc.extractors` | `OpenAICompatibleExtractor`, `TokenUsage`, `load_dotenv` | `core/llm.py`, `cli.py` |
-| `canonarc.keys` | `edge_subject_key` | `runtime/belief_tracker.py` (`write_role_credences`) |
-| `canonarc.models` | `CommitmentPolarity`, `CommitmentRecord`, `DirectedEdgeRecord`, `EntityRecord`, `EpisodeInput`, `EpistemicUpdate`, `ObservedBehavior`, `SituatedIntent`, `StepDelta`, `VerificationScorecard` | `runtime/memory.py`, `planner.py`, `persuasion.py`, `speech.py` |
-| `canonarc.policy` | `VerificationPolicy`, `WorldPolicy` | `runtime/memory.py` |
-| `canonarc.store.protocols` | `TimelineBranchConflictError` | `runtime/memory.py` (`restore`) |
-| `canonarc.tom` | `BeliefSpace`, `ConstraintSpace`, `SubsetCountConstraint`, `ContradictionDetector`, `find_intervening_episode_ids`, `revise_edge_credence`, `infer_actor_goals`, `GoalInferenceResult` | `core/epistemic_ir.py`, `runtime/belief_tracker.py`, `memory.py`, `planner.py`, all 4 `plugins/*/plugin.py` |
+| `canonarc.keys` | `edge_subject_key` | `runtime/tom/tracker.py` (`write_role_credences`) |
+| `canonarc.models` | `CommitmentPolarity`, `CommitmentRecord`, `DirectedEdgeRecord`, `EntityRecord`, `EpisodeInput`, `EpistemicUpdate`, `ObservedBehavior`, `SituatedIntent`, `StepDelta`, `VerificationScorecard` | `runtime/memory/adapter.py`, `planner/signaling.py`, `persuasion.py`, `speech.py` |
+| `canonarc.policy` | `VerificationPolicy`, `WorldPolicy` | `runtime/memory/adapter.py` |
+| `canonarc.store.protocols` | `TimelineBranchConflictError` | `runtime/memory/adapter.py` (`restore`) |
+| `canonarc.tom` | `BeliefSpace`, `ConstraintSpace`, `SubsetCountConstraint`, `ContradictionDetector`, `find_intervening_episode_ids`, `revise_edge_credence`, `infer_actor_goals`, `GoalInferenceResult` | `core/epistemic_ir.py`, `runtime/tom/tracker.py`, `runtime/memory/adapter.py`, `runtime/planner/signaling.py`, all 4 `plugins/*/epistemics.py` |
 | `canonarc.verify` | `VerificationService`, `DeterministicPOVLeakRule`, `ObserverInferenceProbeRule`, `LedgerFactConsistencyRule`, `CommitmentContinuityRule` | `runtime/speech.py` |
 | `canonarc.workflows` | `StepRunner`, `PreparedTurn` | `runtime/speech.py` |

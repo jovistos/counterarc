@@ -6,7 +6,7 @@ The **Resistance: Avalon** plugin ([`src/counterarc/plugins/avalon/`](../../src/
 
 ## 1. Topology, Variants, & Disjoint Split Decks
 
-- **Adapter Class**: `AvalonEnvPlugin` ([`avalon/plugin.py`](../../src/counterarc/plugins/avalon/plugin.py)), wrapping the instance-isolated `AvalonGameEnvironment` ([`avalon/engine.py`](../../src/counterarc/plugins/avalon/engine.py)).
+- **Adapter Class**: `AvalonEnvPlugin` ([`avalon/env.py`](../../src/counterarc/plugins/avalon/env.py), [`avalon/epistemics.py`](../../src/counterarc/plugins/avalon/epistemics.py), [`avalon/appraisal.py`](../../src/counterarc/plugins/avalon/appraisal.py)), wrapping the instance-isolated `AvalonGameEnvironment` ([`avalon/engine.py`](../../src/counterarc/plugins/avalon/engine.py)).
 - **`GameTopology`**:
   - `payoff_kind="team_zero_sum"`, `factions=("resistance", "spies")`
   - `utility_unit="win_share"`, `raw_utility_bounds=(0.0, 1.0)`, `baseline_utility=0.5` (`1.0` for winning faction seats, `0.0` for losing faction seats)
@@ -80,6 +80,6 @@ At match initialization (`_seed_visibility` & `_seed_belief_spaces`), `public_sp
 
 ## 5. Opponents, Sanitizer, & Multi-Objective Fitness
 
-- **Built-in Opponents (`avalon/opponents.py`)**: `"naive"` (`NaiveRuleOpponent` tracking consistent binary side assignments + coordinated Assassin/Minion quest fails), `"a0"` (`FlatTranscriptAgentParticipant`), `"shallow"` (`gen0-shallow`), `"random"` (`gen0-random`), and `"counterarc"` / `"gen0"`. `psro_anchor_opponents = ("gen0-counterarc", "gen0-shallow", "gen0-random")`.
+- **Built-in Opponents ([`avalon/naive.py`](../../src/counterarc/plugins/avalon/naive.py) & [`core/anchors.py`](../../src/counterarc/core/anchors.py))**: `"naive"` (`NaiveRuleOpponent` tracking consistent binary side assignments + coordinated Assassin/Minion quest fails), `"a0"` (`FlatTranscriptLLMParticipant`), `"shallow"` (`ShallowParticipant`), `"random"` (`RandomParticipant`), and `"counterarc"`. `psro_anchor_opponents = ("counterarc", "shallow", "random")`.
 - **Sanitizer (`AvalonDraftSanitizer`)**: Registers `FACT_PREDICATES = ("team_proposal", "team_vote", "quest_outcome")`; strips explicit role names (`Merlin`, `Morgana`, `Assassin`, ...), private-vision confessions (`"my role"`, `"night vision"`, `"informed evil"`), and repairs mismatched numeric team-size claims.
 - **5 Pareto Objectives (`extract_objectives`)**: `Resistance_WR`, `Spies_WR`, `Assassin_Acc`, `Calibration_1_minus_Brier`, and `Clean_Draft_Rate` (scalar fitness = unweighted mean of the 5 objectives), paired with 3 `DiagnosticRule`s (`avalon_clean_draft`, `avalon_assassination`, `avalon_merlin_camouflage`).

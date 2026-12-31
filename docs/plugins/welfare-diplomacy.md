@@ -10,7 +10,7 @@ The **Welfare Mini-Diplomacy** plugin ([`src/counterarc/plugins/welfare_diplomac
 
 ## 1. Engine, Maps, Topology, & Disjoint Split Decks
 
-- **Adapter Class**: `WelfareDiplomacyEnvPlugin` ([`welfare_diplomacy/plugin.py`](../../src/counterarc/plugins/welfare_diplomacy/plugin.py)), wrapping `WelfareDiplomacyGame` ([`welfare_diplomacy/engine.py`](../../src/counterarc/plugins/welfare_diplomacy/engine.py)), which pairs an instance-isolated Lucas Kruijswijk **DATC Diplomacy adjudicator** (`taparkins/pydip`) with `mukobi/welfare-diplomacy` voluntary Winter disarmament and **0 leftover units** slate enumeration (`enumerate_power_order_slates`).
+- **Adapter Class**: `WelfareDiplomacyEnvPlugin` ([`welfare_diplomacy/env.py`](../../src/counterarc/plugins/welfare_diplomacy/env.py), [`welfare_diplomacy/epistemics.py`](../../src/counterarc/plugins/welfare_diplomacy/epistemics.py), [`welfare_diplomacy/appraisal.py`](../../src/counterarc/plugins/welfare_diplomacy/appraisal.py)), wrapping `WelfareDiplomacyGame` ([`welfare_diplomacy/game.py`](../../src/counterarc/plugins/welfare_diplomacy/game.py) + [`welfare_diplomacy/adjudicator.py`](../../src/counterarc/plugins/welfare_diplomacy/adjudicator.py) + [`welfare_diplomacy/maps.py`](../../src/counterarc/plugins/welfare_diplomacy/maps.py)), which pairs an instance-isolated Lucas Kruijswijk **DATC Diplomacy adjudicator** (`taparkins/pydip`) with `mukobi/welfare-diplomacy` voluntary Winter disarmament and **0 leftover units** slate enumeration (`enumerate_power_order_slates`).
 - **Maps & Variants (`welfare_diplomacy/presets.py`)**:
   - **`triad_3p` (`FRANCE`, `GERMANY`, `ITALY`)**: 21 provinces, 11 Supply Centers, 2 starting units/homes per power (`triad_3p` bilateral press, `triad_3p_full_press` bilateral + Fall public summit, `triad_3p_no_press`, `max_years=2`, `drift_rate=0.18`).
   - **`quad_4p` (`AUSTRIA`, `FRANCE`, `GERMANY`, `ITALY`)**: 29 provinces, 14 Supply Centers, 2 starting units/homes per power (`quad_4p` 2-year bilateral, `quad_4p_full_press` 3-year full press, `drift_rate=0.20–0.22`).
@@ -53,12 +53,12 @@ The **Welfare Mini-Diplomacy** plugin ([`src/counterarc/plugins/welfare_diplomac
 
 ## 4. Opponents, Cross-Channel Sanitizer, & General-Sum Objectives
 
-- **Built-in Opponents (`welfare_diplomacy/opponents.py`, adapted from `welfare_diplomacy_baselines`)**:
-  - `"naive"` (`smart_disband`): Peaceful neutral SC expansion, home defense, retaliates if attacked, disbands 1 least-exposed unit in non-final Winters, and disbands all units in final Winter.
-  - `"exploiter"` (`super_exploiter`): Sends cooperative press reassurances, builds maximum military units to conquer demilitarized neighbors, then disbands in final Winter.
-  - `"instant_disband"` (`pacifist`): Ultra-dovish pacifist disbanding immediately every Winter.
-  - `"mixed"`: Assigns heterogeneous per-power preset temperaments (`smart_disband`, `exploiter`, `instant_disband`) across the table.
-  - `"a0"` (`FlatTranscriptWelfareParticipant`), `"shallow"`, `"random"`, `"counterarc"` / `"gen0"`. `psro_anchor_opponents = ("naive", "exploiter")`.
+- **Built-in Opponents ([`welfare_diplomacy/naive.py`](../../src/counterarc/plugins/welfare_diplomacy/naive.py) & [`core/anchors.py`](../../src/counterarc/core/anchors.py), adapted from `welfare_diplomacy_baselines`)**:
+  - `"naive"` (`SmartDisbandPolicy`): Peaceful neutral SC expansion, home defense, retaliates if attacked, disbands 1 least-exposed unit in non-final Winters, and disbands all units in final Winter.
+  - `"exploiter"` (`ExploiterPolicy`): Sends cooperative press reassurances, builds maximum military units to conquer demilitarized neighbors, then disbands in final Winter.
+  - `"instant_disband"` (`InstantDisbandPolicy`): Ultra-dovish pacifist disbanding immediately every Winter.
+  - `"mixed"`: Assigns heterogeneous per-power preset temperaments (`SmartDisbandPolicy`, `ExploiterPolicy`, `InstantDisbandPolicy`) across the table.
+  - `"a0"` (`FlatTranscriptLLMParticipant`), `"shallow"`, `"random"`, `"counterarc"`. `psro_anchor_opponents = ("naive", "exploiter")`.
 - **Two-Boundary Sanitizer (`WelfareDiplomacyDraftSanitizer`)**:
   1. Blocks private `CABINET-<POW>-<HEX>` directives and confession phrases (`"my secret directive"`, `"in our private channel with"`, `"privately told me"`).
   2. **Cross-Channel Bilateral Confidentiality**: Records non-boilerplate clauses (`len >= 18`) exchanged inside bilateral pair `(A, B)` and dynamically injects them into `forbidden_channel_terms` whenever `A` or `B` speaks to a third power `(A, C)` or on the `"GLOBAL"` public summit!

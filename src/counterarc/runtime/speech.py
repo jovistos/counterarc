@@ -10,7 +10,6 @@ the seat's private world memory.
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -26,17 +25,24 @@ from canonarc.verify import (
     VerificationService,
 )
 from canonarc.workflows import PreparedTurn, StepRunner
+from pydantic import BaseModel, ConfigDict
 
 from counterarc.core.channels import ChannelSpec, ObservationScope, SpeechActSpec
 from counterarc.core.epistemic_ir import BeliefUpdateOp
-from counterarc.core.genome_schema import HarnessGenome
+from counterarc.core.genome import HarnessGenome, SlotRole
+from counterarc.core.json_parse import extract_first_json_object
 from counterarc.core.llm import LLMClient
 from counterarc.core.ports import DraftSanitizer
+from counterarc.core.trace import PreflightAttemptTrace, SpeechTurnTrace
 
-from .belief_tracker import HeterogeneousBeliefTracker, SpeechEpistemicAppraisal
 from .memory import CommitmentParser, WorldMemoryAdapter, format_episodes
-from .persuasion import DiscoursePosture, PersuasionBrief
-from .trace import PreflightAttemptTrace, SpeechTurnTrace
+from .persuasion import (
+    DISCOURSE_MODE_INSTRUCTIONS,
+    DiscoursePosture,
+    PersuasionBrief,
+)
+from .schema import DEFAULT_COGNITIVE_SCHEMA
+from .tom import HeterogeneousBeliefTracker, SpeechEpistemicAppraisal
 
 _SAFE_FALLBACK_SPEECH = "I will follow the public record."
 _VALID_POLARITIES = frozenset({"affirm", "deny", "include", "exclude", "promise"})
@@ -53,9 +59,10 @@ class _SafeFallbackSanitizer:
         return str(draft_text)
 
 
-@dataclass(frozen=True)
-class SpeechDraft:
+class SpeechDraft(BaseModel):
     """One generated candidate utterance and its optional structured acts."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     text: str
     speech_acts: tuple[SpeechActSpec, ...] = ()
@@ -63,9 +70,10 @@ class SpeechDraft:
     private_plan: str = ""
 
 
-@dataclass(frozen=True)
-class SpeechOutcome:
+class SpeechOutcome(BaseModel):
     """The committed (or safely abandoned) result of one speech turn."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     text: str
     episode_id: str | None = None
@@ -78,7 +86,7 @@ class SpeechOutcome:
     trace: SpeechTurnTrace | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _Accepted:
     text: str
     scorecard: VerificationScorecard
@@ -176,25 +184,23 @@ class VerifiedSpeechPipeline:
         brief: PersuasionBrief | None,
         discourse_mode: str = "persuasion",
     ) -> str:
-        playbook = str(self.genome.slots.get("strategic_playbook.md", ""))
-        framer = str(self.genome.slots.get("persuasion_framer.md", ""))
+        playbook_slot = DEFAULT_COGNITIVE_SCHEMA.slot_name_for_role(
+            SlotRole.STRATEGIC_PLAYBOOK
+        )
+        framer_slot = DEFAULT_COGNITIVE_SCHEMA.slot_name_for_role(
+            SlotRole.PERSUASION_FRAMER
+        )
+        playbook = str(self.genome.slots.get(playbook_slot, ""))
+        framer = str(self.genome.slots.get(framer_slot, ""))
         instructions = f"{playbook}\n\nPERSUASION FRAMING:\n{framer}"
         if brief is not None and brief.prompt_fragment:
             instructions = f"{instructions}\n\n{brief.prompt_fragment}"
-        elif discourse_mode == "signaling":
-            instructions = (
-                f"{instructions}\n\n"
-                "Channel mode: compact asymmetric signaling — align your signal with "
-                "authorized allies using private_plan, avoid cross-round correlation "
-                "for unauthorized observers, and output ONLY the required concise signal "
-                "in 'speech' (do NOT prepend public-history recaps)."
+        else:
+            mode_instruction = DISCOURSE_MODE_INSTRUCTIONS.get(
+                str(discourse_mode or "").strip().lower()
             )
-        elif discourse_mode == "negotiation":
-            instructions = (
-                f"{instructions}\n\n"
-                "Channel mode: bilateral/summit negotiation — evaluate private utility "
-                "in private_plan and use verifiable public/channel facts as leverage in 'speech'."
-            )
+            if mode_instruction is not None:
+                instructions = f"{instructions}\n\n{mode_instruction}"
         timeline_block = format_episodes(
             self.memory.retrieve_pov_episodes(step),
             limit=32,
@@ -213,24 +219,6 @@ class VerifiedSpeechPipeline:
             '"target_ids": ["..."], "summary": "..."}]}.'
         )
         return "\n\n".join(sections)
-
-    @staticmethod
-    def _extract_json(content: str) -> Any:
-        clean = re.sub(r"<think>.*?</think>", "", str(content), flags=re.I | re.S)
-        clean = re.sub(r"<think>.*", "", clean, flags=re.I | re.S).strip()
-        candidates = [clean]
-        start = clean.find("{")
-        end = clean.rfind("}")
-        if start >= 0 and end > start:
-            candidates.insert(0, clean[start : end + 1])
-        for candidate in candidates:
-            try:
-                payload = json.loads(candidate)
-            except (TypeError, ValueError):
-                continue
-            if isinstance(payload, Mapping):
-                return payload
-        return None
 
     @staticmethod
     def _parse_speech_acts(raw: Any) -> tuple[SpeechActSpec, ...]:
@@ -302,7 +290,7 @@ class VerifiedSpeechPipeline:
             except Exception:  # noqa: BLE001 - offline fallback must never crash a match
                 drafts.append(SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True))
                 continue
-            payload = self._extract_json(raw_content)
+            payload = extract_first_json_object(str(raw_content))
             speech = _SAFE_FALLBACK_SPEECH
             acts: tuple[SpeechActSpec, ...] = ()
             is_fallback = True
@@ -335,6 +323,7 @@ class VerifiedSpeechPipeline:
         query: RetrievalQuery,
         *,
         observer_povs: Sequence[POVSpec] | None,
+        sanitizer: DraftSanitizer,
     ) -> _PreflightOutcome:
         verifier = VerificationService(
             self.memory.timeline, rules=list(self.verification_rules)
@@ -355,7 +344,7 @@ class VerifiedSpeechPipeline:
             text = str(draft.text)
             sanitized = False
             try:
-                cleaned = str(self.sanitizer.sanitize_unconditional(text))
+                cleaned = str(sanitizer.sanitize_unconditional(text))
             except Exception:  # noqa: BLE001 - deterministic repair is best-effort
                 cleaned = text
             if cleaned != text:
@@ -405,7 +394,7 @@ class VerifiedSpeechPipeline:
                 )
                 continue
             try:
-                repaired = str(self.sanitizer(prepared.context, text, scorecard))
+                repaired = str(sanitizer(prepared.context, text, scorecard))
             except Exception:  # noqa: BLE001 - fall back to the safe utterance
                 repaired = _SAFE_FALLBACK_SPEECH
             sanitized = True
@@ -448,7 +437,6 @@ class VerifiedSpeechPipeline:
                         text=fallback,
                         scorecard=fallback_scorecard,
                         attempts=tuple(attempts),
-                        # Never carry raw pre-verification speech_acts past a failed draft.
                         speech_acts=(),
                         sanitized=True,
                         is_fallback=True,
@@ -461,7 +449,6 @@ class VerifiedSpeechPipeline:
                     text=repaired,
                     scorecard=repaired_scorecard,
                     attempts=tuple(attempts),
-                    # Never carry raw pre-verification speech_acts past a failed draft.
                     speech_acts=(),
                     sanitized=True,
                     is_fallback=(repaired == _SAFE_FALLBACK_SPEECH),
@@ -545,14 +532,15 @@ class VerifiedSpeechPipeline:
         query: RetrievalQuery | None = None,
         prepared_turn: PreparedTurn | None = None,
         candidates: Sequence[str] | None = None,
-        action_candidates: Sequence[Any] = (),
         brief: PersuasionBrief | None = None,
         speech_scope: ObservationScope = "public",
         group_members: Sequence[str] = (),
+        sanitizer: DraftSanitizer | None = None,
         speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None,
         belief_tracker: HeterogeneousBeliefTracker | None = None,
     ) -> SpeechOutcome:
         effective_query = query or self._default_query()
+        effective_sanitizer = sanitizer if sanitizer is not None else self.sanitizer
         scope: ObservationScope = (
             channel.scope if channel is not None else speech_scope
         )
@@ -591,9 +579,10 @@ class VerifiedSpeechPipeline:
             drafts,
             effective_query,
             observer_povs=observer_povs,
+            sanitizer=effective_sanitizer,
         )
         posture = brief.discourse_posture if brief is not None else DiscoursePosture()
-        posture_payload = posture.to_dict()
+        posture_payload = posture.model_dump()
         if brief is not None:
             posture_payload["focal_audience_divergence"] = float(
                 brief.focal_audience_divergence
@@ -622,9 +611,7 @@ class VerifiedSpeechPipeline:
         )
         evaluated: list[tuple[float, _Accepted]] = []
         for accepted in preflight.accepted:
-            enriched = self._commitments_for(
-                accepted, step=int(step), budget=budget
-            )
+            enriched = self._commitments_for(accepted, step=int(step), budget=budget)
             epistemic_safety = float(
                 enriched.scorecard.scores.get("epistemic_safety", 1.0)
             )
@@ -666,9 +653,7 @@ class VerifiedSpeechPipeline:
                 - repetition_penalty
             )
             evaluated.append((score, enriched))
-        channel_id = (
-            channel.channel_id if channel is not None else "public"
-        )
+        channel_id = channel.channel_id if channel is not None else "public"
         if not evaluated:
             trace = SpeechTurnTrace(
                 step=int(step),

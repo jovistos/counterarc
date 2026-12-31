@@ -1,16 +1,23 @@
 """Topology-aware seat/faction rotation designs.
 
 A rotation assigns candidate and opponent ownership to seats while preserving
-the faction layout.  Two-faction games swap which faction the candidate
-controls; N-faction games run one rotation per focal faction with the candidate
-on that faction and the opponent on all others.
+the faction layout:
+
+* Two-faction games swap which faction the candidate controls.
+* N-faction games (N > 2) run one rotation per focal faction with the candidate
+  on that faction and the opponent on all others.
+* Single-faction cooperative games (N >= 2 seats) rotate one focal candidate
+  seat across N-1 opponent teammates via :class:`CooperativeSeatRotationDesign`
+  (falling back to homogeneous self-play only when N == 1 or both policies are
+  identical).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
+
+from pydantic import BaseModel, ConfigDict
 
 from counterarc.core.topology import GameTopology
 
@@ -18,9 +25,10 @@ Owner = Literal["candidate", "opponent"]
 RotationMode = Literal["auto", "coalition_defense", "selfplay"]
 
 
-@dataclass(frozen=True)
-class SeatRoleAssignment:
+class SeatRoleAssignment(BaseModel):
     """One seat's ownership inside a rotation."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     seat_id: str
     faction_id: str
@@ -114,15 +122,50 @@ class FocalFactionRotationDesign:
         )
 
 
-class ProfileTableDesign:
-    """Evaluates explicit N-policy profiles, one rotation row per profile.
+class CooperativeSeatRotationDesign:
+    """1-faction cooperative rotation: 1 focal candidate seat vs N-1 opponent teammates.
 
-    A profile maps either seat ids or faction ids to policy ids.  Unlike the
-    two-policy swap designs, every seat may run a different opponent policy in
-    the same rotation.  The seat whose policy id equals ``candidate_policy_id``
-    is owned by the candidate; all other seats are opponents and retain their
-    assigned policy ids for the participant builder to resolve.
+    Falls back to :class:`HomogeneousSelfPlayDesign` only when there is a single
+    seat (``N == 1``) or when ``candidate_policy_id == opponent_policy_id``.
     """
+
+    def rotations(
+        self,
+        topology: GameTopology,
+        *,
+        candidate_policy_id: str,
+        opponent_policy_id: str,
+    ) -> tuple[tuple[SeatRoleAssignment, ...], ...]:
+        seats = tuple(str(seat_id) for seat_id in topology.seat_factions)
+        if len(seats) <= 1 or str(candidate_policy_id) == str(opponent_policy_id):
+            return HomogeneousSelfPlayDesign().rotations(
+                topology,
+                candidate_policy_id=candidate_policy_id,
+                opponent_policy_id=opponent_policy_id,
+            )
+        rotations: list[tuple[SeatRoleAssignment, ...]] = []
+        for focal_seat in seats:
+            assignments: list[SeatRoleAssignment] = []
+            for seat_id in seats:
+                owner: Owner = "candidate" if seat_id == focal_seat else "opponent"
+                assignments.append(
+                    SeatRoleAssignment(
+                        seat_id=seat_id,
+                        faction_id=topology.faction_of(seat_id),
+                        owner=owner,
+                        policy_id=(
+                            str(candidate_policy_id)
+                            if owner == "candidate"
+                            else str(opponent_policy_id)
+                        ),
+                    )
+                )
+            rotations.append(tuple(assignments))
+        return tuple(rotations)
+
+
+class ProfileTableDesign:
+    """Evaluates explicit N-policy profiles, one rotation row per profile."""
 
     def __init__(
         self, profiles: Mapping[str, str] | Sequence[Mapping[str, str]]
@@ -186,10 +229,12 @@ class ProfileTableDesign:
 
 
 def auto_rotation_design(topology: GameTopology) -> RotationDesign:
-    """Selects FactionSwap for two factions, FocalFactionRotation otherwise."""
+    """Selects FactionSwap (2 factions), FocalFactionRotation (>2), or CooperativeSeatRotation (1)."""
     if len(topology.factions) == 2:
         return FactionSwapDesign()
-    return FocalFactionRotationDesign()
+    if len(topology.factions) > 2:
+        return FocalFactionRotationDesign()
+    return CooperativeSeatRotationDesign()
 
 
 class CoalitionDefenseRotationDesign:
@@ -270,9 +315,10 @@ def resolve_rotation_design(
     )
 
 
-@dataclass(frozen=True)
-class ModeRotationDesign:
+class ModeRotationDesign(BaseModel):
     """Topology-deferred RotationDesign wrapper for declarative CLI modes."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     mode: RotationMode = "auto"
 
@@ -311,6 +357,7 @@ def opponent_seats(rotation: Sequence[SeatRoleAssignment]) -> tuple[str, ...]:
 
 __all__ = [
     "CoalitionDefenseRotationDesign",
+    "CooperativeSeatRotationDesign",
     "FactionSwapDesign",
     "FocalFactionRotationDesign",
     "HomogeneousSelfPlayDesign",

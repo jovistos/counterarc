@@ -1,37 +1,31 @@
 """Frontier action selection with a deterministic, domain-neutral fallback.
 
-The selector renders POV timeline facts, calibrated posteriors, the symmetry
-coordinator's rank/directive, and the ranked Pareto frontier, then asks the
-language model for one legal action id.  If the model is unavailable or returns
-an illegal id, the fallback is purely structural:
-
-1. a non-catastrophic coordination action resolved from the typed
-   quota/partition directive, else
-2. ``TurnContext.preferred_action_id`` when it is on the undominated frontier,
-3. the highest-priority undominated action.
-
-No environment-specific action names appear here.
+The selector renders POV timeline facts, calibrated posteriors (including
+active group belief spaces), the symmetry coordinator's rank/directive, and
+the ranked Pareto frontier, then asks the language model for one legal action
+id.  If the model is unavailable or returns an illegal id, the fallback is
+purely structural.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 from counterarc.core.channels import StageSpec
-from counterarc.core.epistemic_ir import ActionCandidate, CoordinationSpec
-from counterarc.core.genome_schema import HarnessGenome
+from counterarc.core.epistemic_ir import ActionCandidate
+from counterarc.core.genome import HarnessGenome, SlotRole
+from counterarc.core.json_parse import extract_first_json_object
 from counterarc.core.llm import LLMClient
 from counterarc.core.ports import TurnContext
 from counterarc.core.qbr import quantal_frontier_distribution
+from counterarc.core.telemetry import TurnTelemetryCollector
 
 from .coordinator import CoordinationPlan, SymmetryCoordinator
 from .memory import WorldMemoryAdapter, format_episodes
 from .planner import PlannedAction, PlanningResult, SpeculativeSignalingPlanner
+from .schema import DEFAULT_COGNITIVE_SCHEMA
 
 
 def _format_interval(point: float, lo: float, hi: float) -> str:
@@ -43,7 +37,36 @@ def _format_interval(point: float, lo: float, hi: float) -> str:
     return f"{p:.3f}"
 
 
-@dataclass(frozen=True)
+def _format_plan_line(plan: PlannedAction) -> str:
+    id_risk = plan.metadata.get("identification_risk")
+    id_risk_str = f", id_risk={float(id_risk):.3f}" if id_risk is not None else ""
+    sig_str = _format_interval(
+        plan.unconditional_signal,
+        plan.unconditional_signal_lower,
+        plan.unconditional_signal_upper,
+    )
+    cont_str = _format_interval(
+        plan.continuation_value,
+        plan.continuation_lower,
+        plan.continuation_upper,
+    )
+    voi_str = (
+        f", vo_info={plan.expected_info_gain:.3f}"
+        if plan.expected_info_gain > 0.0
+        else ""
+    )
+    return (
+        f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
+        f"total={plan.total_value:.3f}, "
+        f"exposure={plan.public_exposure:.3f}, "
+        f"signal={sig_str}, "
+        f"continuation={cont_str}, "
+        f"risk={plan.expected_risk:.3f}{id_risk_str}{voi_str}, "
+        f"terminal={plan.terminal_transition}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class SelectionResult:
     """Chosen action plus the structural facts that produced it."""
 
@@ -85,8 +108,7 @@ class FrontierActionSelector:
         planner: SpeculativeSignalingPlanner | None,
         coordinator: SymmetryCoordinator | None,
         use_llm_for_actions: bool = True,
-        counters: dict[str, int] | None = None,
-        slot_errors: list[str] | None = None,
+        telemetry: TurnTelemetryCollector | None = None,
         frontier_mix_tau: float = 0.0,
         mix_seed: int = 0,
     ) -> None:
@@ -97,8 +119,7 @@ class FrontierActionSelector:
         self.planner = planner
         self.coordinator = coordinator
         self.use_llm_for_actions = bool(use_llm_for_actions)
-        self.counters = counters if counters is not None else {}
-        self.slot_errors = slot_errors if slot_errors is not None else []
+        self._telemetry = telemetry
         self.frontier_mix_tau = max(0.0, float(frontier_mix_tau))
         self.mix_seed = int(mix_seed)
 
@@ -116,7 +137,8 @@ class FrontierActionSelector:
         tracker = self.planner.tracker
         lines = ["ConstraintSpace posteriors:"]
         entropies = tracker.entropies()
-        for space_name in ("public", "focal"):
+        space_names = ("public", "focal", *tracker.group_space_ids())
+        for space_name in space_names:
             marginals = tracker.posterior(space_name)
             lines.append(
                 f"  {space_name} "
@@ -184,83 +206,24 @@ class FrontierActionSelector:
                 "(surface-prior guidance — all available action ids remain selectable "
                 "when deeper semantic or multi-hop evidence overrides the surface prior):"
             ]
-            for plan in selected:
-                id_risk = plan.metadata.get("identification_risk")
-                id_risk_str = (
-                    f", id_risk={float(id_risk):.3f}"
-                    if id_risk is not None
-                    else ""
-                )
-                sig_str = _format_interval(
-                    plan.unconditional_signal,
-                    plan.unconditional_signal_lower,
-                    plan.unconditional_signal_upper,
-                )
-                cont_str = _format_interval(
-                    plan.continuation_value,
-                    plan.continuation_lower,
-                    plan.continuation_upper,
-                )
-                voi_str = (
-                    f", vo_info={plan.expected_info_gain:.3f}"
-                    if plan.expected_info_gain > 0.0
-                    else ""
-                )
-                lines.append(
-                    f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
-                    f"total={plan.total_value:.3f}, "
-                    f"exposure={plan.public_exposure:.3f}, "
-                    f"signal={sig_str}, "
-                    f"continuation={cont_str}, "
-                    f"risk={plan.expected_risk:.3f}{id_risk_str}{voi_str}, "
-                    f"terminal={plan.terminal_transition}"
-                )
+            lines.extend(_format_plan_line(plan) for plan in selected)
             return "\n".join(lines)
+
         ranked = sorted(
             planning.candidates,
             key=lambda plan: (-float(plan.effective_priority), str(plan.action_id)),
         )
-        lines = ["Speculative signaling planner (ranked highest priority first):"]
-        lines.append(
+        lines = [
+            "Speculative signaling planner (ranked highest priority first):",
             "Undominated actions: "
-            + (", ".join(plan.action_id for plan in ranked) or "(none)")
-        )
+            + (", ".join(plan.action_id for plan in ranked) or "(none)"),
+        ]
         if planning.pruned_action_ids:
             lines.append(
                 "Pruned dominated/catastrophic actions: "
                 + ", ".join(planning.pruned_action_ids)
             )
-        for plan in ranked:
-            id_risk = plan.metadata.get("identification_risk")
-            id_risk_str = (
-                f", id_risk={float(id_risk):.3f}"
-                if id_risk is not None
-                else ""
-            )
-            sig_str = _format_interval(
-                plan.unconditional_signal,
-                plan.unconditional_signal_lower,
-                plan.unconditional_signal_upper,
-            )
-            cont_str = _format_interval(
-                plan.continuation_value,
-                plan.continuation_lower,
-                plan.continuation_upper,
-            )
-            voi_str = (
-                f", vo_info={plan.expected_info_gain:.3f}"
-                if plan.expected_info_gain > 0.0
-                else ""
-            )
-            lines.append(
-                f"- {plan.action_id}: priority={plan.effective_priority:.3f}, "
-                f"total={plan.total_value:.3f}, "
-                f"exposure={plan.public_exposure:.3f}, "
-                f"signal={sig_str}, "
-                f"continuation={cont_str}, "
-                f"risk={plan.expected_risk:.3f}{id_risk_str}{voi_str}, "
-                f"terminal={plan.terminal_transition}"
-            )
+        lines.extend(_format_plan_line(plan) for plan in ranked)
         return "\n".join(lines)
 
     def _action_context_text(
@@ -299,7 +262,12 @@ class FrontierActionSelector:
         parts.append(self._coordination_text(coord_plan, coordination_action))
         if planning is not None:
             parts.append(self._planning_text(planning, advisory=advisory))
-        parts.append("PLAYBOOK:\n" + str(self.genome.slots.get("strategic_playbook.md", "")))
+        playbook_slot = DEFAULT_COGNITIVE_SCHEMA.slot_name_for_role(
+            SlotRole.STRATEGIC_PLAYBOOK
+        )
+        parts.append(
+            "PLAYBOOK:\n" + str(self.genome.slots.get(playbook_slot, ""))
+        )
         return "\n\n".join(parts)
 
     # -- LLM choice -----------------------------------------------------
@@ -340,22 +308,7 @@ class FrontierActionSelector:
                 )
         except Exception:  # noqa: BLE001 - action fallback must never crash a match
             return None, ""
-        clean = re.sub(r"<think>.*?</think>", "", str(raw_content), flags=re.I | re.S)
-        clean = re.sub(r"<think>.*", "", clean, flags=re.I | re.S).strip()
-        payload: Any = None
-        candidates = [clean]
-        start = clean.find("{")
-        end = clean.rfind("}")
-        if start >= 0 and end > start:
-            candidates.insert(0, clean[start : end + 1])
-        for candidate in candidates:
-            try:
-                parsed = json.loads(candidate)
-            except (TypeError, ValueError):
-                continue
-            if isinstance(parsed, dict):
-                payload = parsed
-                break
+        payload = extract_first_json_object(str(raw_content))
         if not isinstance(payload, dict):
             return None, ""
         raw_plan = payload.get("private_plan")
@@ -376,30 +329,29 @@ class FrontierActionSelector:
     ) -> tuple[str | None, CoordinationPlan | None]:
         if self.coordinator is None:
             return None, None
+        specs = [
+            candidate.coordination
+            for candidate in legal_actions
+            if candidate.coordination is not None
+        ]
+        if not specs:
+            return None, None
+        # Compute active common-knowledge groups ONCE per turn.
+        active_groups = self.coordinator.active_groups()
+        if not active_groups:
+            return None, None
         by_id = {candidate.action_id: candidate for candidate in legal_actions}
+        legal_ids = [item.action_id for item in legal_actions]
         first_plan: CoordinationPlan | None = None
-        for candidate in legal_actions:
-            spec: CoordinationSpec | None = candidate.coordination
-            if spec is None:
-                continue
-            eligible = (
-                tuple(spec.eligible_actors)
-                if spec.eligible_actors
-                else self.coordinator.seat_ids or (self.focal_id,)
-            )
-            group = self.coordinator.coordination_group(eligible)
-            if group is None:
-                continue
-            plan = self.coordinator.plan(
-                group_members=group, history_token=history_token
-            )
-            if first_plan is None:
-                first_plan = plan
-            resolved = self.coordinator.resolve_action(
+        for spec in specs:
+            resolved, plan = self.coordinator.resolve_with_plan(
                 spec,
-                legal_action_ids=[item.action_id for item in legal_actions],
+                legal_action_ids=legal_ids,
                 history_token=history_token,
+                active_groups=active_groups,
             )
+            if plan is not None and first_plan is None:
+                first_plan = plan
             if resolved is None:
                 continue
             target = by_id.get(resolved)
@@ -418,7 +370,9 @@ class FrontierActionSelector:
         ids = [str(candidate.action_id) for candidate in legal_actions]
         step = int(context.step if context.step else stage.step)
         history_token = (
-            self.coordinator.public_history_token() if self.coordinator is not None else ""
+            self.coordinator.public_history_token(step=step, stage_id=stage.stage_id)
+            if self.coordinator is not None
+            else ""
         )
         planning: PlanningResult | None = None
         if self.planner is not None:
@@ -431,16 +385,19 @@ class FrontierActionSelector:
                     history_token=history_token,
                 )
             except Exception as exc:  # noqa: BLE001 - reasoning fallback must not crash a match
-                self.counters["reasoning_fallbacks"] = (
-                    self.counters.get("reasoning_fallbacks", 0) + 1
-                )
-                self.slot_errors.append(f"planner: {type(exc).__name__}: {exc}")
+                if self._telemetry is not None:
+                    self._telemetry.reasoning_fallbacks += 1
+                    self._telemetry.record_slot_error(
+                        f"planner: {type(exc).__name__}: {exc}"
+                    )
                 planning = None
         catastrophic_ids = (
             frozenset(planning.catastrophic_action_ids)
             if planning is not None
             else frozenset(
-                candidate.action_id for candidate in legal_actions if candidate.catastrophic
+                candidate.action_id
+                for candidate in legal_actions
+                if candidate.catastrophic
             )
         )
         coordination_action, coord_plan = self._resolve_coordination(
@@ -454,12 +411,10 @@ class FrontierActionSelector:
             if not candidate.catastrophic and candidate.action_id not in catastrophic_ids
         ]
         is_advisory = any(
-            candidate.frontier_enforcement == "advisory" for candidate in non_catastrophic
+            candidate.frontier_enforcement == "advisory"
+            for candidate in non_catastrophic
         )
         if coordination_action is not None:
-            # Enforce the deterministic symmetry-coordination directive so the
-            # action model cannot override a non-catastrophic quota/partition
-            # assignment and cause allied collisions.
             allowed_ids = [coordination_action]
         elif is_advisory:
             allowed_ids = [candidate.action_id for candidate in non_catastrophic]
@@ -471,7 +426,9 @@ class FrontierActionSelector:
             allowed_ids = list(ids)
         allowed_set = set(allowed_ids)
         allowed_actions = [
-            candidate for candidate in legal_actions if candidate.action_id in allowed_set
+            candidate
+            for candidate in legal_actions
+            if candidate.action_id in allowed_set
         ] or list(legal_actions)
 
         if len(allowed_actions) <= 1:
@@ -500,10 +457,7 @@ class FrontierActionSelector:
                 ),
             )
 
-        try:
-            actor_stim = str(context.actor_stimulus or "").strip()
-        except AttributeError:
-            actor_stim = ""
+        actor_stim = str(context.actor_stimulus or "").strip()
         prompt_context = self._action_prompt_context(
             planning=planning,
             coord_plan=coord_plan,
@@ -521,6 +475,7 @@ class FrontierActionSelector:
             fallback_used = False
         else:
             fallback_used = True
+            private_plan = ""
             base_action = self._fallback(
                 planning=planning,
                 allowed_ids=allowed_ids,
@@ -530,7 +485,9 @@ class FrontierActionSelector:
             )
 
         chosen_action = base_action
-        action_distribution: dict[str, float] = {base_action: 1.0} if base_action else {}
+        action_distribution: dict[str, float] = (
+            {base_action: 1.0} if base_action else {}
+        )
         if (
             coordination_action is None
             and not is_advisory
@@ -566,9 +523,14 @@ class FrontierActionSelector:
                             dist,
                             history_token=history_token,
                             step=step,
+                            stage_id=stage.stage_id,
                         )
                     else:
                         chosen_action = next(iter(dist))
+                    # Clear mismatched private_plan if quantal resampling chose a
+                    # different action than the LLM's proposal.
+                    if chosen_action != base_action:
+                        private_plan = ""
 
         return SelectionResult(
             action_id=chosen_action,
@@ -580,7 +542,9 @@ class FrontierActionSelector:
             coordination_plan=coord_plan,
             allowed_action_ids=tuple(allowed_ids),
             catastrophic_ids=tuple(sorted(catastrophic_ids)),
-            dominated_ids=tuple(planning.pruned_action_ids) if planning is not None else (),
+            dominated_ids=(
+                tuple(planning.pruned_action_ids) if planning is not None else ()
+            ),
             surviving_ids=(
                 tuple(plan.action_id for plan in planning.candidates)
                 if planning is not None
@@ -596,9 +560,10 @@ class FrontierActionSelector:
         *,
         history_token: str,
         step: int,
+        stage_id: str,
     ) -> str:
         digest = hashlib.sha256(
-            f"{self.mix_seed}:{self.focal_id}:{step}:{history_token}".encode()
+            f"{self.mix_seed}:{self.focal_id}:{step}:{stage_id}:{history_token}".encode()
         ).digest()
         u = int.from_bytes(digest[:8], "big") / float(1 << 64)
         items = sorted(distribution.items(), key=lambda item: str(item[0]))
@@ -618,7 +583,9 @@ class FrontierActionSelector:
         context: TurnContext,
         legal_actions: Sequence[ActionCandidate],
     ) -> str:
-        survivors: tuple[PlannedAction, ...] = planning.candidates if planning is not None else ()
+        survivors: tuple[PlannedAction, ...] = (
+            planning.candidates if planning is not None else ()
+        )
         survivor_ids = {plan.action_id for plan in survivors}
         if coordination_action is not None and coordination_action in allowed_ids:
             return coordination_action

@@ -1,12 +1,24 @@
-"""CounterArc core: topology, typed epistemic IR, ports, scoring, LLM, and sandboxing."""
+"""CounterArc core: topology, typed epistemic IR, ports, math kernels, scoring, LLM, and sandboxing."""
 
 from __future__ import annotations
 
+from .anchors import (
+    FlatTranscriptLLMParticipant,
+    RandomParticipant,
+    ShallowParticipant,
+)
+from .bayesian import (
+    label_space_tempered_update,
+    tempered_bayesian_mixture,
+    update_actor_mixture_weights,
+)
 from .calibration import (
     CalibrationEvaluator,
     CalibrationPoint,
     CalibrationSummary,
     GroundTruthTarget,
+    ground_truth_targets,
+    multiclass_brier_and_logloss,
 )
 from .channels import (
     ChannelSpec,
@@ -18,6 +30,12 @@ from .channels import (
     StageSpec,
     TurnDecision,
     UtteranceSubmission,
+)
+from .config import compute_deal_seed
+from .discourse import (
+    DiscourseStanceExtractor,
+    ParsedDiscourseAct,
+    extract_relational_stances,
 )
 from .epistemic_ir import (
     ActionCandidate,
@@ -34,6 +52,7 @@ from .epistemic_ir import (
     GroupSpaceMode,
     GroupSpaceRole,
     GroupSpaceSpec,
+    HindsightTarget,
     MarkovTransitionOp,
     ObservationEvent,
     OutcomeBranchSpec,
@@ -46,15 +65,20 @@ from .epistemic_ir import (
     SubsetProbabilityTarget,
     SubsetThresholdLeafSpec,
     SubsetZeroGuard,
-    extract_relational_stances,
     normalize_group_space_mode,
 )
-from .genome_schema import (
+from .genome import (
     GenomeSchema,
     HarnessGenome,
     ReflectiveCase,
+    SlotRole,
     SlotSpec,
+    canonical_changed_slots,
+    canonical_genome_hash,
+    canonical_slot_hash,
+    normalized_python_ast_hash,
 )
+from .json_parse import extract_first_json_object, strip_reasoning_blocks
 from .llm import (
     BudgetExhaustedError,
     CachedEmbedder,
@@ -64,18 +88,42 @@ from .llm import (
     build_embedder,
     build_llm_client,
 )
-from .match import MatchRecord, drive_match, event_visible_to, observations_for_seat, stage_summary
+from .match import (
+    MatchDriver,
+    MatchRecord,
+    drive_match,
+    event_visible_to,
+    observations_for_seat,
+    stage_summary,
+)
+from .pareto import (
+    CredalShieldResult,
+    ShieldCandidate,
+    credal_interval,
+    credal_pareto_shield,
+    crowding_distances,
+    pareto_front,
+)
 from .ports import (
+    ActorStimulusEnv,
     BaseParticipantMixin,
     CheckpointableEnv,
+    CoarseLabelEnv,
     CompositionalActionEnv,
     DraftSanitizer,
+    Embedder,
+    EmbedderAwareEnv,
     EpisodeEnv,
     EpistemicParticipant,
+    GenomeProposer,
+    HindsightEvaluatorEnv,
     InfoSetSimulatorEnv,
     ProjectedFrontierEnv,
+    ProposalBatch,
+    SpeechPreviewEnv,
     TurnContext,
 )
+from .presets import PresetDeckSpec, load_deck
 from .qbr import QuantalLikelihoodSynthesizer
 from .sandbox import (
     SandboxedSlotRunner,
@@ -85,11 +133,21 @@ from .sandbox import (
     SandboxValidator,
     SandboxViolation,
 )
+from .sanitizers import SentenceFilteringSanitizer
+from .telemetry import AgentTelemetry, TurnTelemetryCollector
 from .topology import GameTopology, PayoffKind, SeatId
+from .trace import (
+    EpisodeCognitiveTrace,
+    PlannerTurnTrace,
+    PreflightAttemptTrace,
+    SpeechTurnTrace,
+)
 
 __all__ = [
     "ActionCandidate",
     "ActionLikelihoodOp",
+    "ActorStimulusEnv",
+    "AgentTelemetry",
     "BaseParticipantMixin",
     "BeliefUpdateOp",
     "BeliefView",
@@ -100,18 +158,26 @@ __all__ = [
     "CalibrationSummary",
     "ChannelSpec",
     "CheckpointableEnv",
+    "CoarseLabelEnv",
     "CommitmentEffectSpec",
     "CommitmentObservedOp",
     "CompositionalActionEnv",
     "ComputeBudget",
     "CoordinationSpec",
     "CredalLeafSpec",
+    "CredalShieldResult",
+    "DiscourseStanceExtractor",
     "DraftSanitizer",
+    "Embedder",
+    "EmbedderAwareEnv",
+    "EpisodeCognitiveTrace",
     "EpisodeEnv",
     "EpistemicParticipant",
     "EpistemicSeed",
+    "FlatTranscriptLLMParticipant",
     "FragileRoleSurvivalSpec",
     "GameTopology",
+    "GenomeProposer",
     "GenomeSchema",
     "GroundTruthTarget",
     "GroupSpaceKind",
@@ -119,20 +185,29 @@ __all__ = [
     "GroupSpaceRole",
     "GroupSpaceSpec",
     "HarnessGenome",
+    "HindsightEvaluatorEnv",
+    "HindsightTarget",
     "InferenceSession",
     "InfoSetSimulatorEnv",
     "LLMClient",
     "MarkovTransitionOp",
+    "MatchDriver",
     "MatchRecord",
     "ObservationEvent",
     "ObservationScope",
     "OutcomeBranchSpec",
+    "ParsedDiscourseAct",
     "PartitionCoordinationSpec",
     "PayoffKind",
+    "PlannerTurnTrace",
     "PointLeafSpec",
+    "PreflightAttemptTrace",
+    "PresetDeckSpec",
     "ProjectedFrontierEnv",
+    "ProposalBatch",
     "QuantalLikelihoodSynthesizer",
     "QuotaCoordinationSpec",
+    "RandomParticipant",
     "ReflectiveCase",
     "RelationalClaimOp",
     "SandboxExecutionError",
@@ -143,8 +218,14 @@ __all__ = [
     "SandboxedSlotRunner",
     "SeatId",
     "SeatOutcome",
+    "SentenceFilteringSanitizer",
+    "ShallowParticipant",
+    "ShieldCandidate",
+    "SlotRole",
     "SlotSpec",
     "SpeechActSpec",
+    "SpeechPreviewEnv",
+    "SpeechTurnTrace",
     "StageKind",
     "StageModality",
     "StageSpec",
@@ -155,13 +236,31 @@ __all__ = [
     "SubsetZeroGuard",
     "TurnContext",
     "TurnDecision",
+    "TurnTelemetryCollector",
     "UtteranceSubmission",
     "build_embedder",
     "build_llm_client",
+    "canonical_changed_slots",
+    "canonical_genome_hash",
+    "canonical_slot_hash",
+    "compute_deal_seed",
+    "credal_interval",
+    "credal_pareto_shield",
+    "crowding_distances",
     "drive_match",
     "event_visible_to",
+    "extract_first_json_object",
     "extract_relational_stances",
+    "ground_truth_targets",
+    "label_space_tempered_update",
+    "load_deck",
+    "multiclass_brier_and_logloss",
     "normalize_group_space_mode",
+    "normalized_python_ast_hash",
     "observations_for_seat",
+    "pareto_front",
     "stage_summary",
+    "strip_reasoning_blocks",
+    "tempered_bayesian_mixture",
+    "update_actor_mixture_weights",
 ]

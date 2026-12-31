@@ -203,7 +203,7 @@ This confirms that `FrozenListenerGate` acts as a sharp, zero-cost canary: sensi
 ## 10.6 Clean `v2.2` & `v2.1` (`counterarc 0.2.0`) Gated Benchmarks, Live Avalon Ablations, & 6-Slot Forensics
 
 > [!NOTE]
-> All pre-v2 5-slot run JSONs and archives are quarantined under `runs/legacy_v1/`, and previous `v2.1` Avalon runs are preserved under [`runs/v2_live/avalon_v21_archive/`](../../runs/v2_live/avalon_v21_archive/). Every `v2.2` artifact carries `"schema_version": 2`, full 6-slot canonical `"genome_hash"`, and `"split"` provenance (`train | select | sealed_report`), and passes all 6 hard integrity gates in `counterarc build-report` (`scripts/generate_benchmark_tables.py`). See [`docs/benchmarks/avalon/README.md`](avalon/README.md) and [`docs/benchmarks/avalon/sota_comparison.md`](avalon/sota_comparison.md) for the complete `v2.2` Avalon suite.
+> All pre-v2 5-slot run JSONs and archives are quarantined under `runs/legacy_v1/`, and previous `v2.1` Avalon runs are preserved under [`runs/v2_live/avalon_v21_archive/`](../../runs/v2_live/avalon_v21_archive/). Every `v2.2` artifact carries `"schema_version": 2`, full 6-slot canonical `"genome_hash"`, and `"split"` provenance (`train | select | sealed_report`), and passes all 6 hard integrity gates in `counterarc build-report`. See [`docs/benchmarks/avalon/README.md`](avalon/README.md) and [`docs/benchmarks/avalon/sota_comparison.md`](avalon/sota_comparison.md) for the complete `v2.2` Avalon suite.
 
 ### 1. Live `DeepSeek-Flash` Avalon `sealed_report` Tables (`v2.2` [`runs/v2_live/avalon/report.md`](../../runs/v2_live/avalon/report.md) & `v2.1` Archive)
 

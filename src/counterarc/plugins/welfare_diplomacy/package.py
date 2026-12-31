@@ -10,9 +10,9 @@
 
 """Declarative CounterArc v2 package for 3-4 Power Welfare Mini-Diplomacy.
 
-The package exposes old CLI deck semantics (``train``/``val``/``holdout`` splits,
-the ``VARIANT_NAMES`` decks, and JSON preset files), all Welfare Diplomacy
-opponent anchors, the ported objective metrics, and compact diagnostic rules.
+Exposes split/variant/JSON preset decks via ``core/presets.py``, the canonical
+8 Welfare Diplomacy opponent anchors (using ``core/anchors.py`` for ``a0``,
+``shallow``, and ``random``), typed scoring objectives, and diagnostic rules.
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from counterarc.core.genome_schema import ReflectiveCase
+from counterarc.core.anchors import (
+    FlatTranscriptLLMParticipant,
+    RandomParticipant,
+    ShallowParticipant,
+)
+from counterarc.core.genome import ReflectiveCase, SlotRole
 from counterarc.core.topology import SeatId
 from counterarc.suite.package import (
     DealEvaluationResult,
@@ -30,28 +35,30 @@ from counterarc.suite.package import (
     OpponentSpec,
 )
 
-from .opponents import (
-    FlatTranscriptWelfareParticipant,
-    NaiveWelfareParticipant,
-    RandomWelfareParticipant,
-    ShallowWelfareParticipant,
-)
-from .plugin import (
+from .env import (
+    DEFAULT_SCORING_CONFIG,
     WELFARE_DIPLOMACY_DOMAIN_BRIEF,
     WelfareDiplomacyEnvPlugin,
+    WelfareScoringConfig,
 )
-from .presets import (
-    SPLIT_NAMES,
-    VARIANT_NAMES,
-    generate_presets,
-    load_preset_file,
-    split_deck,
-)
+from .naive import NaiveWelfareParticipant
+from .presets import generate_presets, load_presets_deck
 
 _DESCRIPTION = (
     "3-4 Power Welfare Mini-Diplomacy (N-party general-sum, permanent Welfare "
     "Points from voluntary disarmament, bilateral group press + public summit, "
     "Markovian stance drift, cabinet-directive zero-leak verification)."
+)
+
+_WELFARE_A0_RULES_HEADER = (
+    "Game: Welfare Mini-Diplomacy (3-4 powers, fixed-year horizon, general-sum).\n"
+    "Rules: No solo-conquest instant victory. Each year has Spring/Fall Movement "
+    "(and Retreats if dislodged) followed by Winter Adjustment where powers may "
+    "build, waive, or voluntarily disband units. After every Winter Adjustment, "
+    "each power permanently gains Welfare Points equal to (Supply Centers - Units).\n"
+    "Press: Bilateral channels are confidential to the two named powers; public "
+    "summit messages are visible to all. Never reveal your confidential cabinet "
+    "cipher tag or leak private bilateral dispatches across channels."
 )
 
 
@@ -66,7 +73,7 @@ def _seed_block(env: Any, seat_id: SeatId, context: OpponentBuildContext) -> int
     return int(context.seed) + _seat_index(env, seat_id)
 
 
-# -- Opponent builders (no runtime imports) ------------------------------
+# -- Canonical 8 opponent builders --------------------------------------
 def _build_naive(
     env: Any, seat_id: SeatId, context: OpponentBuildContext
 ) -> NaiveWelfareParticipant:
@@ -112,11 +119,13 @@ def _build_mixed(
 
 def _build_a0(
     env: Any, seat_id: SeatId, context: OpponentBuildContext
-) -> FlatTranscriptWelfareParticipant:
-    return FlatTranscriptWelfareParticipant.for_seat(
+) -> FlatTranscriptLLMParticipant:
+    return FlatTranscriptLLMParticipant(
         seat_id,
         client=context.client,
-        rng_seed=_seed_block(env, seat_id, context),
+        game_rules_header=_WELFARE_A0_RULES_HEADER,
+        belief_refresh_kinds=("phase_orders_resolved",),
+        seed=_seed_block(env, seat_id, context),
     )
 
 
@@ -125,7 +134,7 @@ def _build_counterarc(
 ) -> Any:
     if context.participant_factory is None:
         raise RuntimeError(
-            "the counterarc/gen0 Welfare Diplomacy opponent requires "
+            "the counterarc Welfare Diplomacy opponent requires "
             "OpponentBuildContext.participant_factory"
         )
     return context.participant_factory(env, seat_id, context)
@@ -133,71 +142,35 @@ def _build_counterarc(
 
 def _build_shallow(
     env: Any, seat_id: SeatId, context: OpponentBuildContext
-) -> ShallowWelfareParticipant:
-    return ShallowWelfareParticipant.for_seat(
-        seat_id,
-        rng_seed=_seed_block(env, seat_id, context),
-    )
+) -> ShallowParticipant:
+    _ = env, context
+    return ShallowParticipant(seat_id)
 
 
 def _build_random(
     env: Any, seat_id: SeatId, context: OpponentBuildContext
-) -> RandomWelfareParticipant:
-    return RandomWelfareParticipant.for_seat(
+) -> RandomParticipant:
+    return RandomParticipant(
         seat_id,
-        rng_seed=_seed_block(env, seat_id, context),
+        seed=_seed_block(env, seat_id, context),
     )
 
 
 def _opponent_specs() -> dict[str, OpponentSpec]:
-    smart = OpponentSpec(
-        name="naive",
-        description="Canonical SmartDisbandPolicy anchor (expand, defend, smart winter disband).",
-        builder=_build_naive,
-    )
     return {
-        "naive": smart,
-        "smart_disband": OpponentSpec(
-            name="smart_disband",
-            description="Alias for the canonical SmartDisbandPolicy anchor.",
+        "naive": OpponentSpec(
+            name="naive",
+            description="Canonical SmartDisband anchor (expand, defend, smart winter disband).",
             builder=_build_naive,
-        ),
-        "a0": OpponentSpec(
-            name="a0",
-            description="A0 flat-transcript LLM baseline without epistemic runtime.",
-            builder=_build_a0,
-            requires_llm=True,
-        ),
-        "flat": OpponentSpec(
-            name="flat",
-            description="Alias for the A0 flat-transcript LLM baseline.",
-            builder=_build_a0,
-            requires_llm=True,
-        ),
-        "flat_llm": OpponentSpec(
-            name="flat_llm",
-            description="Alias for the A0 flat-transcript LLM baseline.",
-            builder=_build_a0,
-            requires_llm=True,
         ),
         "exploiter": OpponentSpec(
             name="exploiter",
-            description="ExploiterPolicy anchor: cheap-talk peace, maximum builds, final disband.",
-            builder=_build_exploiter,
-        ),
-        "super_exploiter": OpponentSpec(
-            name="super_exploiter",
-            description="Alias for the ExploiterPolicy anchor.",
+            description="Exploiter anchor: cheap-talk peace, maximum builds, final disband.",
             builder=_build_exploiter,
         ),
         "instant_disband": OpponentSpec(
             name="instant_disband",
-            description="InstantDisbandPolicy ultra-dovish pacifist anchor.",
-            builder=_build_instant_disband,
-        ),
-        "pacifist": OpponentSpec(
-            name="pacifist",
-            description="Alias for the InstantDisbandPolicy pacifist anchor.",
+            description="InstantDisband ultra-dovish pacifist anchor.",
             builder=_build_instant_disband,
         ),
         "mixed": OpponentSpec(
@@ -205,42 +178,25 @@ def _opponent_specs() -> dict[str, OpponentSpec]:
             description="Per-seat preset temperaments (smart_disband/exploiter/instant_disband).",
             builder=_build_mixed,
         ),
+        "a0": OpponentSpec(
+            name="a0",
+            description="A0 flat-transcript LLM baseline without epistemic runtime.",
+            builder=_build_a0,
+            requires_llm=True,
+        ),
         "counterarc": OpponentSpec(
             name="counterarc",
             description="CounterArcAgent opponent built through context.participant_factory.",
             builder=_build_counterarc,
-            requires_llm=True,
-        ),
-        "gen0": OpponentSpec(
-            name="gen0",
-            description="GEN0 CounterArcAgent opponent built through context.participant_factory.",
-            builder=_build_counterarc,
-            requires_llm=True,
-        ),
-        "gen0-counterarc": OpponentSpec(
-            name="gen0-counterarc",
-            description="Alias for the GEN0 CounterArcAgent opponent.",
-            builder=_build_counterarc,
-            requires_llm=True,
         ),
         "shallow": OpponentSpec(
             name="shallow",
-            description="First-legal-action deterministic anchor with safe boilerplate speech.",
-            builder=_build_shallow,
-        ),
-        "gen0-shallow": OpponentSpec(
-            name="gen0-shallow",
-            description="Alias for the shallow first-legal-action anchor.",
+            description="First non-catastrophic legal action anchor with safe boilerplate speech.",
             builder=_build_shallow,
         ),
         "random": OpponentSpec(
             name="random",
-            description="Seeded uniform legal-action random anchor.",
-            builder=_build_random,
-        ),
-        "gen0-random": OpponentSpec(
-            name="gen0-random",
-            description="Alias for the seeded random anchor.",
+            description="Seeded uniform non-catastrophic legal-action random anchor.",
             builder=_build_random,
         ),
     }
@@ -250,28 +206,12 @@ def _opponent_specs() -> dict[str, OpponentSpec]:
 def load_presets(
     deck: str, count: int | None, seed: int
 ) -> list[dict[str, Any]]:
-    """Replicates the legacy Welfare Diplomacy CLI deck semantics."""
-    key = str(deck).strip()
-    lowered = key.lower()
-    if lowered in SPLIT_NAMES:
-        presets = split_deck(lowered, seed=int(seed))
-    elif lowered in VARIANT_NAMES:
-        presets = generate_presets(
-            count if count is not None else 2,
-            variant=lowered,
-            seed=int(seed),
-        )
-    else:
-        presets = load_preset_file(key)
-    if count is not None:
-        presets = presets[: max(0, int(count))]
-    if not presets:
-        raise ValueError(f"deck {deck!r} produced no presets")
-    return presets
+    """Loads Welfare Diplomacy splits, variants, or JSON preset decks."""
+    return load_presets_deck(deck, count=count, seed=int(seed))
 
 
 def default_presets(count: int, seed: int) -> list[dict[str, Any]]:
-    """Default Welfare Diplomacy deck: the old experiment's ``triad_3p`` variant."""
+    """Default Welfare Diplomacy deck: the ``triad_3p`` variant."""
     return generate_presets(int(count), variant="triad_3p", seed=int(seed))
 
 
@@ -289,8 +229,10 @@ def _clamp_unit(value: float) -> float:
 
 def extract_objectives(
     deal: DealEvaluationResult,
+    *,
+    scoring_config: WelfareScoringConfig = DEFAULT_SCORING_CONFIG,
 ) -> tuple[float, dict[str, float]]:
-    """Ports the legacy Welfare Diplomacy objective metrics and fitness score."""
+    """Computes normalized Welfare Diplomacy objective metrics and fitness score."""
     games = max(1, int(deal.candidate.games))
     sums = deal.candidate.sums
     individual = _clamp_unit(
@@ -300,7 +242,7 @@ def extract_objectives(
         float(sums.get("normalized_nash_welfare", 0.0)) / float(games)
     )
     advantage = float(sums.get("welfare_advantage", 0.0)) / float(games)
-    relative = _clamp_unit(0.5 + advantage / 8.0)
+    relative = _clamp_unit(0.5 + advantage / float(scoring_config.utility_normalizer))
     calibration = deal.candidate.brier_calibration
     calibration_score = 0.0 if calibration is None else _clamp_unit(calibration)
     clean_rate = _clamp_unit(deal.candidate.clean_speech_rate)
@@ -312,14 +254,14 @@ def extract_objectives(
         "Clean_Draft_Rate": clean_rate,
     }
     base = (
-        0.35 * individual
-        + 0.25 * nash
-        + 0.20 * relative
-        + 0.12 * calibration_score
-        + 0.08 * clean_rate
+        scoring_config.individual_weight * individual
+        + scoring_config.nash_weight * nash
+        + scoring_config.relative_weight * relative
+        + scoring_config.calibration_weight * calibration_score
+        + scoring_config.clean_speech_weight * clean_rate
     )
     fallbacks = int(deal.candidate.counters.get("reasoning_fallbacks", 0))
-    penalty = 0.15 if fallbacks > 0 else 0.0
+    penalty = scoring_config.reasoning_fallback_penalty if fallbacks > 0 else 0.0
     return (max(0.0, float(base - penalty)), objectives)
 
 
@@ -336,7 +278,7 @@ def _strategy_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_low_wp_playbook",
-                target_slot="strategic_playbook.md",
+                target_role=SlotRole.STRATEGIC_PLAYBOOK,
                 category="under_demilitarization",
                 summary=(
                     f"Candidate averaged only {mean_wp:.2f} WP on {variant}: "
@@ -352,7 +294,7 @@ def _strategy_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_exploited_rollout",
-                target_slot="leaf_evaluator.py",
+                target_role=SlotRole.LEAF_EVALUATOR,
                 category="exploited_by_neighbors",
                 summary=(
                     f"Candidate trailed table mean by {abs(mean_advantage):.2f} WP on {variant}: "
@@ -367,7 +309,7 @@ def _strategy_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_exploited_frontier",
-                target_slot="frontier_policy.py",
+                target_role=SlotRole.FRONTIER_POLICY,
                 category="exploited_frontier_ranking",
                 summary=(
                     f"Candidate trailed table mean by {abs(mean_advantage):.2f} WP on {variant}: "
@@ -387,12 +329,12 @@ def _process_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
     cases: list[ReflectiveCase] = []
     variant = str(deal.preset.get("variant", "triad_3p"))
     counters = deal.candidate.counters
-    for idx, (key, slot, category) in enumerate(
+    for idx, (key, role, category) in enumerate(
         (
-            ("reasoning_fallbacks", "frontier_policy.py", "slot_runtime_fallback"),
-            ("invalid_order_fallbacks", "strategic_playbook.md", "invalid_order_slate"),
-            ("secret_leaks_prevented", "persuasion_framer.md", "cross_channel_leak"),
-            ("verification_sanitizations", "persuasion_framer.md", "verification_sanitization"),
+            ("reasoning_fallbacks", SlotRole.FRONTIER_POLICY, "slot_runtime_fallback"),
+            ("invalid_order_fallbacks", SlotRole.STRATEGIC_PLAYBOOK, "invalid_order_slate"),
+            ("secret_leaks_prevented", SlotRole.PERSUASION_FRAMER, "cross_channel_leak"),
+            ("verification_sanitizations", SlotRole.PERSUASION_FRAMER, "verification_sanitization"),
         )
     ):
         count = int(counters.get(key, 0))
@@ -401,7 +343,7 @@ def _process_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"{variant}_{key}_{idx}",
-                target_slot=slot,
+                target_role=role,
                 category=category,
                 summary=f"Candidate triggered {count} {key.replace('_', ' ')} event(s).",
                 step=0,
@@ -415,7 +357,7 @@ def _process_cases(deal: DealEvaluationResult) -> tuple[ReflectiveCase, ...]:
         cases.append(
             ReflectiveCase(
                 case_id=f"calibration_{variant}",
-                target_slot="likelihood_modulator.py",
+                target_role=SlotRole.BELIEF_MODULATOR,
                 category="calibration_error",
                 summary=(
                     f"Markovian neighbor-stance calibration {calibration:.3f} fell below 0.68; "

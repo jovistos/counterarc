@@ -11,7 +11,7 @@
 | [`topology.py`](../../src/counterarc/core/topology.py) | `GameTopology`, `PayoffKind`, `SeatId`, `FactionId`, affine utility normalization. |
 | [`channels.py`](../../src/counterarc/core/channels.py) | `ChannelSpec`, `StageSpec`, `SpeechActSpec`, `UtteranceSubmission`, `TurnDecision`, `SeatOutcome`. |
 | [`epistemic_ir.py`](../../src/counterarc/core/epistemic_ir.py) | `BeliefView`, `GroupSpaceSpec`, `EpistemicSeed`, 6 `BeliefUpdateOp` variants, `ActionCandidate` lookahead algebra, `ObservationEvent`, `GoalOption`, `extract_relational_stances`. |
-| [`genome_schema.py`](../../src/counterarc/core/genome_schema.py) | `SlotSpec`, `GenomeSchema`, `HarnessGenome`, `ReflectiveCase`, `DEFAULT_COGNITIVE_SCHEMA`, `GEN0_GENOME`. |
+| [`genome.py`](../../src/counterarc/core/genome.py) | `SlotSpec`, `GenomeSchema`, `HarnessGenome`, `ReflectiveCase`, `ProposalBatch` (concrete `DEFAULT_COGNITIVE_SCHEMA` & `GEN0_GENOME` live in `runtime/schema.py`). |
 | [`sandbox.py`](../../src/counterarc/core/sandbox.py) | `SandboxValidator`, `SandboxedSlotRunner`, `_MATH_PRELUDE`, `extract_slot_params`, `replace_slot_params`. |
 | [`ports.py`](../../src/counterarc/core/ports.py) | `EpisodeEnv`, `EpistemicParticipant`, `BaseParticipantMixin`, `DraftSanitizer`, `TurnContext`, and 8 optional environment capability sub-protocols. |
 | [`calibration.py`](../../src/counterarc/core/calibration.py) | `CalibrationEvaluator`, `GroundTruthTarget`, `CalibrationPoint`, `CalibrationSummary` (Brier, log-loss, 10-bin ECE). |

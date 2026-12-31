@@ -27,7 +27,7 @@ In the 8-deal `holdout` deck, each run evaluates **27 focal games** (`8` each fo
 
 ### 2. Decomposing Individual Gain vs. Collective Welfare
 
-A single scalar cannot distinguish cooperative surplus creation from destructive predation. `seat_outcomes()` in [`plugin.py`](../../../src/counterarc/plugins/welfare_diplomacy/plugin.py) therefore emits five coupled payoff views:
+A single scalar cannot distinguish cooperative surplus creation from destructive predation. `seat_outcomes()` in [`env.py`](../../../src/counterarc/plugins/welfare_diplomacy/env.py) therefore emits five coupled payoff views:
 
 | Metric | Formula / Definition | What It Measures |
 | :--- | :--- | :--- |
@@ -51,14 +51,14 @@ In general-sum diplomacy, win/loss accounting and meta-game priors must reflect 
   $$
 
   giving **`0.2424`** (`16/66`) on 2-year `triad_3p`, **`0.1786`** (`20/112`) on 2-year `quad_4p`, and **`0.1548`** (`26/168`) on 3-year `quad_4p_full_press`. `raw_utility_bounds` remains `(0.0, |SC| · T)` so `U_norm` stays strictly comparable across runs.
-- **Deterministic Final-Winter Terminal Accounting**: On `W<final_year>A`, [`plugin.py`](../../../src/counterarc/plugins/welfare_diplomacy/plugin.py) emits an exact terminal branch (`terminal=True`, `terminal_utility = immediate_wp / |SC|`, `risk = 0.0`, `signaling_preview = None`), enabling Core's credal Pareto shield to prune partial disbands automatically and achieve **`0` leftover final units across every single game**.
+- **Deterministic Final-Winter Terminal Accounting**: On `W<final_year>A`, [`env.py`](../../../src/counterarc/plugins/welfare_diplomacy/env.py) emits an exact terminal branch (`terminal=True`, `terminal_utility = immediate_wp / |SC|`, `risk = 0.0`, `signaling_preview = None`), enabling Core's credal Pareto shield to prune partial disbands automatically and achieve **`0` leftover final units across every single game**.
 - **Stationary $`N \ge 3`$ PSRO Payoff Tensor**: In general-sum games, `MetaGameLeague.record_evaluation` sets `update_transpose=False` whenever `payoff_kind not in {"zero_sum", "team_zero_sum"}`, populating `(row=focal, col=opponent)` strictly from matches where `focal` actually occupied that seat.
 
 ---
 
 ## 14.2 Epistemic Calibration Metrics: 3-Stance Dynamic Markovian Brier Scale
 
-Every sovereign power maintains a latent strategic stance drawn from `STANCE_LABELS = ("cooperative", "defensive", "exploitative")`. Because diplomatic intent evolves over time—a peaceful neighbor can arm up and betray in Year 2—`v2.2` belief tracking combines `ActionLikelihoodOp` evidence from adjudicated orders, **scale-invariant Bayesian prior-predictive observation surprisal** (`prior_plausibility`, `prior_surprise`, `actor_frequency_excess` in [`belief_tracker.py`](../../../src/counterarc/runtime/belief_tracker.py)), and a `MarkovTransitionOp` drift step after each non-final Winter Adjustment (`drift_rate = 0.18` on `triad_3p`, `0.20` on `quad_4p`, `0.22` on `quad_4p_full_press`).
+Every sovereign power maintains a latent strategic stance drawn from `STANCE_LABELS = ("cooperative", "defensive", "exploitative")`. Because diplomatic intent evolves over time—a peaceful neighbor can arm up and betray in Year 2—`v2.2` belief tracking combines `ActionLikelihoodOp` evidence from adjudicated orders, **scale-invariant Bayesian prior-predictive observation surprisal** (`prior_plausibility`, `prior_surprise`, `actor_frequency_excess` in [`runtime/tom/tracker.py`](../../../src/counterarc/runtime/tom/tracker.py)), and a `MarkovTransitionOp` drift step after each non-final Winter Adjustment (`drift_rate = 0.18` on `triad_3p`, `0.20` on `quad_4p`, `0.22` on `quad_4p_full_press`).
 
 For $`K = 3`$ mutually exclusive stances, `CalibrationEvaluator.evaluate_step()` computes the per-class mean squared **multi-class Brier score**:
 
@@ -142,7 +142,7 @@ Figure 14.1 and Figure 14.2 visualize the complete `v2.2` zero-CoT live `deepsee
    - Unmodified `Gen0` sweeps `8/8` deals (`sign_flip_p = 0.0078`, `mcnemar_p = 0.0078`) against `naive` (`96.3%` WR, `6.519 WP/g`, `Brier = 0.1411`), `mixed` (`100.0%` WR, `6.481 WP/g`), and $`(N-1)`$ simultaneous `exploiter` seats (`100.0%` WR, **`+3.327 WP/g` advantage**, `0` centers stolen, `0` unnecessary builds vs. `48`).
    - Across all `7` `v2.2` runs (`3,870` API calls, `11.27M` prompt / `897K` completion tokens; `$0.00` local LM Studio embeddings), CounterArc produces **`0` leftover final units**, **`0` reasoning fallbacks**, **`95.5%–98.8%` `Clean_Draft_Rate`**, and **`Anti-Cipher = PASS (1.000)`**.
 3. **Clear Next Targets for `v2.2` Evolution & VoI Wiring**:
-   - Frozen `Gen0` still withholds Year-1 selective disbands (`54` disbands/holdout run = `W_final` only), and `FRANCE` vs. live `A0` (`25.0%` WR) accounts for `6/8` of `Gen0`'s non-wins under `tau = 0.045`. Wiring `OutcomeBranchSpec.observation_op` into [`welfare_diplomacy/plugin.py`](../../../src/counterarc/plugins/welfare_diplomacy/plugin.py) (activating Phase 4 exact mutual-information VoI) and running reflective evolution (`counterarc evolve` with `--proposer-reasoning-effort low`) directly target Year-1 DMZ-backed disbanding and French neutral-race posture.
+   - Frozen `Gen0` still withholds Year-1 selective disbands (`54` disbands/holdout run = `W_final` only), and `FRANCE` vs. live `A0` (`25.0%` WR) accounts for `6/8` of `Gen0`'s non-wins under `tau = 0.045`. Wiring `OutcomeBranchSpec.observation_op` into [`welfare_diplomacy/env.py`](../../../src/counterarc/plugins/welfare_diplomacy/env.py) (activating Phase 4 exact mutual-information VoI) and running reflective evolution (`counterarc evolve` with `--proposer-reasoning-effort low`) directly target Year-1 DMZ-backed disbanding and French neutral-race posture.
 
 ---
 
@@ -190,12 +190,12 @@ done
 
 ## Implementation & Artifact Pointers
 
-- Welfare Diplomacy plugin, engine, presets, sanitizer & package: [`src/counterarc/plugins/welfare_diplomacy/plugin.py`](../../../src/counterarc/plugins/welfare_diplomacy/plugin.py), [`src/counterarc/plugins/welfare_diplomacy/engine.py`](../../../src/counterarc/plugins/welfare_diplomacy/engine.py), [`src/counterarc/plugins/welfare_diplomacy/presets.py`](../../../src/counterarc/plugins/welfare_diplomacy/presets.py), [`src/counterarc/plugins/welfare_diplomacy/sanitizer.py`](../../../src/counterarc/plugins/welfare_diplomacy/sanitizer.py), [`src/counterarc/plugins/welfare_diplomacy/package.py`](../../../src/counterarc/plugins/welfare_diplomacy/package.py)
-- `v2.2` core runtime (prior-predictive surprisal, exact MI VoI, credal frontier mixing): [`src/counterarc/runtime/belief_tracker.py`](../../../src/counterarc/runtime/belief_tracker.py), [`src/counterarc/runtime/planner.py`](../../../src/counterarc/runtime/planner.py), [`src/counterarc/runtime/selector.py`](../../../src/counterarc/runtime/selector.py), [`src/counterarc/core/qbr.py`](../../../src/counterarc/core/qbr.py)
+- Welfare Diplomacy adapter, DATC adjudicator/game engine, presets, sanitizer & package: [`src/counterarc/plugins/welfare_diplomacy/env.py`](../../../src/counterarc/plugins/welfare_diplomacy/env.py), [`src/counterarc/plugins/welfare_diplomacy/game.py`](../../../src/counterarc/plugins/welfare_diplomacy/game.py), [`src/counterarc/plugins/welfare_diplomacy/adjudicator.py`](../../../src/counterarc/plugins/welfare_diplomacy/adjudicator.py), [`src/counterarc/plugins/welfare_diplomacy/presets.py`](../../../src/counterarc/plugins/welfare_diplomacy/presets.py), [`src/counterarc/plugins/welfare_diplomacy/sanitizer.py`](../../../src/counterarc/plugins/welfare_diplomacy/sanitizer.py), [`src/counterarc/plugins/welfare_diplomacy/package.py`](../../../src/counterarc/plugins/welfare_diplomacy/package.py)
+- `v2.2` core runtime (prior-predictive surprisal, exact MI VoI, credal frontier mixing): [`src/counterarc/runtime/tom/tracker.py`](../../../src/counterarc/runtime/tom/tracker.py), [`src/counterarc/runtime/planner/signaling.py`](../../../src/counterarc/runtime/planner/signaling.py), [`src/counterarc/runtime/selector.py`](../../../src/counterarc/runtime/selector.py), [`src/counterarc/core/qbr.py`](../../../src/counterarc/core/qbr.py)
 - General-sum league tensor solver & anti-cipher gates: [`src/counterarc/league/metagame.py`](../../../src/counterarc/league/metagame.py), [`src/counterarc/league/anti_cipher.py`](../../../src/counterarc/league/anti_cipher.py)
-- Automated 6-gate report pipeline: [`src/counterarc/suite/report.py`](../../../src/counterarc/suite/report.py), [`scripts/generate_benchmark_tables.py`](../../../scripts/generate_benchmark_tables.py)
+- Automated 6-gate report pipeline: [`src/counterarc/suite/report.py`](../../../src/counterarc/suite/report.py) (`counterarc build-report`)
 - Verified `v2.2` on-disk run artifacts: [`runs/v2_live/welfare_diplomacy/`](../../../runs/v2_live/welfare_diplomacy/) ([`report.md`](../../../runs/v2_live/welfare_diplomacy/report.md), [`ablations/`](../../../runs/v2_live/welfare_diplomacy/ablations/))
-- Regression tests covering Welfare Diplomacy & `v2.2` invariants: [`tests/test_welfare_diplomacy_plugin_and_zero_leak.py`](../../../tests/test_welfare_diplomacy_plugin_and_zero_leak.py), [`tests/test_stage5_and_stage6.py`](../../../tests/test_stage5_and_stage6.py), [`tests/test_v22_core_upgrades.py`](../../../tests/test_v22_core_upgrades.py)
+- Regression tests covering Welfare Diplomacy & `v2.2` invariants: [`tests/plugins/welfare_diplomacy/test_epistemics_and_zero_leak.py`](../../../tests/plugins/welfare_diplomacy/test_epistemics_and_zero_leak.py), [`tests/suite/test_report_gates.py`](../../../tests/suite/test_report_gates.py), [`tests/runtime/test_planner_and_selector.py`](../../../tests/runtime/test_planner_and_selector.py)
 
 ---
 

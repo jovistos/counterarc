@@ -9,14 +9,13 @@ directive has a typed schema.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
-import re
 from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 
 from canonarc.tom import BeliefSpace
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .channels import ObservationScope, SpeechActSpec
+from .discourse import extract_relational_stances
 from .topology import SeatId
 
 GroupSpaceMode = Literal["off", "own", "all"]
@@ -67,38 +66,48 @@ def normalize_group_space_mode(raw: str | bool | None) -> GroupSpaceMode:
     )
 
 
-@dataclass(frozen=True)
-class GroupSpaceSpec:
+class GroupSpaceSpec(BaseModel):
     """Domain-agnostic specification for one auxiliary subgroup belief space."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     space_id: str
     space: BeliefSpace
-    members: frozenset[str] = field(default_factory=frozenset)
+    members: frozenset[str] = Field(default_factory=frozenset)
     kind: GroupSpaceKind = "own"
     role: GroupSpaceRole = "ally_audience"
     blend_weight: float = 0.5
     keep_when_equal: bool = False
 
-    def __post_init__(self) -> None:
-        clean_id = str(self.space_id).strip()
-        if not clean_id or clean_id in {"public", "focal"}:
-            raise ValueError(f"invalid group space_id {self.space_id!r}")
-        if self.kind not in {"own", "projected"}:
-            raise ValueError(f"invalid group space kind {self.kind!r}")
-        if self.role not in {"ally_audience", "adversary_observer", "channel"}:
-            raise ValueError(f"invalid group space role {self.role!r}")
-        weight = float(self.blend_weight)
+    @field_validator("space_id")
+    @classmethod
+    def _clean_space_id(cls, value: str) -> str:
+        clean = str(value).strip()
+        if not clean or clean in {"public", "focal"}:
+            raise ValueError(f"invalid group space_id {value!r}")
+        return clean
+
+    @field_validator("space")
+    @classmethod
+    def _copy_space(cls, value: BeliefSpace) -> BeliefSpace:
+        if not isinstance(value, BeliefSpace):
+            raise TypeError(f"expected BeliefSpace, got {type(value).__name__}")
+        return value.copy()
+
+    @field_validator("members", mode="before")
+    @classmethod
+    def _clean_members(cls, value: Any) -> frozenset[str]:
+        if isinstance(value, str):
+            return frozenset({value}) if value else frozenset()
+        return frozenset(str(member) for member in (value or ()) if str(member))
+
+    @field_validator("blend_weight")
+    @classmethod
+    def _check_weight(cls, value: float) -> float:
+        weight = float(value)
         if weight < 0.0 or weight > 1.0:
             raise ValueError("blend_weight must be in [0, 1]")
-        object.__setattr__(self, "space_id", clean_id)
-        object.__setattr__(self, "space", self.space.copy())
-        object.__setattr__(
-            self,
-            "members",
-            frozenset(str(member) for member in self.members if str(member)),
-        )
-        object.__setattr__(self, "blend_weight", weight)
-        object.__setattr__(self, "keep_when_equal", bool(self.keep_when_equal))
+        return weight
 
     @classmethod
     def coerce(cls, raw: GroupSpaceSpec | Mapping[str, Any]) -> GroupSpaceSpec:
@@ -109,32 +118,89 @@ class GroupSpaceSpec:
         space = raw.get("space")
         if not isinstance(space, BeliefSpace):
             raise TypeError("group space mapping requires a BeliefSpace under 'space'")
-        raw_members = raw.get("members") or ()
-        if isinstance(raw_members, str):
-            raw_members = (raw_members,)
-        return cls(
-            space_id=str(raw["space_id"]),
-            space=space,
-            members=frozenset(str(item) for item in raw_members if str(item)),
-            kind=str(raw.get("kind", "own")),  # type: ignore[arg-type]
-            role=str(raw.get("role", "ally_audience")),  # type: ignore[arg-type]
-            blend_weight=float(raw.get("blend_weight", 0.5)),
-            keep_when_equal=bool(raw.get("keep_when_equal", False)),
-        )
+        return cls.model_validate(dict(raw))
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> GroupSpaceSpec:
+        updates = dict(update) if update else {}
+        if "space" in updates:
+            space_val = updates["space"]
+            if not isinstance(space_val, BeliefSpace):
+                raise TypeError(
+                    f"expected BeliefSpace, got {type(space_val).__name__}"
+                )
+            updates["space"] = space_val.copy()
+        else:
+            updates["space"] = self.space.copy()
+        # BeliefSpace internally wraps MappingProxyType (not deep-copyable);
+        # all other GroupSpaceSpec fields are immutable scalars/frozenset[str].
+        return super().model_copy(update=updates, deep=False)
 
 
-@dataclass(frozen=True)
-class EpistemicSeed:
+class EpistemicSeed(BaseModel):
     """Initial belief spaces and fact vocabulary supplied by an environment."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", arbitrary_types_allowed=True)
 
     public_space: BeliefSpace | None = None
     focal_space: BeliefSpace | None = None
     group_spaces: tuple[GroupSpaceSpec, ...] = ()
     fact_predicates: tuple[str, ...] = ()
 
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> EpistemicSeed:
+        updates = dict(update) if update else {}
+        raw_public = (
+            updates["public_space"] if "public_space" in updates else self.public_space
+        )
+        if raw_public is not None:
+            if not isinstance(raw_public, BeliefSpace):
+                raise TypeError(
+                    f"expected BeliefSpace, got {type(raw_public).__name__}"
+                )
+            updates["public_space"] = raw_public.copy()
+        raw_focal = (
+            updates["focal_space"] if "focal_space" in updates else self.focal_space
+        )
+        if raw_focal is not None:
+            if not isinstance(raw_focal, BeliefSpace):
+                raise TypeError(
+                    f"expected BeliefSpace, got {type(raw_focal).__name__}"
+                )
+            updates["focal_space"] = raw_focal.copy()
+        raw_groups = (
+            updates["group_spaces"] if "group_spaces" in updates else self.group_spaces
+        )
+        if raw_groups is not None:
+            updates["group_spaces"] = tuple(
+                spec.model_copy(deep=deep)
+                if isinstance(spec, GroupSpaceSpec)
+                else GroupSpaceSpec.coerce(spec)
+                for spec in raw_groups
+            )
+        return super().model_copy(update=updates, deep=False)
+
+
+class CommitmentEffectSpec(BaseModel):
+    """A commitment this action would issue if taken."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    predicate: str
+    polarity: Literal["affirm", "deny", "include", "exclude"]
+    target_ids: tuple[str, ...] = ()
+
 
 class ActionLikelihoodOp(BaseModel):
-    """A observed action with optional per-label behavioral likelihoods."""
+    """An observed action with optional per-label behavioral likelihoods."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -150,10 +216,67 @@ class ActionLikelihoodOp(BaseModel):
     approval: bool | None = None
     exposure_labels: tuple[str, ...] | None = None
     domain_context: dict[str, Any] = Field(default_factory=dict)
-    scope: Literal["public", "group"] = "public"
+    scope: ObservationScope = "public"
     group_members: tuple[str, ...] = ()
     force_likelihood_update: bool = False
     commitment_effects: tuple[CommitmentEffectSpec, ...] = ()
+
+    @field_validator("group_members", "condition_entities", "condition_labels", mode="before")
+    @classmethod
+    def _strip_empty_strings(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            return (value,) if value else ()
+        return tuple(str(item) for item in value if str(item))
+
+    @model_validator(mode="after")
+    def _normalize_empty_group_scope(self) -> ActionLikelihoodOp:
+        if self.scope == "group" and not self.group_members:
+            object.__setattr__(self, "scope", "chain")
+        return self
+
+    def clamped_to_envelope(
+        self,
+        event_scope: ObservationScope,
+        event_group: Sequence[str] = (),
+    ) -> ActionLikelihoodOp:
+        """Clamps ``self.scope`` to never exceed the enclosing event's visibility.
+
+        Scope ordering: ``"chain"`` (strictest) < ``"group"`` < ``"public"``.
+        """
+        if event_scope == "chain":
+            if self.scope == "chain" and not self.group_members:
+                return self
+            return self.model_copy(update={"scope": "chain", "group_members": ()})
+        if event_scope == "group":
+            clean_group = tuple(dict.fromkeys(str(m) for m in event_group if str(m)))
+            if self.scope == "chain" or not clean_group:
+                if self.scope == "chain" and not self.group_members:
+                    return self
+                return self.model_copy(update={"scope": "chain", "group_members": ()})
+            if self.scope == "public":
+                return self.model_copy(
+                    update={"scope": "group", "group_members": clean_group}
+                )
+            if self.group_members:
+                allowed = set(clean_group)
+                intersected = tuple(
+                    dict.fromkeys(m for m in self.group_members if m in allowed)
+                )
+                if not intersected:
+                    return self.model_copy(
+                        update={"scope": "chain", "group_members": ()}
+                    )
+                if intersected == self.group_members:
+                    return self
+                return self.model_copy(
+                    update={"scope": "group", "group_members": intersected}
+                )
+            return self.model_copy(
+                update={"scope": "group", "group_members": clean_group}
+            )
+        return self
 
 
 class SubsetConstraintOp(BaseModel):
@@ -220,8 +343,56 @@ class RelationalClaimOp(BaseModel):
     informed_likelihoods: dict[str, tuple[float, float]] = Field(default_factory=dict)
     online_informed_likelihoods: dict[str, tuple[float, float]] | None = None
     uninformed_speaker_labels: tuple[str, ...] = ()
-    scope: Literal["public", "group"] = "public"
+    scope: ObservationScope = "public"
     group_members: tuple[str, ...] = ()
+
+    @field_validator("group_members", mode="before")
+    @classmethod
+    def _strip_empty_group_members(cls, value: Any) -> tuple[str, ...]:
+        if value is None:
+            return ()
+        if isinstance(value, str):
+            return (value,) if value else ()
+        return tuple(str(item) for item in value if str(item))
+
+    def clamped_to_envelope(
+        self,
+        event_scope: ObservationScope,
+        event_group: Sequence[str] = (),
+    ) -> RelationalClaimOp:
+        """Clamps ``self.scope`` to never exceed the enclosing event's visibility."""
+        if event_scope == "chain" or self.scope == "chain":
+            if self.scope == "chain" and not self.group_members:
+                return self
+            return self.model_copy(update={"scope": "chain", "group_members": ()})
+        if event_scope == "group":
+            clean_group = tuple(dict.fromkeys(str(m) for m in event_group if str(m)))
+            if not clean_group:
+                return self.model_copy(update={"scope": "chain", "group_members": ()})
+            if self.scope == "public":
+                return self.model_copy(
+                    update={"scope": "group", "group_members": clean_group}
+                )
+            if self.group_members:
+                allowed = set(clean_group)
+                intersected = tuple(
+                    dict.fromkeys(m for m in self.group_members if m in allowed)
+                )
+                if not intersected:
+                    return self.model_copy(
+                        update={"scope": "chain", "group_members": ()}
+                    )
+                if intersected == self.group_members:
+                    return self
+                return self.model_copy(
+                    update={"scope": "group", "group_members": intersected}
+                )
+            return self.model_copy(
+                update={"scope": "group", "group_members": clean_group}
+            )
+        if self.scope == "group" and not self.group_members:
+            return self.model_copy(update={"scope": "chain", "group_members": ()})
+        return self
 
 
 BeliefUpdateOp = Annotated[
@@ -233,16 +404,6 @@ BeliefUpdateOp = Annotated[
     | RelationalClaimOp,
     Field(discriminator="op_kind"),
 ]
-
-
-class CommitmentEffectSpec(BaseModel):
-    """A commitment this action would issue if taken."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    predicate: str
-    polarity: Literal["affirm", "deny", "include", "exclude"]
-    target_ids: tuple[str, ...] = ()
 
 
 class PointLeafSpec(BaseModel):
@@ -314,9 +475,7 @@ class OutcomeBranchSpec(BaseModel):
     approvals: dict[SeatId, bool] = Field(default_factory=dict)
     terminal: bool = False
     terminal_utility: float | None = None
-    leaf: LeafSpec = Field(
-        default_factory=lambda: PointLeafSpec(),
-    )
+    leaf: LeafSpec = Field(default_factory=lambda: PointLeafSpec())
     fragile_survival: FragileRoleSurvivalSpec | None = None
     observation_op: ActionLikelihoodOp | None = None
 
@@ -410,9 +569,10 @@ class ObservationEvent(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class GoalOption:
+class GoalOption(BaseModel):
     """One candidate focal communication goal with utility and plausibility."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     goal_id: str
     description: str
@@ -425,97 +585,43 @@ class GoalOption:
     fragile_labels: tuple[str, ...] = ()
 
 
-def extract_relational_stances(
-    text: str,
-    *,
-    actor_id: str,
-    entities: Collection[str],
-) -> tuple[tuple[str, str, str], ...]:
-    """Extracts ``(claim_kind, polarity, target_id)`` stances from verified text.
+class HindsightTarget(BaseModel):
+    """Omniscient hindsight ground-truth payload for zero-rollout counterfactual critique."""
 
-    Reused by both ``CommitmentParser`` and plugins so claim extraction stays
-    domain-agnostic and strictly grounded in the sanitized utterance text.
-    """
-    clean = str(text).strip()
-    if not clean:
-        return ()
-    clauses = [
-        part.strip()
-        for part in re.split(
-            r"[.!?;]+|\b(?:but|however|while|whereas)\b"
-            r"|\band\b(?=\s+(?:i|we|you|they|also|definitely|strongly|now|still|"
-            r"do|don't|won't|will|would|wouldn't|can't|cannot|not|never|"
-            r"support|approve|endorse|trust|vouch|protect|include|put|add|"
-            r"oppose|reject|distrust|accuse|suspect|exclude|leave|keep|remove)\b)",
-            clean,
-            flags=re.I,
-        )
-        if part.strip()
-    ]
-    entity_list = sorted(
-        (str(entity) for entity in entities if str(entity)),
-        key=lambda item: (-len(item), item),
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    optimal_action_ids_by_step: dict[int, str] = Field(default_factory=dict)
+    true_action_utilities_by_step: dict[int, dict[str, float]] = Field(default_factory=dict)
+    optimal_action_ids_by_actor_step: dict[str, dict[int, str]] = Field(default_factory=dict)
+    true_action_utilities_by_actor_step: dict[str, dict[int, dict[str, float]]] = Field(
+        default_factory=dict
     )
-    speaker = str(actor_id)
-    results: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str, str]] = set()
-    for clause in clauses:
-        targets = [
-            entity
-            for entity in entity_list
-            if entity != speaker
-            and re.search(
-                rf"(?<![A-Za-z0-9_]){re.escape(entity)}(?![A-Za-z0-9_])",
-                clause,
-                flags=re.I,
-            )
-        ]
-        if not targets:
-            continue
-        lowered = clause.casefold()
-        matches: list[tuple[str, str]] = []
-        negated_positive = re.search(
-            r"\b(?:won't|will not|wouldn't|would not|do not|don't|cannot|can't|never|not|no longer)\b"
-            r"[\w\s-]{0,24}"
-            r"\b(?:support|approve|trust|vouch|protect|include|put|add|endorse)\b",
-            lowered,
-        )
-        negated_hostile = re.search(
-            r"\b(?:won't|will not|wouldn't|would not|do not|don't|cannot|can't|never|not|no longer)\b"
-            r"[\w\s-]{0,24}"
-            r"\b(?:oppose|reject|distrust|accuse|suspect|exclude|leave out|keep out|remove)\b",
-            lowered,
-        )
-        if negated_positive is not None:
-            if re.search(r"\b(?:include|put|add)\b", lowered):
-                matches.append(("exclude", "exclude"))
-            else:
-                matches.append(("accuse", "deny"))
-        elif negated_hostile is not None:
-            if re.search(r"\b(?:exclude|leave out|keep out|remove)\b", lowered):
-                matches.append(("include", "include"))
-            else:
-                matches.append(("vouch", "affirm"))
-        elif re.search(r"\b(?:oppose|reject|distrust|accuse|suspect)\b", lowered):
-            matches.append(("accuse", "deny"))
-        elif re.search(r"\b(?:exclude|leave out|keep out|remove)\b", lowered):
-            matches.append(("exclude", "exclude"))
-        elif re.search(r"\b(?:include|put|add)\b", lowered):
-            matches.append(("include", "include"))
-        elif re.search(r"\b(?:support|approve|endorse|trust|vouch|protect)\b", lowered):
-            matches.append(("vouch", "affirm"))
-        for target in targets:
-            for claim_kind, polarity in matches:
-                key = (claim_kind, polarity, target)
-                if key in seen:
-                    continue
-                seen.add(key)
-                results.append(key)
-    return tuple(results)
+    entity_labels: dict[str, str] = Field(default_factory=dict)
 
+    def optimal_action_id(
+        self,
+        step: int,
+        *,
+        actor_id: str | None = None,
+    ) -> str | None:
+        if actor_id is not None:
+            per_actor = self.optimal_action_ids_by_actor_step.get(str(actor_id))
+            if per_actor is not None and int(step) in per_actor:
+                return per_actor[int(step)]
+        return self.optimal_action_ids_by_step.get(int(step))
 
-# Rebuild so the forward reference from ActionLikelihoodOp resolves.
-ActionLikelihoodOp.model_rebuild()
+    def true_action_utilities(
+        self,
+        step: int,
+        *,
+        actor_id: str | None = None,
+    ) -> Mapping[str, float] | None:
+        if actor_id is not None:
+            per_actor = self.true_action_utilities_by_actor_step.get(str(actor_id))
+            if per_actor is not None and int(step) in per_actor:
+                return per_actor[int(step)]
+        return self.true_action_utilities_by_step.get(int(step))
+
 
 __all__ = [
     "ActionCandidate",
@@ -534,6 +640,7 @@ __all__ = [
     "GroupSpaceMode",
     "GroupSpaceRole",
     "GroupSpaceSpec",
+    "HindsightTarget",
     "LeafSpec",
     "MarkovTransitionOp",
     "OutcomeBranchSpec",

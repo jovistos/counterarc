@@ -776,7 +776,8 @@ class LeducholdemGame:
     def get_payoffs(self) -> np.ndarray:
         """Return payoffs normalized by ``big_blind``, matching RLCard."""
         chips_payoffs = self.get_chips_payoffs()
-        return np.array(chips_payoffs, dtype=float) / float(self.big_blind)
+        result: np.ndarray = np.array(chips_payoffs, dtype=float) / float(self.big_blind)
+        return result
 
     def get_perfect_information(self) -> dict[str, Any]:
         """Return full information dict matching ``rlcard/envs/leducholdem.py``."""

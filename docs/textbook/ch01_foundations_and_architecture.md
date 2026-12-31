@@ -178,7 +178,7 @@ Let's walk up the five floors in plain English before inspecting the full module
 - **Layer 2 (`runtime`) — One Agent's Private Mind**: Implements `CounterArcAgent`—its isolated memory (`WorldMemoryAdapter`), Bayesian belief tracker, silent teammate coordinator, lookahead planner, persuasion framer, and verified speech pipeline. Because Layer 2 can *only* import Layer 1 (`core`), **an agent literally cannot import a game plugin (`plugins.*`), peek at league evaluators (`league`), or read omniscient post-mortem critics (`critic`).**
 - **Layer 3 (`league`) — The Tournament Director & Game Theorist**: Runs duplicate seat-swapped matches, statistical significance tests, sequential paired racing, anti-steganography listener checks, and meta-game Nash/CCE solvers. It talks only to Layer 1 ports—treating every agent as a black-box `EpistemicParticipant`.
 - **Layer 4 (`critic`, `archive`, `optimizers`) — The Coach & Evolutionary Lab**: Analyzes completed match traces *after* games finish (`critic`), stores immutable lineage history and zero-token behavioral gates (`archive`), and evolves improved cognitive genomes (`optimizers`, keeping external `gepa` quarantined inside one single adapter file).
-- **Layer 5 (`suite`, `plugins`, `cli`) — The Wiring Harness, Game Adapters & Command Line**: Houses the four built-in game plugins (each of which translates its own game rules down into Layer 1 `core` types without ever touching `runtime`!), the unified `BenchmarkSuite` wiring everything together, and the `counterarc` CLI.
+- **Layer 5 (`suite`, `plugins`, `cli`) — The Wiring Harness, Game Adapters & Command Line**: Houses the four built-in game plugins (each of which translates its own game rules down into Layer 1 `core` types without ever touching `runtime`!), the unified `MatchEvaluator` and `suite/` workflows wiring everything together, and the `counterarc` CLI.
 
 > [!NOTE]
 > **One Agent's Mind (Layers 1–2) vs. The Game-Theoretic Lab Wrapped Around It (Layers 3–4)**
@@ -198,33 +198,33 @@ Let's walk up the five floors in plain English before inspecting the full module
 | **1** | `core` | `core` | `GameTopology`, `ChannelSpec`/`StageSpec`, typed epistemic IR (`BeliefUpdateOp`, `LeafSpec`, `FragileRoleSurvivalSpec`, `extract_relational_stances`), declarative 6-slot `GenomeSchema` (frozen `PARAMS`/`PARAM_BOUNDS`), AST + persistent `forkserver` sandbox, reflection-free ports & sub-protocols, `CalibrationEvaluator`, QBR likelihood synthesis, thread-safe `LLMClient`/`InferenceSession`, anti-hindsight parallel `drive_match`. |
 | **2** | `runtime` | `core`, `runtime` | 6-slot cognitive agent (`CounterArcAgent` with `fork()`): `WorldMemoryAdapter` (`World.ephemeral()`), `HeterogeneousBeliefTracker` (conditioned likelihoods, `RelationalClaimOp`, `preview_utterance`), `SymmetryCoordinator`, `SpeculativeSignalingPlanner` (`terminal_utility`, `FragileRoleSurvivalSpec`), `CrediblePersuasionFramer`, `VerifiedSpeechPipeline`, `FrontierActionSelector`, `EpisodeCognitiveTrace`. |
 | **3** | `league` | `core`, `league` | Topology-dispatched `RotationDesign`, `DuplicateMatchRunner`, `PopulationAggregate`, paired statistics & sequential paired racing (`empirical_bernstein_radius`, `studentized_bootstrap_ci`), 2-tier `FrozenListenerGate`, stationary `MetaGameLeague` (Minimax / Max-Entropy CCE), dossier-guided `UnilateralRegretEvaluator`. |
-| **4** | `critic`, `archive`, `optimizers` | `critic` $`\to`$ `core`; `archive` $`\to`$ `core`, `critic`; `optimizers` $`\to`$ `core`, `archive` (`protocol`/`local_pareto` $`\to`$ `optimizers.protocol` only; `gepa` in `gepa_backend.py` only) | Hindsight counterfactual 6-slot `EpistemicCritic`, `RLVRExporter`, `Rung0BehavioralGate`, immutable `TraceArchive` (`payload_bank.json`), `MetaHarnessProposer`, Deb feasibility-first `EvolutionBackend` port, multi-child `LocalParetoBackend`, zero-LLM `OfflineTraceEvaluator`, LHS + Sep-CMA-ES `ParamsTuner`, single-file isolated `GepaEvolutionBackend`. |
-| **5** | `suite`, `plugins`, `cli` | `suite` $`\to`$ Layers 1–4; `plugins/<env>` $`\to`$ `core` (+ `suite` in `package.py` only); `cli` $`\to`$ `core`, `archive`, `optimizers`, `suite` | Declarative `EnvironmentPackage`, lazy `PluginRegistry` (+ external entry points), deterministic `ParallelMatchExecutor`, unified `BenchmarkSuite` (deal cache, racing, grouped Slot Shapley `ablate`, exact `nash-conv`), 6-gate `report.py` (`build-report`), four built-in environment plugins, 7-subcommand CLI. |
+| **4** | `critic`, `archive`, `optimizers` | `critic` $`\to`$ `core`; `archive` $`\to`$ `core`, `critic`; `optimizers` $`\to`$ `core`, `archive` (`protocol`/`local_pareto` $`\to`$ `optimizers.protocol` only; `gepa` in `gepa_backend.py` only) | Hindsight counterfactual 6-slot `EpistemicCritic`, `Rung0BehavioralGate`, immutable `TraceArchive` (`payload_bank.json`), stateless `MetaHarnessProposer` (`ProposalBatch`), Deb feasibility-first `EvolutionBackend` port, multi-child `LocalParetoBackend`, zero-LLM `OfflineTraceEvaluator`, LHS + Sep-CMA-ES `ParamsTuner`, single-file isolated `GepaEvolutionBackend`. |
+| **5** | `suite`, `plugins`, `cli` | `suite` $`\to`$ Layers 1–4; `plugins/<env>` $`\to`$ `core` (+ `suite` in `package.py` only); `cli` $`\to`$ `core`, `archive`, `optimizers`, `suite` | Declarative `EnvironmentPackage`, lazy `PluginRegistry` (+ external entry points), unified `MatchEvaluator` (deal cache, racing, exact `nash-conv`), `PayloadHarvester`, `PSROCoordinator`, grouped Slot Shapley `ablation.py`, 6-gate `report.py` (`build-report`), four built-in environment plugins, 7-subcommand CLI. |
 
 ```mermaid
 flowchart TB
     subgraph L5["Layer 5: Suite, Plugins & CLI"]
         CLI["cli.py (crossplay, evolve, ablate, exploit,\nnash-conv, build-report, inspect-archive)"]
-        Suite["suite/ (package, registry, executor,\nharness, report)"]
+        Suite["suite/ (package, registry, evaluator,\nevolution, psro, ablation, harvester, report)"]
         Plugins["plugins/ (avalon, decrypto,\nleduc [cfr, nash_eval], welfare_diplomacy)"]
     end
 
     subgraph L4["Layer 4: Evolution & Critique"]
-        Critic["critic/ (postmortem, rlvr_export)"]
+        Critic["critic/ (postmortem, counterfactual)"]
         Archive["archive/ (store, rung0_gate, proposer)"]
         Opt["optimizers/ (protocol, local_pareto,\noffline_ope, params_tuner, gepa_backend)"]
     end
 
     subgraph L3["Layer 3: Empirical Game Theory"]
-        League["league/ (rotation, runner, stats,\nanti_cipher, metagame, regret)"]
+        League["league/ (rotation, runner, stats,\nanti_cipher, tier_b_probe, metagame, regret)"]
     end
 
     subgraph L2["Layer 2: Private Epistemic Runtime"]
-        Runtime["runtime/ (agent, memory, belief_tracker,\ncoordinator, planner, persuasion, speech, selector, trace)"]
+        Runtime["runtime/ (agent, memory/, tom/,\ncoordinator, planner/, persuasion, speech, selector, schema)"]
     end
 
     subgraph L1["Layer 1: Core Ports & Typed Epistemic IR"]
-        Core["core/ (topology, channels, epistemic_ir, genome_schema,\nsandbox, ports, calibration, qbr, llm, match)"]
+        Core["core/ (topology, channels, epistemic_ir, genome, trace,\nsandbox, ports, calibration, qbr, llm, match)"]
     end
 
     CLI --> Suite
@@ -246,7 +246,7 @@ flowchart TB
 
 > [!IMPORTANT]
 > **Twelve Static Architectural Invariants (Enforced Automatically on Every Test Run)**
-> Pretty architecture diagrams rot within weeks if they live only on a whiteboard. CounterArc enforces **twelve** hard boundary checks statically via Python `ast` parsing and regex scanning in continuous integration ([`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py))—failing immediately if any commit introduces a forbidden dependency or domain leak:
+> Pretty architecture diagrams rot within weeks if they live only on a whiteboard. CounterArc enforces **twelve** hard boundary checks statically via Python `ast` parsing and regex scanning in continuous integration ([`tests/architecture/test_import_dag_and_isolation.py`](../../tests/architecture/test_import_dag_and_isolation.py))—failing immediately if any commit introduces a forbidden dependency or domain leak:
 >
 > **A. Layer & Dependency Isolation**
 > 1. **Strict 5-Layer Import DAG**: Every `import` and `from ... import` statement across `src/counterarc/` is parsed with `ast` and verified against the table above—`runtime`, `league`, and Layer 4 (`critic`/`archive`/`optimizers`) can never import one another laterally or import `plugins.*` (within Layer 4, only the one-way chain `optimizers` $`\to`$ `archive` $`\to`$ `critic` is permitted, and `optimizers/protocol.py` / `local_pareto.py` stay strictly isolated from `gepa_backend.py`).
@@ -328,7 +328,7 @@ Through **additive `@runtime_checkable` sub-protocols** in `core/ports.py`! The 
 | **`CheckpointableEnv`** | `clone_state() -> Any`, `restore_state(snapshot)` | Snapshots and rewinds an environment deterministically—enabling omniscient counterfactual post-mortems (*"What if Seat 0 had rejected that team?"*, Chapter 7). |
 | **`InfoSetSimulatorEnv`** | `determinize(actor_id, world_assignment, *, seed) -> EpisodeEnv` | Spawns a playable hypothetical copy of the game consistent with what `actor_id` currently knows, enabling zero-leak multi-ply simulation lookahead. |
 | **`CompositionalActionEnv`** | `action_components(actor_id, stage, *, belief_view) -> Mapping[str, tuple[str, ...]]` | Breaks huge combinatorial action spaces (like multi-unit order slates in *Diplomacy*) into factorized per-component choices instead of enumerating millions of flat strings. |
-| **`EmbedderAwareEnv`** | `bind_embedder(embedder: Any) -> None` | Accepts a shared `CachedEmbedder` bound automatically by `BenchmarkSuite`—e.g., powering semantic clue similarity in *Decrypto* without hardcoding embedder construction inside the core match loop. |
+| **`EmbedderAwareEnv`** | `bind_embedder(embedder: Any) -> None` | Accepts a shared `CachedEmbedder` bound automatically by `MatchEvaluator`—e.g., powering semantic clue similarity in *Decrypto* without hardcoding embedder construction inside the core match loop. |
 | **`SpeechPreviewEnv`** | `preview_speech_ops(actor_id, stage, draft_text) -> tuple[BeliefUpdateOp, ...]` | Translates a candidate speech draft into the *exact* `BeliefUpdateOp`s that `apply()` would broadcast; `drive_match` binds it into `TurnContext.speech_preview_fn` so `VerifiedSpeechPipeline` reranks Best-of-$`N`$ drafts at zero extra LLM cost (Chapters 2 & 4). |
 | **`ActorStimulusEnv`** | `actor_stimulus(actor_id, stage) -> str` | Supplies actor-entitled per-turn prompt stimulus wired into `TurnContext.actor_stimulus`—e.g., reminding *Decrypto*'s Encoder of the active round's secret code while returning `""` for the Interceptor. |
 
@@ -486,7 +486,7 @@ Instead of forcing the agent's belief tracker to parse English summaries or dig 
 
 #### One Shared Clause & Negation Parser (`extract_relational_stances`)
 
-When a player speaks freely in chat, *two* parts of the system care about who they praised or attacked: the **environment plugin** (which emits public `RelationalClaimOp`s so listeners update their beliefs from the debate) and the **agent's memory** (`CommitmentParser` in `runtime/memory.py`, which tracks promises and contradictions).
+When a player speaks freely in chat, *two* parts of the system care about who they praised or attacked: the **environment plugin** (which emits public `RelationalClaimOp`s so listeners update their beliefs from the debate) and the **agent's memory** (`CommitmentParser` in `runtime/memory/commitments.py`, which tracks promises and contradictions).
 
 If those two places parsed English negation slightly differently, their worldviews could drift apart. Layer 1 therefore provides a single domain-general helper, **`extract_relational_stances(text, *, actor_id, entities)`** (`core/epistemic_ir.py`), which:
 1. Splits multi-part sentences cleanly across punctuation, contrastive conjunctions (`but`, `however`, `while`, `whereas`), and new-clause `"and ..."` boundaries,
@@ -524,7 +524,7 @@ From both a scientific and an evolutionary standpoint, **shared-memory state is 
 
 CounterArc enforces **physical epistemic isolation** at the referee boundary:
 
-1. **One Separate Ephemeral `World` per Seat**: Every `CounterArcAgent` owns its own private, in-memory `canonarc.World.ephemeral()` and timeline inside **`WorldMemoryAdapter`** (`runtime/memory.py`). Seat 0 and Seat 1 share zero mutable Python objects, zero database tables, and zero memory pointers. (And whenever an agent needs to branch hypothetically—such as evaluating an exact prefix-tree `NashConv` oracle in Chapter 9 or previewing a counterfactual—`WorldMemoryAdapter.fork()` creates a zero-leak, copy-on-write timeline branch via `timeline.branch(...)` without duplicating past history!)
+1. **One Separate Ephemeral `World` per Seat**: Every `CounterArcAgent` owns its own private, in-memory `canonarc.World.ephemeral()` and timeline inside **`WorldMemoryAdapter`** (`runtime/memory/adapter.py`). Seat 0 and Seat 1 share zero mutable Python objects, zero database tables, and zero memory pointers. (And whenever an agent needs to branch hypothetically—such as evaluating an exact prefix-tree `NashConv` oracle in Chapter 9 or previewing a counterfactual—`WorldMemoryAdapter.fork()` creates a zero-leak, copy-on-write timeline branch via `timeline.branch(...)` without duplicating past history!)
 2. **Per-Seat Epistemic Seeding (`initialize_epistemics`)**: Before Step 0 begins, `drive_match` calls `env.epistemic_seed(seat)` for each seat individually and passes that seat's `EpistemicSeed` (`public_space`, `focal_space`, `group_spaces`, `fact_predicates`—all typed against the `canonarc.tom.BeliefSpace` protocol seam) to `agents[seat].initialize_epistemics(seed)`.
 3. **Hard Gatekeeper Filtering (`observations_for_seat`)**: Every time the environment emits a batch of `ObservationEvent`s (at `initial_observations()`, `advance_chance()`, or `apply()`), `drive_match` filters the batch separately for each seat $`i \in \mathcal{N}`$ through `event_visible_to(event, seat_id)` *before* `agents[i].observe(...)` is ever called:
 
@@ -760,10 +760,10 @@ Yet locking each player inside a leak-proof room only guarantees that each agent
 - Typed epistemic IR (`ActionCandidate`, `ObservationEvent`, `BeliefUpdateOp`, `RelationalClaimOp`, `FragileRoleSurvivalSpec`, `LeafSpec`, `CoordinationSpec`, `BeliefView`, `EpistemicSeed`, `GoalOption`, `extract_relational_stances`): [`src/counterarc/core/epistemic_ir.py`](../../src/counterarc/core/epistemic_ir.py)
 - Reflection-free structural ports & optional sub-protocols (`EpisodeEnv`, `EpistemicParticipant`, `BaseParticipantMixin`, `DraftSanitizer`, `TurnContext`, `CoarseLabelEnv`, `ProjectedFrontierEnv`, `CheckpointableEnv`, `InfoSetSimulatorEnv`, `CompositionalActionEnv`, `SpeechPreviewEnv`, `ActorStimulusEnv`, `EmbedderAwareEnv`): [`src/counterarc/core/ports.py`](../../src/counterarc/core/ports.py)
 - Anti-hindsight scope-filtered match driver (`drive_match`, `MatchRecord`, `event_visible_to`, `observations_for_seat`): [`src/counterarc/core/match.py`](../../src/counterarc/core/match.py)
-- Per-seat isolated `canonarc.World` memory adapter (`WorldMemoryAdapter`, `MemorySnapshot`): [`src/counterarc/runtime/memory.py`](../../src/counterarc/runtime/memory.py)
+- Per-seat isolated `canonarc.World` memory adapter (`WorldMemoryAdapter`, `MemorySnapshot`): [`src/counterarc/runtime/memory/adapter.py`](../../src/counterarc/runtime/memory/adapter.py)
 - Core proper-scoring calibration engine (`CalibrationEvaluator`, `GroundTruthTarget`, `CalibrationPoint`, `CalibrationSummary`): [`src/counterarc/core/calibration.py`](../../src/counterarc/core/calibration.py)
 - Thread-safe multi-provider LLM client & inference sessions (`LLMClient`, `InferenceSession`, `ComputeBudget`, `BudgetExhaustedError`, `CachedEmbedder`): [`src/counterarc/core/llm.py`](../../src/counterarc/core/llm.py)
-- Static 5-layer DAG & architectural boundary tests: [`tests/test_architecture_isolation.py`](../../tests/test_architecture_isolation.py)
+- Static 5-layer DAG & architectural boundary tests: [`tests/architecture/test_import_dag_and_isolation.py`](../../tests/architecture/test_import_dag_and_isolation.py)
 
 ---
 

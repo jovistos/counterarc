@@ -1,15 +1,15 @@
 # The 6-Slot Cognitive Genome & Deterministic Sandbox
 
-Every `CounterArcAgent` is parameterized by an immutable [`HarnessGenome`](../../src/counterarc/core/genome_schema.py#L156-L242) conforming to [`DEFAULT_COGNITIVE_SCHEMA`](../../src/counterarc/core/genome_schema.py#L758-L887). The genome cleanly separates **domain-general cognitive mechanics** (fixed in `counterarc.runtime`) from **evolvable cognitive policy** (the 6 bounded genome slots).
+Every `CounterArcAgent` is parameterized by an immutable [`HarnessGenome`](../../src/counterarc/core/genome.py) conforming to [`DEFAULT_COGNITIVE_SCHEMA`](../../src/counterarc/runtime/schema.py). The genome cleanly separates **domain-general cognitive mechanics** (fixed in `counterarc.runtime`) from **evolvable cognitive policy** (the 6 bounded genome slots).
 
 ---
 
 ## 1. Genome Data Model & Canonical Hashing
 
-- **`SlotSpec`** ([`core/genome_schema.py:L21-L95`](../../src/counterarc/core/genome_schema.py#L21-L95)): Declares a slot's `name`, `kind` (`"python"` or `"markdown"`), `requires_communication: bool`, Python `entrypoint`, `return_kind` (`"dict" | "float" | "text"`), output validation bounds (`allowed_return_keys`, `scalar_bounds`, `int_bounds`, `map_value_bounds`, `sequence_choices`, `required_sequence_items`, `bool_keys`, `id_collection_keys`), executable `contract_samples`, human/LLM `contract_doc`, and Gen-0 `seed_content`.
-- **`GenomeSchema`** ([`core/genome_schema.py:L98-L153`](../../src/counterarc/core/genome_schema.py#L98-L153)): Immutable container mapping slot names to `SlotSpec`s.
-  - **Communication-Slot Auto-Gating (`target_slots`)**: Slots 4 (`discourse_policy.py`) and 6 (`persuasion_framer.md`) declare `requires_communication=True`. When `BenchmarkSuite.effective_target_slots(presets, requested)` evaluates a silent preset deck (`package.supports_communication(presets) == False`, e.g., standard silent Leduc Hold'em or `no_press` Welfare Diplomacy) and `--target-slots` was not explicitly forced, `GenomeSchema.target_slots(..., communication_enabled=False)` automatically strips both communication slots so evolutionary budgets focus exclusively on the 4 active decision slots!
-- **`HarnessGenome` & `GEN0_GENOME`** ([`core/genome_schema.py:L156-L242, L907-L912`](../../src/counterarc/core/genome_schema.py#L156-L242)):
+- **`SlotSpec`** ([`core/genome.py`](../../src/counterarc/core/genome.py)): Declares a slot's `name`, `kind` (`"python"` or `"markdown"`), `requires_communication: bool`, Python `entrypoint`, `return_kind` (`"dict" | "float" | "text"`), output validation bounds (`allowed_return_keys`, `scalar_bounds`, `int_bounds`, `map_value_bounds`, `sequence_choices`, `required_sequence_items`, `bool_keys`, `id_collection_keys`), executable `contract_samples`, human/LLM `contract_doc`, and Gen-0 `seed_content`.
+- **`GenomeSchema`** ([`core/genome.py`](../../src/counterarc/core/genome.py)): Immutable container mapping slot names to `SlotSpec`s.
+  - **Communication-Slot Auto-Gating (`target_slots`)**: Slots 4 (`discourse_policy.py`) and 6 (`persuasion_framer.md`) declare `requires_communication=True`. When `MatchEvaluator.effective_target_slots(presets, requested)` evaluates a silent preset deck (`package.supports_communication(presets) == False`, e.g., standard silent Leduc Hold'em or `no_press` Welfare Diplomacy) and `--target-slots` was not explicitly forced, `GenomeSchema.target_slots(..., communication_enabled=False)` automatically strips both communication slots so evolutionary budgets focus exclusively on the 4 active decision slots!
+- **`HarnessGenome` & `GEN0_GENOME`** ([`core/genome.py`](../../src/counterarc/core/genome.py), [`runtime/schema.py`](../../src/counterarc/runtime/schema.py)):
   - Fields: `genome_id: str`, `generation: int = 0`, `parent_ids: tuple[str, ...] = ()`, `slots: Mapping[str, str]`.
   - `GEN0_GENOME` (`genome_id="gen0-counterarc"`, `generation=0`) holds the hand-engineered domain-neutral baseline implementation of all 6 slots.
 - **Byte Hash vs. Canonical Semantic Hash**:

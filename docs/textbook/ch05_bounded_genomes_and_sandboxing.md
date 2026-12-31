@@ -19,7 +19,7 @@
 >
 > Every piece of engineering in Chapter 5 answers one of five progressive questions:
 > 1. **Where must evolution stop and immutable law begin?** *(Section 5.1: The Evolutionary Boundary Principle separating Core rules, isolation, probability/decision invariants, and zero-leak verifiers from the six evolvable cognitive slots.)*
-> 2. **How do we specify six heterogeneous `.py` and `.md` slots without littering the codebase with hardcoded `if slot_name == ...` branches?** *(Section 5.2.1: Declarative `SlotSpec` and `GenomeSchema` living in Layer 1 `core/genome_schema.py`, plus `requires_communication` channel gating.)*
+> 2. **How do we specify six heterogeneous `.py` and `.md` slots without littering the codebase with hardcoded `if slot_name == ...` branches?** *(Section 5.2.1: Declarative `SlotSpec` and `GenomeSchema` living in Layer 1 `core/genome.py` with concrete schema `DEFAULT_COGNITIVE_SCHEMA` in `runtime/schema.py`, plus `requires_communication` channel gating.)*
 > 3. **How can a numerical optimizer tune floating-point weights inside an LLM-written Python function without corrupting its code or spending LLM tokens?** *(Sections 5.2.2–5.2.4: The frozen `PARAMS` / `PARAM_BOUNDS` AST literal header, byte-offset `replace_slot_params` surgery, dual raw-vs-canonical SHA-256 hashing, and `GEN0_GENOME` inductive priors.)*
 > 4. **How do we run untrusted LLM-generated Python millions of times across 8 concurrent worker threads safely and in microseconds?** *(Sections 5.3.1–5.3.3: Three-layer sandboxing—AST escape blocking + generic `validate_runtime`, restricted `__builtins__` + six-function pure-math prelude, and POSIX `ITIMER_REAL` + persistent `forkserver` `_SandboxWorkerPool`.)*
 > 5. **What happens if a validated mutant still divides by zero or times out on an unseen corner case mid-match?** *(Sections 5.3.4 & 5.4: Structured `slot_name`/`function_name` attribution, non-crashing `reasoning_fallbacks`, fitness penalties, and closed-loop `ReflectiveCase` feedback.)*
@@ -107,21 +107,21 @@ Notice why this boundary is liberating rather than restrictive. Because Core gua
 
 ## 5.2 Anatomy of the Six-Slot Declarative `HarnessGenome`
 
-### 5.2.1 Why `SlotSpec` and `GenomeSchema` Live in Layer 1 (`core/genome_schema.py`)
+### 5.2.1 Why `SlotRole`, `SlotSpec`, and `GenomeSchema` Live in Layer 1 (`core/genome.py`)
 
 In naive evolutionary architectures, knowledge of "what files can evolve" leaks into a dozen different modules: the runtime has `if slot == "scorer.py": ...`, the sandbox has hardcoded validation helpers per filename, the post-mortem critic hardcodes target filenames, and the LLM mutation proposer maintains its own copy-pasted prompt descriptions of function signatures. Whenever a researcher adds or renames a slot—or swaps a 6-slot agent schema for a 2-slot baseline experiment—half the repository breaks.
 
-CounterArc eliminates every hardcoded slot-name branch by defining a single declarative **`SlotSpec`** and **`GenomeSchema`** (`DEFAULT_COGNITIVE_SCHEMA`) in Layer 1 ([`src/counterarc/core/genome_schema.py`](../../src/counterarc/core/genome_schema.py), re-exported for runtime callers by [`src/counterarc/runtime/genome.py`](../../src/counterarc/runtime/genome.py)).
+CounterArc eliminates every hardcoded slot-name branch by defining schema-neutral **`SlotRole`**, **`SlotSpec`**, **`GenomeSchema`**, **`HarnessGenome`**, and **`ReflectiveCase`** in Layer 1 ([`src/counterarc/core/genome.py`](../../src/counterarc/core/genome.py)), while housing the concrete 6-slot **`DEFAULT_COGNITIVE_SCHEMA`** and **`GEN0_GENOME`** in Layer 2 ([`src/counterarc/runtime/schema.py`](../../src/counterarc/runtime/schema.py)).
 
 > [!NOTE]
-> **Why `core/genome_schema.py` Lives in Layer 1 (`core`), Not Layer 2 (`runtime`)**
+> **Why `core/genome.py` Is Schema-Neutral and `runtime/schema.py` Owns Concrete Slots**
 >
-> Recall CounterArc's strict 5-layer import DAG from Chapter 1.4 (`core` $`\leftarrow`$ `runtime` / `plugins` / `critic` / `league` / `archive` / `optimizers` $`\leftarrow`$ `suite` $`\leftarrow`$ `cli`). Three sibling packages outside `runtime` need to inspect genome contracts directly:
-> - `critic` (`postmortem.py`) emits `ReflectiveCase(target_slot=...)` objects attributing episode failures to specific cognitive slots.
-> - `archive` (`proposer.py`, `rung0_gate.py`) validates proposed mutations against `SlotSpec` contracts and checks behavioral sensitivity on recorded `contract_samples` / `payload_bank` inputs without spinning up a full `CounterArcAgent`.
-> - `optimizers` (`params_tuner.py`, `gepa_backend.py`, `local_pareto.py`) extract bounded `PARAMS` coordinates and interleave `.py` vs. `.md` mutations directly from `GenomeSchema`.
+> Recall CounterArc's strict 5-layer import DAG from Chapter 1.4 (`core` $`\leftarrow`$ `runtime` / `plugins` / `critic` / `league` / `archive` / `optimizers` $`\leftarrow`$ `suite` $`\leftarrow`$ `cli`). Three sibling packages outside `runtime` need to inspect genome contracts directly without importing `runtime`:
+> - `critic` (`postmortem.py`, `counterfactual.py`) emits `ReflectiveCase(target_role=SlotRole.BELIEF_MODULATOR, ...)` objects attributing episode failures semantically by role.
+> - `archive` (`proposer.py`, `rung0_gate.py`) receives an injected `GenomeSchema`, validates proposed mutations against `SlotSpec` contracts, and checks behavioral sensitivity on recorded `contract_samples` / `payload_bank` inputs without spinning up a full `CounterArcAgent`.
+> - `optimizers` (`params_tuner.py`, `gepa_backend.py`, `local_pareto.py`) extract bounded `PARAMS` coordinates and interleave `.py` vs. `.md` mutations directly from the injected `GenomeSchema`.
 >
-> Placing `SlotSpec`, `GenomeSchema`, `HarnessGenome`, `ReflectiveCase`, and `GEN0_GENOME` in `core/genome_schema.py` (with zero imports outside Python's standard library!) lets every upper layer share one authoritative single source of truth while keeping `critic`, `archive`, and `optimizers` completely decoupled from `runtime`.
+> Placing schema-neutral `SlotRole`, `SlotSpec`, `GenomeSchema`, `HarnessGenome`, and `ReflectiveCase` in `core/genome.py`—and keeping concrete slot filenames exclusively in `runtime/schema.py`—lets every layer share one authoritative contract while keeping `core`, `critic`, `archive`, and `optimizers` 100% decoupled from `runtime`!
 
 #### Complete Declarative Anatomy of `SlotSpec`
 
@@ -262,7 +262,7 @@ Three AST utilities in [`src/counterarc/core/sandbox.py`](../../src/counterarc/c
 
 CounterArc computes *two* distinct content-addressed SHA-256 digests over a `HarnessGenome`, each serving a precise engineering role:
 
-- **Exact Byte-Level Digest — `genome.content_hash()`** ([`src/counterarc/core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)):
+- **Exact Byte-Level Digest — `genome.raw_content_hash`** ([`src/counterarc/core/genome.py`](../../src/counterarc/core/genome.py)):
   Hashes sorted `(slot_name, "\0", slot_text, "\0")` UTF-8 byte sequences directly (`aaa16de70613…` on `GEN0_GENOME`). Used for exact archival file integrity and proposer diff-rejection keys (`MetaHarnessProposer._signature`), where any byte change represents a distinct file artifact on disk.
 - **Semantic Invariant Digest — `canonical_genome_hash(genome)`** ([`src/counterarc/archive/rung0_gate.py`](../../src/counterarc/archive/rung0_gate.py)):
   Why isn't byte-level `content_hash()` enough for evolutionary gating and benchmark reporting? Because an LLM asked to mutate `leaf_evaluator.py` occasionally adds a helpful docstring, re-wraps lines, or appends `# Reflection: tuned risk` to `strategic_playbook.md` without changing a single executable instruction! If the tournament runner relied only on `content_hash()`, it would burn hundreds of live LLM API calls re-evaluating an **AST-identical clone**—and might even declare a cosmetic comment edit the "new champion" on tie-breakers!
@@ -275,13 +275,13 @@ For the frozen Generation-0 baseline `GEN0_GENOME` (`genome_id="gen0-counterarc"
 Let us verify `extract_slot_params`, UTF-8 byte-slice `replace_slot_params`, and raw-vs-canonical hashing directly in Python:
 
 ```python
-from counterarc.archive.rung0_gate import canonical_changed_slots, canonical_genome_hash
-from counterarc.core.genome_schema import GEN0_GENOME
+from counterarc.core.genome import canonical_changed_slots, canonical_genome_hash
 from counterarc.core.sandbox import extract_slot_params, replace_slot_params, SandboxValidator
+from counterarc.runtime.schema import GEN0_GENOME
 
 # 1. Frozen GEN0 digests: exact byte-level vs. AST/whitespace-normalized semantic digest
-assert GEN0_GENOME.content_hash().startswith("aaa16de70613")
-assert canonical_genome_hash(GEN0_GENOME).startswith("b0435c9c04a4")
+assert GEN0_GENOME.raw_content_hash.startswith("aaa16de70613")
+assert GEN0_GENOME.genome_hash.startswith("b0435c9c04a4")
 
 # 2. A cosmetic docstring/comment edit changes content_hash() but NOT canonical_genome_hash()!
 cosmetic_leaf = '# Tuned comment\n"""Module docstring."""\n' + GEN0_GENOME.slot("leaf_evaluator.py")
@@ -378,7 +378,7 @@ def modulate_observation(payload):
 
 #### Slot-Targeted Feedback & Archival Persistence: `ReflectiveCase` and `TraceArchive`
 
-One final frozen primitive lives alongside `SlotSpec` and `HarnessGenome` in `core/genome_schema.py`: **`ReflectiveCase`**, the typed diagnostic envelope connecting episode execution to targeted slot mutation:
+One final frozen primitive lives alongside `SlotSpec` and `HarnessGenome` in `core/genome.py`: **`ReflectiveCase`**, the typed diagnostic envelope connecting episode execution to targeted slot mutation:
 
 ```python
 @dataclass(frozen=True)
@@ -708,7 +708,7 @@ Look at the system resilience of that trace:
 Chapter 5 bridged Part I's single-turn cognitive architecture to Part II's safe, autonomous self-improvement:
 
 - **The Evolutionary Boundary Principle (Section 5.1)**: Unrestricted code self-modification invites verifier tampering, stack-frame introspection, covert cross-seat globals, and runaway complexity bombs, whereas prompt-only tuning cannot reshape symbolic Bayesian tempering, rollout risk pricing, or credal dominance math. CounterArc locks domain mechanics, per-seat `World.ephemeral()` isolation, Bayesian/decision invariants, four-pillar zero-leak speech verification, and sandbox limits inside an **immutable core**, exposing a **six-slot cognitive genome** (`4 × .py` pure symbolic functions + `2 × .md` playbooks) over plain primitive payloads.
-- **Declarative `SlotSpec`, Modality Gating, Bi-Level `PARAMS`, and Dual Hashing (Section 5.2)**: Living in Layer 1 (`core/genome_schema.py`), `DEFAULT_COGNITIVE_SCHEMA` specifies every slot's entrypoint, return bounds, required sequence items, and identity-checked `contract_samples` without hardcoded filename branches. `requires_communication` + `supports_communication(presets)` gate off `discourse_policy.py` and `persuasion_framer.md` on silent decks ($`6 \to 4`$ slots; $`40\text{D} \to 24\text{D}`$ `PARAMS`). Top-level literal `PARAMS` / `PARAM_BOUNDS` headers (`validate_params_header`, `extract_slot_params`, UTF-8 byte-slice `replace_slot_params`) decouple zero-LLM continuous tuning from LLM structural synthesis, while `canonical_genome_hash` (`b0435c9c04a4…` on `GEN0_GENOME`) prevents cosmetic comment/docstring edits from posing as novel mutations.
+- **Declarative `SlotSpec`, Modality Gating, Bi-Level `PARAMS`, and Dual Hashing (Section 5.2)**: Living in Layer 1 (`core/genome.py`) and instantiated in Layer 2 (`runtime/schema.py`), `DEFAULT_COGNITIVE_SCHEMA` specifies every slot's entrypoint, return bounds, required sequence items, and identity-checked `contract_samples` without hardcoded filename branches. `requires_communication` + `supports_communication(presets)` gate off `discourse_policy.py` and `persuasion_framer.md` on silent decks ($`6 \to 4`$ slots; $`40\text{D} \to 24\text{D}`$ `PARAMS`). Top-level literal `PARAMS` / `PARAM_BOUNDS` headers (`validate_params_header`, `extract_slot_params`, UTF-8 byte-slice `replace_slot_params`) decouple zero-LLM continuous tuning from LLM structural synthesis, while `canonical_genome_hash` (`b0435c9c04a4…` on `GEN0_GENOME`) prevents cosmetic comment/docstring edits from posing as novel mutations.
 - **Three-Layer Defense-in-Depth Sandboxing & Fault Containment (Sections 5.3–5.4)**: `SandboxValidator` statically blocks non-math imports, stateful constructs, reflection builtins, and all dunder/private attribute escape ladders (`__*`, `._*`, `.store`), then executes `validate_runtime` across `SlotSpec.contract_samples` (including strict `bool`-vs-numeric guards). Validated slots run in restricted `__builtins__` with a six-function IEEE-754-safe pure-math prelude (`safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`) under hard wall-clock budgets via nested main-thread POSIX `ITIMER_REAL` timers or a persistent `forkserver` `_SandboxWorkerPool` (decoupled `10.0s` `("ready", None)` startup handshake, LIFO bytecode cache reuse, forced timeout eviction, structured `slot_name`/`function_name` attribution, and penalized `reasoning_fallbacks`).
 
 Now that we can represent, mutate, tune, and safely execute any candidate `HarnessGenome` at high concurrency, we face the second pillar of Part II: **when Candidate $`\mathcal{G}_{\text{new}}`$ plays against baselines and prior champions across 2-player zero-sum Poker, 5-player asymmetric hidden-role Avalon, 3-player team-signaling Decrypto, or 4-power general-sum Welfare Diplomacy, how do we measure superiority rigorously—canceling deal luck, racing candidates sequentially without wasting API budget, solving non-transitive meta-games, and proving that evolved speakers haven't invented a secret steganographic cipher?** That is the subject of **Chapter 6**.
@@ -756,14 +756,14 @@ Now that we can represent, mutate, tune, and safely execute any candidate `Harne
 
 ## Implementation Pointers
 
-- Declarative `SlotSpec`, `GenomeSchema`, `HarnessGenome`, `ReflectiveCase`, `DEFAULT_COGNITIVE_SCHEMA`, frozen `GEN0` `PARAMS`/`PARAM_BOUNDS` slot seeds, identity-checked `contract_samples`, and `GEN0_GENOME`: [`src/counterarc/core/genome_schema.py`](../../src/counterarc/core/genome_schema.py)
-- Runtime-layer re-export facade for the six-slot cognitive genome: [`src/counterarc/runtime/genome.py`](../../src/counterarc/runtime/genome.py)
+- Declarative `SlotRole`, `SlotSpec`, `GenomeSchema`, `HarnessGenome`, `ReflectiveCase`, and canonical hashing: [`src/counterarc/core/genome.py`](../../src/counterarc/core/genome.py)
+- Concrete 6-slot cognitive schema (`DEFAULT_COGNITIVE_SCHEMA`), frozen `GEN0` `PARAMS`/`PARAM_BOUNDS` slot seeds, identity-checked `contract_samples`, and `GEN0_GENOME`: [`src/counterarc/runtime/schema.py`](../../src/counterarc/runtime/schema.py)
 - Three-layer execution sandbox (`SandboxValidator`, `validate_params_header`, `extract_slot_params`, `replace_slot_params`, `validate_runtime`, six-function pure-math prelude, nested POSIX `ITIMER_REAL` runner, and persistent `forkserver` `_SandboxWorkerPool`): [`src/counterarc/core/sandbox.py`](../../src/counterarc/core/sandbox.py)
 - Semantic AST/Markdown canonical hashing (`normalized_python_ast_hash`, `canonical_slot_hash`, `canonical_changed_slots`, `canonical_genome_hash`) and zero-token behavioral equivalence screening (`Rung0BehavioralGate`): [`src/counterarc/archive/rung0_gate.py`](../../src/counterarc/archive/rung0_gate.py)
 - Unit-hypercube `ParamCoord` extraction and zero-LLM Latin-Hypercube + Separable CMA-ES continuous `PARAMS` optimization (`extract_param_vector`, `apply_param_vector`, `ParamsTuner`): [`src/counterarc/optimizers/params_tuner.py`](../../src/counterarc/optimizers/params_tuner.py)
 - Channel-capability predicates (`EnvironmentPackage.supports_communication`) driving `GenomeSchema.target_slots`: [`src/counterarc/suite/package.py`](../../src/counterarc/suite/package.py), [`src/counterarc/plugins/leduc/package.py`](../../src/counterarc/plugins/leduc/package.py), [`src/counterarc/plugins/welfare_diplomacy/package.py`](../../src/counterarc/plugins/welfare_diplomacy/package.py)
-- Per-seat `SandboxedSlotRunner` wiring, structured `slot_errors` / `reasoning_fallbacks` fault containment, and `-0.15` fallback fitness accountability: [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py), [`src/counterarc/runtime/planner.py`](../../src/counterarc/runtime/planner.py), [`src/counterarc/runtime/selector.py`](../../src/counterarc/runtime/selector.py), [`src/counterarc/runtime/persuasion.py`](../../src/counterarc/runtime/persuasion.py)
-- Sandbox AST escape, `PARAMS` header, declarative contract validation, worker-pool concurrency, and canonical-hash test suites: [`tests/test_sandbox.py`](../../tests/test_sandbox.py), [`tests/test_p0_integrity_fixes.py`](../../tests/test_p0_integrity_fixes.py), [`tests/test_stage2_contracts_and_parity.py`](../../tests/test_stage2_contracts_and_parity.py), [`tests/test_discourse_policy_and_channel_gating.py`](../../tests/test_discourse_policy_and_channel_gating.py)
+- Per-seat `SandboxedSlotRunner` wiring, structured `slot_errors` / `reasoning_fallbacks` fault containment, and `-0.15` fallback fitness accountability: [`src/counterarc/runtime/agent.py`](../../src/counterarc/runtime/agent.py), [`src/counterarc/runtime/planner/signaling.py`](../../src/counterarc/runtime/planner/signaling.py), [`src/counterarc/runtime/selector.py`](../../src/counterarc/runtime/selector.py), [`src/counterarc/runtime/persuasion.py`](../../src/counterarc/runtime/persuasion.py)
+- Sandbox AST escape, `PARAMS` header, declarative contract validation, worker-pool concurrency, and canonical-hash test suites: [`tests/core/test_sandbox.py`](../../tests/core/test_sandbox.py), [`tests/core/test_genome_and_roles.py`](../../tests/core/test_genome_and_roles.py), [`tests/core/test_discourse.py`](../../tests/core/test_discourse.py), [`tests/evolution/test_archive_and_proposer.py`](../../tests/evolution/test_archive_and_proposer.py)
 
 ---
 

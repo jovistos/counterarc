@@ -9,15 +9,15 @@
 | File | Cognitive Faculty / Component | Genome Slots Consumed |
 |---|---|---|
 | [`agent.py`](../../src/counterarc/runtime/agent.py) | `CounterArcAgent`: orchestrates all 5 faculties, implements `EpistemicParticipant`, supports `fork()`. | All 6 slots |
-| [`genome.py`](../../src/counterarc/runtime/genome.py) | Runtime re-export facade for `HarnessGenome`, `DEFAULT_COGNITIVE_SCHEMA`, `GEN0_GENOME`. | — |
-| [`memory.py`](../../src/counterarc/runtime/memory.py) | **Faculty 1 — Episodic & Social Memory**: `WorldMemoryAdapter`, `CommitmentParser`, `OpponentBreachEvent`. | — |
-| [`belief_tracker.py`](../../src/counterarc/runtime/belief_tracker.py) | **Faculty 2 — Theory of Mind**: `HeterogeneousBeliefTracker`, `TrackerBeliefView`, L0/L1/L2 mixture updates. | Slot 1: `likelihood_modulator.py` |
+| [`schema.py`](../../src/counterarc/runtime/schema.py) | Concrete 6-slot `DEFAULT_COGNITIVE_SCHEMA`, `GEN0_GENOME`, and slot contract specs. | — |
+| [`memory/`](../../src/counterarc/runtime/memory/adapter.py) | **Faculty 1 — Episodic & Social Memory**: `WorldMemoryAdapter` (`adapter.py`) & `CommitmentParser` (`commitments.py`). | — |
+| [`tom/`](../../src/counterarc/runtime/tom/tracker.py) | **Faculty 2 — Theory of Mind**: `HeterogeneousBeliefTracker` (`tracker.py`), `space_backend.py`, & `speech_appraiser.py`. | Slot 1: `likelihood_modulator.py` |
 | [`coordinator.py`](../../src/counterarc/runtime/coordinator.py) | **Faculty 3 — Silent Team Coordination**: `SymmetryCoordinator`, `CoordinationPlan` (SHA-256 rank rotation). | — |
-| [`planner.py`](../../src/counterarc/runtime/planner.py) | **Faculty 4a — Speculative Signaling Lookahead**: `SpeculativeSignalingPlanner`, `PlannedAction`, credal Pareto shield. | Slot 2: `leaf_evaluator.py`, Slot 3: `frontier_policy.py` |
+| [`planner/`](../../src/counterarc/runtime/planner/signaling.py) | **Faculty 4a — Speculative Signaling Lookahead**: `SpeculativeSignalingPlanner` (`signaling.py`) & `leaves.py`. | Slot 2: `leaf_evaluator.py`, Slot 3: `frontier_policy.py` |
 | [`selector.py`](../../src/counterarc/runtime/selector.py) | **Faculty 4b — Executive Action Selection**: `FrontierActionSelector`, `SelectionResult`, quantal tie-set mixing. | Slot 5: `strategic_playbook.md` |
 | [`persuasion.py`](../../src/counterarc/runtime/persuasion.py) | **Faculty 5a — Pragmatic Persuasion Framing**: `CrediblePersuasionFramer`, `DiscoursePosture`, `PersuasionBrief`. | Slot 4: `discourse_policy.py` |
 | [`speech.py`](../../src/counterarc/runtime/speech.py) | **Faculty 5b — Verified Speech Generation**: `VerifiedSpeechPipeline`, `SpeechOutcome` (Best-of-N + 4 `canonarc.verify` rules). | Slot 5: `strategic_playbook.md`, Slot 6: `persuasion_framer.md` |
-| [`trace.py`](../../src/counterarc/runtime/trace.py) | **Cognitive Telemetry**: `EpisodeCognitiveTrace`, `PlannerTurnTrace`, `SpeechTurnTrace`, `PreflightAttemptTrace`. | — |
+| [`core/trace.py`](../../src/counterarc/core/trace.py) | **Cognitive Telemetry**: `EpisodeCognitiveTrace`, `PlannerTurnTrace`, `SpeechTurnTrace`, `PreflightAttemptTrace`. | — |
 
 ---
 
@@ -27,7 +27,7 @@
 - **Full 6-Slot Epistemic Agent (`CounterArcAgent(..., enable_reasoning=True)`)**: Runs all five faculties (`WorldMemoryAdapter`, `HeterogeneousBeliefTracker`, `SymmetryCoordinator`, `SpeculativeSignalingPlanner`, `FrontierActionSelector`, `CrediblePersuasionFramer`, `VerifiedSpeechPipeline`).
 - **Memory-Only Ablation (`CounterArcAgent(..., enable_reasoning=False)`)**: Retains `canonarc` episodic memory and `VerifiedSpeechPipeline`, while disabling `ConstraintSpace` belief tracking, coordination, speculative planning, and persuasion framing.
 - **Deterministic Non-LLM Policy (`use_llm_for_actions=False` or `--provider stub`)**: Runs full Bayesian belief tracking, Slot 2 leaf evaluation, Slot 3 credal Pareto shielding, and `SymmetryCoordinator`, selecting deterministically by top `effective_priority` (or `frontier_mix_tau` tie-set Boltzmann mixing) without action LLM calls.
-- **`A0` Flat-Transcript Baseline (`plugins/*/opponents.py`)**: Lives outside `runtime/` as a standalone `BaseParticipantMixin` anchor with a static private role header and rolling 80-line public transcript string.
+- **`A0` Flat-Transcript Baseline ([`core/anchors.py`](../../src/counterarc/core/anchors.py))**: Lives outside `runtime/` as a universal POV-strict `FlatTranscriptLLMParticipant` anchor with a concise game rules header, pinned step-0 setup seeds, and a rolling transcript string.
 
 ### 1.2 Four-Phase Episode Lifecycle
 1. **`initialize_epistemics(seed: EpistemicSeed)`**: Registers entities in `WorldMemoryAdapter`, verifies `seed.public_space` and `seed.focal_space` are `canonarc.tom.ConstraintSpace`s, constructs `HeterogeneousBeliefTracker` (registering `seed.group_spaces` according to `group_space_mode`), and wires `SymmetryCoordinator`, `SpeculativeSignalingPlanner`, `CrediblePersuasionFramer`, and `FrontierActionSelector`.
@@ -42,7 +42,7 @@
 
 ---
 
-## 2. Faculty 1 — Episodic & Social Memory (`memory.py`)
+## 2. Faculty 1 — Episodic & Social Memory (`runtime/memory/`)
 
 `WorldMemoryAdapter` manages the seat's private `canonarc.World.ephemeral()` timeline and social commitment ledger:
 
@@ -56,7 +56,7 @@
 
 ---
 
-## 3. Faculty 2 — Theory of Mind & Heterogeneous Belief Tracking (`belief_tracker.py`)
+## 3. Faculty 2 — Theory of Mind & Heterogeneous Belief Tracking (`runtime/tom/`)
 
 `HeterogeneousBeliefTracker` maintains exact log-weight distributions (`canonarc.tom.ConstraintSpace`) across `public_space`, `focal_space`, and registered `_ManagedGroupSpace`s (`group_space_mode` $\in$ `{"off", "own", "all"}`).
 
@@ -96,9 +96,9 @@ When symmetric teammates act simultaneously (e.g., two informed Spies on a 1-fai
 
 ---
 
-## 5. Faculty 4 — Executive Signaling Lookahead & Action Selection (`planner.py` & `selector.py`)
+## 5. Faculty 4 — Executive Signaling Lookahead & Action Selection (`planner/` & `selector.py`)
 
-### 5.1 `SpeculativeSignalingPlanner` (`planner.py`)
+### 5.1 `SpeculativeSignalingPlanner` (`planner/signaling.py`)
 Evaluates every legal `ActionCandidate` across four dimensions before invoking Slot 3 `frontier_policy.py`:
 
 1. **Self-Exposure & Adversary-Observer Blending**:
@@ -141,7 +141,7 @@ Evaluates every legal `ActionCandidate` across four dimensions before invoking S
 
 ---
 
-## 7. Cognitive Telemetry (`trace.py`)
+## 7. Cognitive Telemetry (`core/trace.py`)
 
 `EpisodeCognitiveTrace` captures structured, zero-scraping records for every seat across an episode:
 - `planner_turns: tuple[PlannerTurnTrace, ...]` (includes `catastrophic_ids`, `dominated_ids`, `surviving_ids`, `selected_action_id`, `coordinated_action_id`, `used_llm`, `frontier_size`, `candidate_summaries` with `belief_eval_specs`, `leaf_payloads`, `private_plan`, `action_distribution`).

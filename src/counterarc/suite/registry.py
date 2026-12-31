@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from importlib import import_module
 from importlib.metadata import entry_points
-from typing import Any
 
 from .package import EnvironmentPackage
 
@@ -19,10 +18,7 @@ _BUILTIN_ENVS: tuple[str, ...] = (
 
 def _load_builtin_package(name: str) -> EnvironmentPackage:
     module = import_module(f"counterarc.plugins.{name}.package")
-    try:
-        package = module.PACKAGE
-    except AttributeError:
-        package = None
+    package = vars(module).get("PACKAGE")
     if not isinstance(package, EnvironmentPackage):
         raise TypeError(f"plugin {name!r} did not expose an EnvironmentPackage")
     return package
@@ -66,12 +62,7 @@ class PluginRegistry:
             return
         self._external_loaded = True
         try:
-            discovered: Any = entry_points()
-            selected = (
-                discovered.select(group="counterarc.plugins")
-                if hasattr(discovered, "select")
-                else discovered.get("counterarc.plugins", [])
-            )
+            selected = entry_points(group="counterarc.plugins")
         except Exception:  # noqa: BLE001 - optional entry-point failure must not break CLI
             return
         for entry in selected:

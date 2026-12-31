@@ -11,8 +11,8 @@ Reuses and adapts open-source code from:
    (https://github.com/hannaherlebach/welfare_diplomacy_baselines,
    commit ``6657a1ad485166dada1dba3cb09492869e69fb07``, Apache-2.0 License) —
    Welfare Diplomacy voluntary disbanding, cumulative Welfare Points, Root Nash
-   Social Welfare, and baseline policies (``SmartDisbandPolicy``,
-   ``InstantDisbandPolicy``, ``ExploiterPolicy``):
+   Social Welfare, and baseline policies (``SmartDisband``, ``InstantDisband``,
+   ``Exploiter``):
 
     Mukobi, G., Erlebach, H., Lauffer, N., Hammond, L., Chan, A., & Clifton, J. (2023).
     "Welfare Diplomacy: Benchmarking Language Model Cooperation."
@@ -21,13 +21,7 @@ Reuses and adapts open-source code from:
 
 from __future__ import annotations
 
-from .engine import (
-    CODE_TO_PROVINCE,
-    MAP_SPECS,
-    PROVINCE_TO_CODE,
-    QUAD_4P_SPEC,
-    STANDARD_7P_SPEC,
-    TRIAD_3P_SPEC,
+from .adjudicator import (
     AdjustmentCommand,
     AdjustmentCreateCommand,
     AdjustmentDisbandCommand,
@@ -36,15 +30,13 @@ from .engine import (
     CommandMap,
     ConvoyMoveCommand,
     ConvoyTransportCommand,
-    DiplomacyMessage,
     HoldCommand,
     LandTerritory,
     Map,
-    MiniMapSpec,
     MoveCommand,
     OwnershipMap,
-    PhaseSnapshot,
     Player,
+    ResolutionState,
     RetreatCommand,
     RetreatDisbandCommand,
     RetreatMoveCommand,
@@ -54,38 +46,60 @@ from .engine import (
     Territory,
     Unit,
     UnitTypes,
-    WelfareDiplomacyConfig,
     WelfareDiplomacyEnvException,
-    WelfareDiplomacyGame,
-    build_map_from_spec,
     calculate_adjustments,
     resolve_adjustment,
     resolve_retreats,
     resolve_turn,
     resolve_turn_with_details,
-    root_nash_welfare,
 )
-from .opponents import (
-    A0WelfareOpponent,
-    FlatTranscriptWelfareOpponent,
-    FlatTranscriptWelfareParticipant,
-    NaiveDiplomacyOpponent,
-    NaiveWelfareOpponent,
-    NaiveWelfareParticipant,
-    RandomWelfareOpponent,
-    RandomWelfareParticipant,
-    ShallowWelfareOpponent,
-    ShallowWelfareParticipant,
-    SimpleWelfareParticipant,
+from .appraisal import (
+    appraise_slate_candidate,
+    commitment_effect_specs,
+    point_domain_features,
 )
-from .plugin import (
-    STANCE_LABELS,
+from .env import (
+    DEFAULT_SCORING_CONFIG,
     WELFARE_DIPLOMACY_DOMAIN_BRIEF,
     WelfareDiplomacyEnvPlugin,
+    WelfareScoringConfig,
+)
+from .epistemics import (
+    STANCE_LABELS,
     action_stance_likelihoods,
+    build_epistemic_seed,
+    build_press_relational_claim,
+    build_stance_spaces,
+    extract_press_relational_claims,
+    neighbor_threat_posterior,
     press_stance_likelihoods,
 )
+from .game import (
+    DiplomacyMessage,
+    PhaseSnapshot,
+    WelfareDiplomacyConfig,
+    WelfareDiplomacyGame,
+    root_nash_welfare,
+)
+from .maps import (
+    CODE_TO_PROVINCE,
+    MAP_SPECS,
+    PROVINCE_TO_CODE,
+    QUAD_4P_SPEC,
+    STANDARD_7P_SPEC,
+    TRIAD_3P_SPEC,
+    MiniMapSpec,
+    build_map_from_spec,
+)
+from .naive import (
+    Exploiter,
+    InstantDisband,
+    NaiveWelfareOpponent,
+    NaiveWelfareParticipant,
+    SmartDisband,
+)
 from .presets import (
+    PRESET_DECK_SPEC,
     SPLIT_DECKS,
     SPLIT_NAMES,
     SPLIT_SIZES,
@@ -95,6 +109,7 @@ from .presets import (
     build_split_decks,
     generate_presets,
     load_preset_file,
+    load_presets_deck,
     resolve_variant,
     split_deck,
 )
@@ -102,6 +117,7 @@ from .sanitizer import (
     FACT_PREDICATES,
     WelfareDiplomacyDraftSanitizer,
     fact_predicates,
+    is_safe_boilerplate_dispatch,
     render_safe_diplomatic_dispatch,
 )
 from .schemas import (
@@ -114,8 +130,32 @@ from .schemas import (
     strip_think_blocks,
 )
 
+_PACKAGE_EXPORTS = frozenset(
+    {
+        "PACKAGE",
+        "default_presets",
+        "extract_objectives",
+        "load_presets",
+        "supports_communication",
+    }
+)
+
+
+def __getattr__(name: str) -> object:
+    """Lazily exposes declarative package exports without importing suite eagerly."""
+    if name in _PACKAGE_EXPORTS:
+        from . import package
+
+        return {
+            "PACKAGE": package.PACKAGE,
+            "default_presets": package.default_presets,
+            "extract_objectives": package.extract_objectives,
+            "load_presets": package.load_presets,
+            "supports_communication": package.supports_communication,
+        }[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 __all__ = [
-    "A0WelfareOpponent",
     "AdjustmentCommand",
     "AdjustmentCreateCommand",
     "AdjustmentDisbandCommand",
@@ -125,25 +165,28 @@ __all__ = [
     "CommandMap",
     "ConvoyMoveCommand",
     "ConvoyTransportCommand",
+    "DEFAULT_SCORING_CONFIG",
     "DiplomacyMessage",
+    "Exploiter",
     "FACT_PREDICATES",
-    "FlatTranscriptWelfareOpponent",
-    "FlatTranscriptWelfareParticipant",
     "HoldCommand",
+    "InstantDisband",
     "LandTerritory",
     "MAP_SPECS",
     "Map",
     "MiniMapSpec",
     "MoveCommand",
-    "NaiveDiplomacyOpponent",
     "NaiveWelfareOpponent",
     "NaiveWelfareParticipant",
     "OrderSlateOutput",
     "OwnershipMap",
+    "PACKAGE",
+    "PRESET_DECK_SPEC",
     "PROVINCE_TO_CODE",
     "PhaseSnapshot",
     "Player",
     "QUAD_4P_SPEC",
+    "ResolutionState",
     "RetreatCommand",
     "RetreatDisbandCommand",
     "RetreatMoveCommand",
@@ -153,6 +196,7 @@ __all__ = [
     "STANDARD_7P_SPEC",
     "STANCE_LABELS",
     "SeaTerritory",
+    "SmartDisband",
     "SupplyCenterMap",
     "SupportCommand",
     "TRIAD_3P_SPEC",
@@ -169,22 +213,31 @@ __all__ = [
     "WelfareDiplomacyGame",
     "WelfareDiplomacyPresetError",
     "WelfareParseError",
-    "RandomWelfareOpponent",
-    "RandomWelfareParticipant",
-    "ShallowWelfareOpponent",
-    "ShallowWelfareParticipant",
-    "SimpleWelfareParticipant",
+    "WelfareScoringConfig",
     "action_stance_likelihoods",
+    "appraise_slate_candidate",
+    "build_epistemic_seed",
     "build_map_from_spec",
+    "build_press_relational_claim",
     "build_split_decks",
+    "build_stance_spaces",
     "calculate_adjustments",
+    "commitment_effect_specs",
+    "default_presets",
     "extract_json_action",
+    "extract_objectives",
+    "extract_press_relational_claims",
     "fact_predicates",
     "format_slate_action_id",
     "generate_presets",
+    "is_safe_boilerplate_dispatch",
     "load_preset_file",
+    "load_presets",
+    "load_presets_deck",
+    "neighbor_threat_posterior",
     "parse_action",
     "parse_slate_action_id",
+    "point_domain_features",
     "press_stance_likelihoods",
     "render_safe_diplomatic_dispatch",
     "resolve_adjustment",
@@ -195,4 +248,5 @@ __all__ = [
     "root_nash_welfare",
     "split_deck",
     "strip_think_blocks",
+    "supports_communication",
 ]

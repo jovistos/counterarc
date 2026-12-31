@@ -1,15 +1,20 @@
 """Deterministic public-draft repair for Decrypto clue broadcasts.
 
 Prevents the Encoder from leaking any of the four secret keywords or the raw
-3-digit round code into the public channel.  The sanitizer is deterministic and
-never invokes an LLM, serving as the final boundary before broadcast.
+3-digit round code into the public channel. Built on
+:class:`counterarc.core.sanitizers.SentenceFilteringSanitizer` with zero
+reflection.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Any
+
+from counterarc.core.sanitizers import (
+    SentenceFilteringSanitizer,
+    split_sentences,
+)
 
 from .schemas import DecryptoParseError, parse_hints
 
@@ -46,7 +51,6 @@ _TURN_TEMPLATES: tuple[str, ...] = (
     "Latest dispatch reads {0}, {1}, and {2}.",
 )
 
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 _CODE_LEAK_RE = re.compile(
     r"\b(?:secret\s+code|the\s+code|code\s+is|digits?\s+are)\b[^.!?]*",
     re.IGNORECASE,
@@ -67,13 +71,6 @@ _PRIVATE_PHRASES: tuple[str, ...] = (
 def fact_predicates() -> tuple[str, ...]:
     """Returns the fact predicates the Decrypto plugin registers with canonarc."""
     return FACT_PREDICATES
-
-
-def _split_sentences(text: str) -> list[str]:
-    clean = " ".join(str(text or "").split())
-    if not clean:
-        return []
-    return [part.strip() for part in _SENTENCE_RE.split(clean) if part.strip()]
 
 
 def _has_parseable_clues(text: str) -> bool:
@@ -120,25 +117,24 @@ def render_safe_clues(
     return template.format(safe[0], safe[1], safe[2])
 
 
-def _issue_sentences(sentences: Sequence[str], issue: Any) -> set[int]:
-    marked: set[int] = set()
-    candidates: list[str] = []
-    for raw in (
-        getattr(issue, "span", None),
-        (getattr(issue, "evidence", None) or {}).get("snippet")
-        if isinstance(getattr(issue, "evidence", None), dict)
-        else None,
-    ):
-        if isinstance(raw, str) and raw.strip():
-            candidates.append(" ".join(raw.split()).casefold())
-    for needle in candidates:
-        for index, sentence in enumerate(sentences):
-            if needle and needle in sentence.casefold():
-                marked.add(index)
-    return marked
+def _build_secret_patterns(
+    secret_keywords: Sequence[str],
+    secret_code: str | None,
+) -> tuple[re.Pattern[str], ...]:
+    patterns: list[re.Pattern[str]] = [_CODE_LEAK_RE, _EXPLICIT_CODE_RE]
+    for kw in secret_keywords:
+        patterns.append(
+            re.compile(rf"\b{re.escape(kw)}(?:s|es|ed|ing)?\b", re.IGNORECASE)
+        )
+    if secret_code:
+        compact = secret_code.replace("-", "")
+        patterns.append(re.compile(re.escape(secret_code), re.IGNORECASE))
+        if len(compact) == 3 and compact.isdigit():
+            patterns.append(re.compile(rf"\b{re.escape(compact)}\b"))
+    return tuple(patterns)
 
 
-class DecryptoDraftSanitizer:
+class DecryptoDraftSanitizer(SentenceFilteringSanitizer):
     """Repairs a failed Decrypto public draft without another model call."""
 
     def __init__(
@@ -154,7 +150,7 @@ class DecryptoDraftSanitizer:
         )
         self.secret_code = str(secret_code).strip() if secret_code else None
         self.turn = int(turn)
-        self.fallback = (
+        resolved_fallback = (
             str(fallback).strip()
             if fallback
             else render_safe_clues(
@@ -163,29 +159,18 @@ class DecryptoDraftSanitizer:
                 forbidden_keywords=self.secret_keywords,
             )
         )
-
-    def _forbidden_patterns(self) -> list[re.Pattern[str]]:
-        patterns: list[re.Pattern[str]] = []
-        for kw in self.secret_keywords:
-            patterns.append(re.compile(rf"\b{re.escape(kw)}(?:s|es|ed|ing)?\b", re.IGNORECASE))
-        if self.secret_code:
-            compact = self.secret_code.replace("-", "")
-            patterns.append(re.compile(re.escape(self.secret_code), re.IGNORECASE))
-            if len(compact) == 3 and compact.isdigit():
-                patterns.append(re.compile(rf"\b{re.escape(compact)}\b"))
-        return patterns
+        self.fallback = resolved_fallback
+        super().__init__(
+            fallback_sentence=resolved_fallback,
+            secret_patterns=_build_secret_patterns(
+                self.secret_keywords, self.secret_code
+            ),
+            forbidden_phrases=_PRIVATE_PHRASES,
+        )
 
     def contains_secret(self, text: str) -> bool:
         """Returns whether ``text`` leaks a secret keyword, code, or private phrase."""
-        lowered = str(text or "").casefold()
-        if any(phrase in lowered for phrase in _PRIVATE_PHRASES):
-            return True
-        if _CODE_LEAK_RE.search(text) or _EXPLICIT_CODE_RE.search(text):
-            return True
-        for pattern in self._forbidden_patterns():
-            if pattern.search(text):
-                return True
-        return False
+        return self.is_forbidden_sentence(str(text or ""))
 
     def sanitize_hint_word(
         self,
@@ -216,7 +201,7 @@ class DecryptoDraftSanitizer:
     ) -> str | None:
         """Repairs only leaked clue slot(s) while preserving valid non-leaking clues."""
         candidates_to_parse = [draft_text]
-        sentences = _split_sentences(draft_text)
+        sentences = split_sentences(draft_text)
         if len(sentences) > 1:
             candidates_to_parse.extend(reversed(sentences))
         for text_piece in candidates_to_parse:
@@ -249,66 +234,36 @@ class DecryptoDraftSanitizer:
             return rendered
         return None
 
-    def sanitize_unconditional(self, draft_text: str) -> str:
-        """Defense-in-depth cleanup at the broadcast boundary."""
-        sentences = _split_sentences(draft_text)
-        kept = [sentence for sentence in sentences if not self.contains_secret(sentence)]
-        cleaned = " ".join(kept).strip()
-        removed_any = len(kept) < len(sentences)
+    def post_filter_repair(
+        self,
+        original_text: str,
+        kept_text: str,
+        *,
+        removed_any: bool,
+        forbidden_spans: frozenset[str],
+    ) -> str:
+        """Preserves a valid zero-leak 3-clue broadcast after sentence filtering."""
+        cleaned = kept_text.strip()
+        extra_forbidden = set(forbidden_spans) if forbidden_spans else None
         if not cleaned or (
-            (removed_any or _has_parseable_clues(draft_text))
+            (removed_any or _has_parseable_clues(original_text))
             and not _has_parseable_clues(cleaned)
         ):
-            repaired = self._try_repair_clue_trio(draft_text)
+            repaired = self._try_repair_clue_trio(
+                original_text, extra_forbidden=extra_forbidden
+            )
             if repaired is not None:
                 return repaired
             if not cleaned:
-                return self.fallback
-        return cleaned
-
-    def __call__(self, ctx: Any, draft_text: str, scorecard: Any) -> str:
-        _ = ctx
-        sentences = _split_sentences(draft_text)
-        issues = tuple(getattr(scorecard, "issues", ()) or ())
-        error_issues = [issue for issue in issues if getattr(issue, "severity", "") == "error"]
-        if not error_issues:
-            return self.sanitize_unconditional(draft_text)
-
-        error_spans = {
-            span.strip()
-            for issue in error_issues
-            if isinstance((span := getattr(issue, "span", None)), str) and span.strip()
-        }
-        removed: set[int] = set()
-        for issue in error_issues:
-            removed.update(_issue_sentences(sentences, issue))
-            code = str(getattr(issue, "code", "") or getattr(issue, "rule_id", ""))
-            if code in {"deterministic_pov_leak", "observer_inference_probe"}:
-                for index, sentence in enumerate(sentences):
-                    if self.contains_secret(sentence):
-                        removed.add(index)
-
-        output = [
-            sentence
-            for index, sentence in enumerate(sentences)
-            if index not in removed and not self.contains_secret(sentence)
-        ]
-        result = " ".join(output).strip()
-        removed_any = len(output) < len(sentences)
-        if not result or (
-            (removed_any or _has_parseable_clues(draft_text))
-            and not _has_parseable_clues(result)
+                return self.fallback_sentence
+        if forbidden_spans and any(
+            span.casefold() in cleaned.casefold() for span in forbidden_spans
         ):
-            repaired = self._try_repair_clue_trio(draft_text, extra_forbidden=error_spans)
-            if repaired is not None:
-                return repaired
-            if not result:
-                return self.fallback
-        for span in error_spans:
-            if span.casefold() in result.casefold():
-                repaired = self._try_repair_clue_trio(draft_text, extra_forbidden=error_spans)
-                return repaired if repaired is not None else self.fallback
-        return result
+            repaired = self._try_repair_clue_trio(
+                original_text, extra_forbidden=extra_forbidden
+            )
+            return repaired if repaired is not None else self.fallback_sentence
+        return cleaned
 
 
 __all__ = [
