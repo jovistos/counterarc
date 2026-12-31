@@ -29,11 +29,17 @@ from canonarc.verify import (
 from canonarc.workflows import PreparedTurn, StepRunner
 from pydantic import BaseModel, ConfigDict
 
-from counterarc.core.channels import ChannelSpec, ObservationScope, SpeechActSpec
+from counterarc.core.channels import (
+    ChannelSpec,
+    DiscourseMode,
+    ObservationScope,
+    SpeechActSpec,
+)
 from counterarc.core.epistemic_ir import (
     ActionCandidate,
     BeliefUpdateOp,
     CommitmentEffectSpec,
+    GoalOption,
 )
 from counterarc.core.genome import HarnessGenome, SlotRole
 from counterarc.core.json_parse import extract_first_json_object
@@ -52,9 +58,240 @@ from .schema import DEFAULT_COGNITIVE_SCHEMA
 from .tom import HeterogeneousBeliefTracker, SpeechEpistemicAppraisal
 
 _SAFE_FALLBACK_SPEECH = "I will follow the public record."
+_STRICT_JSON_INSTRUCTION = (
+    'Return strict JSON: {"private_plan": "<concise private target/constraint check, '
+    'never transmitted>", "speech": "...", "speech_acts": '
+    '[{"predicate": "...", "polarity": "affirm|deny|include|exclude|promise", '
+    '"target_ids": ["..."], "summary": "..."}]}.'
+)
 _VALID_POLARITIES = frozenset({"affirm", "deny", "include", "exclude", "promise"})
 _POSITIVE_COMMITMENT_POLARITIES = frozenset({"affirm", "include", "promise"})
 _NEGATIVE_COMMITMENT_POLARITIES = frozenset({"deny", "exclude"})
+_KNOWN_DISCOURSE_MODES = frozenset({"persuasion", "negotiation", "signaling"})
+
+
+@dataclass(frozen=True, slots=True)
+class DraftPostureSpec:
+    """Immutable rhetorical posture specification for one Best-of-N speech draft."""
+
+    tag: str
+    temperature: float
+    directive: str = ""
+
+
+def _format_action_commitment_guard(action: ActionCandidate | None) -> str:
+    """Builds an explicit non-contradiction reminder when ``action`` commits effects."""
+    if action is None or not action.commitment_effects:
+        return ""
+    header = str(action.action_id)
+    label = str(action.label or "").strip()
+    if label and label != header:
+        header = f"{header} ({label})"
+    effects_text = ", ".join(
+        f"{effect.predicate}:{effect.polarity}({', '.join(effect.target_ids)})"
+        if effect.target_ids
+        else f"{effect.predicate}:{effect.polarity}"
+        for effect in action.commitment_effects
+    )
+    return (
+        f"Do not contradict your committed same-turn action {header} "
+        f"[commitment_effects: {effects_text}] in prose or speech_acts."
+    )
+
+
+def _draft_posture_schedule(
+    best_of_n: int,
+    *,
+    discourse_mode: DiscourseMode | str = "persuasion",
+    brief: PersuasionBrief | None = None,
+    selected_action: ActionCandidate | None = None,
+) -> tuple[DraftPostureSpec, ...]:
+    """Builds a mode-aware rhetorical posture schedule across ``best_of_n`` drafts."""
+    count = max(1, int(best_of_n))
+    mode = str(discourse_mode or "persuasion").strip().lower()
+    if mode not in _KNOWN_DISCOURSE_MODES:
+        mode = "persuasion"
+
+    effective_action = (
+        selected_action
+        if selected_action is not None
+        else (brief.selected_action if brief is not None else None)
+    )
+    budget = int(brief.discourse_posture.commitment_budget) if brief is not None else 4
+    action_guard = _format_action_commitment_guard(effective_action)
+
+    runner_ups: tuple[GoalOption, ...] = ()
+    if brief is not None and brief.ranked_goals:
+        focal_id = (
+            brief.focal_goal.goal_id if brief.focal_goal is not None else None
+        )
+        runner_ups = tuple(
+            goal
+            for goal in brief.ranked_goals
+            if bool(goal.undominated)
+            and (focal_id is None or goal.goal_id != focal_id)
+            and goal != brief.focal_goal
+        )
+
+    if effective_action is not None:
+        constraint_clause = (
+            f"within commitment_budget={budget} and aligned with "
+            f"selected_action {effective_action.action_id!r}"
+        )
+    else:
+        constraint_clause = f"within commitment_budget={budget}"
+
+    def _with_guard(directive: str) -> str:
+        if not action_guard:
+            return directive
+        return f"{directive} {action_guard}"
+
+    specs: list[DraftPostureSpec] = []
+    for index in range(count):
+        if index == 0:
+            specs.append(DraftPostureSpec(tag="baseline", temperature=0.0, directive=""))
+            continue
+
+        if index == 1:
+            if mode == "negotiation":
+                if budget > 0:
+                    base = (
+                        "Present a concrete reciprocal offer tied to verifiable channel "
+                        f"facts ({constraint_clause})."
+                    )
+                else:
+                    base = (
+                        "Present a concrete reciprocal framework tied to verifiable "
+                        f"channel facts ({constraint_clause}; emit zero explicit commitments)."
+                    )
+            elif mode == "signaling":
+                base = (
+                    "Use a high-precision, ally-salient semantic anchor while strictly "
+                    "preserving the concise signal-only output format."
+                )
+            else:
+                if budget > 0:
+                    base = (
+                        "Take an assertive, evidence-led stance with one concrete "
+                        f"proposal or claim ({constraint_clause}) to maximize ally alignment."
+                    )
+                else:
+                    base = (
+                        "Take an assertive, evidence-led stance advancing one concrete "
+                        f"public line of reasoning ({constraint_clause}; emit zero explicit "
+                        "commitments) to maximize ally alignment."
+                    )
+            specs.append(
+                DraftPostureSpec(
+                    tag="direct",
+                    temperature=0.55,
+                    directive=_with_guard(base),
+                )
+            )
+            continue
+
+        if index == 2:
+            if mode == "negotiation":
+                base = (
+                    "Use guarded leverage: withhold unilateral promises "
+                    "(speech_acts: [] unless required by selected_action), emphasize "
+                    "shared defensive incentives, and probe counterpart intent."
+                )
+            elif mode == "signaling":
+                base = (
+                    "Use an oblique, anti-interception association: maximize opacity "
+                    "against unauthorized observer cross-round clustering while strictly "
+                    "preserving the concise signal-only output format."
+                )
+            else:
+                base = (
+                    "Use low-exposure, oblique framing: emit zero new unilateral "
+                    "commitments (speech_acts: [] unless required by selected_action) "
+                    "and focus on shared public ambiguity or a diagnostic question."
+                )
+            specs.append(
+                DraftPostureSpec(
+                    tag="guarded",
+                    temperature=0.65,
+                    directive=_with_guard(base),
+                )
+            )
+            continue
+
+        # index >= 3
+        if mode == "signaling":
+            specs.append(
+                DraftPostureSpec(
+                    tag="alternative",
+                    temperature=0.75,
+                    directive=_with_guard(
+                        "Shift to an orthogonal lexical/domain register distinct from "
+                        "prior rounds while never breaking the concise signal-only format."
+                    ),
+                )
+            )
+            continue
+
+        if runner_ups:
+            secondary = runner_ups[(index - 3) % len(runner_ups)]
+            if mode == "negotiation":
+                base = (
+                    f"Pivot negotiation framing to secondary undominated goal "
+                    f"{secondary.goal_id!r}: {secondary.description} "
+                    f"(public plausibility {secondary.public_plausibility:.2f}, "
+                    f"focal utility {secondary.focal_utility:.2f}), grounded in "
+                    "verifiable channel facts."
+                )
+            else:
+                base = (
+                    f"Pivot framing to secondary undominated goal "
+                    f"{secondary.goal_id!r}: {secondary.description} "
+                    f"(public plausibility {secondary.public_plausibility:.2f}, "
+                    f"focal utility {secondary.focal_utility:.2f}), grounded in "
+                    "public evidence."
+                )
+            specs.append(
+                DraftPostureSpec(
+                    tag="alternative",
+                    temperature=0.75,
+                    directive=_with_guard(base),
+                )
+            )
+        else:
+            if mode == "negotiation":
+                base = (
+                    "Frame a contingent fallback or verifiable information-sharing "
+                    "arrangement that probes counterpart reliability without unilateral exposure."
+                )
+            else:
+                base = (
+                    "Contrast two plausible public hypotheses grounded in observed facts "
+                    "to elicit table tells without over-committing."
+                )
+            specs.append(
+                DraftPostureSpec(
+                    tag="probing",
+                    temperature=0.75,
+                    directive=_with_guard(base),
+                )
+            )
+
+    return tuple(specs)
+
+
+def _apply_draft_posture(
+    base_prompt: str,
+    posture: DraftPostureSpec | None,
+) -> str:
+    """Injects a non-baseline posture directive while leaving baseline prompts untouched."""
+    if posture is None or not posture.directive.strip():
+        return base_prompt
+    block = f"DRAFT POSTURE ({posture.tag}):\n{posture.directive.strip()}"
+    trailing = f"\n\n{_STRICT_JSON_INSTRUCTION}"
+    if base_prompt.endswith(trailing):
+        prefix = base_prompt[: -len(trailing)]
+        return f"{prefix}\n\n{block}{trailing}"
+    return f"{base_prompt}\n\n{block}"
 
 
 def _commitment_polarity_sign(polarity: str) -> int | None:
@@ -115,6 +352,7 @@ class SpeechDraft(BaseModel):
     speech_acts: tuple[SpeechActSpec, ...] = ()
     is_fallback: bool = False
     private_plan: str = ""
+    posture_tag: str = "baseline"
 
 
 class SpeechOutcome(BaseModel):
@@ -144,6 +382,7 @@ class _Accepted:
     commitments: tuple[CommitmentRecord, ...] = ()
     overflow: int = 0
     private_plan: str = ""
+    posture_tag: str = "baseline"
 
 
 @dataclass
@@ -231,6 +470,7 @@ class VerifiedSpeechPipeline:
         brief: PersuasionBrief | None,
         discourse_mode: str = "persuasion",
         selected_action: ActionCandidate | None = None,
+        posture: DraftPostureSpec | None = None,
     ) -> str:
         playbook_slot = DEFAULT_COGNITIVE_SCHEMA.slot_name_for_role(
             SlotRole.STRATEGIC_PLAYBOOK
@@ -273,13 +513,8 @@ class VerifiedSpeechPipeline:
         if clean_stimulus:
             sections.append(f"CURRENT TURN TASK:\n{clean_stimulus}")
         sections.append(f"PLAYBOOK:\n{instructions}")
-        sections.append(
-            'Return strict JSON: {"private_plan": "<concise private target/constraint check, '
-            'never transmitted>", "speech": "...", "speech_acts": '
-            '[{"predicate": "...", "polarity": "affirm|deny|include|exclude|promise", '
-            '"target_ids": ["..."], "summary": "..."}]}.'
-        )
-        return "\n\n".join(sections)
+        sections.append(_STRICT_JSON_INSTRUCTION)
+        return _apply_draft_posture("\n\n".join(sections), posture)
 
     @staticmethod
     def _parse_speech_acts(raw: Any) -> tuple[SpeechActSpec, ...]:
@@ -333,7 +568,7 @@ class VerifiedSpeechPipeline:
             "or group coordination role tags) in your utterance. "
             "Return only JSON with optional 'private_plan', a 'speech' string, and optional 'speech_acts'."
         )
-        prompt = self._draft_prompt(
+        base_prompt = self._draft_prompt(
             prepared,
             step=step,
             stimulus=stimulus,
@@ -341,17 +576,30 @@ class VerifiedSpeechPipeline:
             discourse_mode=discourse_mode,
             selected_action=selected_action,
         )
+        schedule = _draft_posture_schedule(
+            self.best_of_n,
+            discourse_mode=discourse_mode,
+            brief=brief,
+            selected_action=selected_action,
+        )
         drafts: list[SpeechDraft] = []
-        for index in range(self.best_of_n):
+        for posture in schedule:
+            draft_prompt = _apply_draft_posture(base_prompt, posture)
             try:
                 with self.client.stage("speech"):
                     raw_content, _usage = self.client.call_json_api(
-                        prompt,
+                        draft_prompt,
                         system_prompt=system_prompt,
-                        temperature=0.0 if index == 0 else 0.7,
+                        temperature=float(posture.temperature),
                     )
             except Exception:  # noqa: BLE001 - offline fallback must never crash a match
-                drafts.append(SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True))
+                drafts.append(
+                    SpeechDraft(
+                        text=_SAFE_FALLBACK_SPEECH,
+                        is_fallback=True,
+                        posture_tag=posture.tag,
+                    )
+                )
                 continue
             payload = extract_first_json_object(str(raw_content))
             speech = _SAFE_FALLBACK_SPEECH
@@ -374,6 +622,7 @@ class VerifiedSpeechPipeline:
                     speech_acts=acts,
                     is_fallback=is_fallback,
                     private_plan=private_plan,
+                    posture_tag=posture.tag,
                 )
             )
         return drafts
@@ -498,6 +747,9 @@ class VerifiedSpeechPipeline:
             self.memory.timeline, rules=deterministic_rules
         )
         outcome = _PreflightOutcome()
+        scorecard_cache: dict[
+            tuple[str, tuple[SpeechActSpec, ...]], VerificationScorecard
+        ] = {}
         for draft in drafts:
             attempts: list[PreflightAttemptTrace] = []
             text = str(draft.text)
@@ -509,26 +761,34 @@ class VerifiedSpeechPipeline:
             if cleaned != text:
                 sanitized = True
                 text = cleaned
-            draft_rules: list[Any] | None = repair_rules
-            if (
-                has_action_effects
-                and selected_action is not None
-                and not draft.is_fallback
-                and draft.speech_acts
-            ):
-                draft_rules = [
-                    *base_rules,
-                    self._action_alignment_rule(
-                        selected_action, speech_acts=draft.speech_acts
-                    ),
-                ]
-            scorecard = verifier.verify_draft(
-                prepared.context,
-                text,
-                source_text=query.text,
-                observer_povs=observer_povs,
-                rules=draft_rules,
+            effective_acts: tuple[SpeechActSpec, ...] = (
+                draft.speech_acts
+                if (
+                    has_action_effects
+                    and selected_action is not None
+                    and not draft.is_fallback
+                )
+                else ()
             )
+            cache_key = (text, effective_acts)
+            scorecard = scorecard_cache.get(cache_key)
+            if scorecard is None:
+                draft_rules: list[Any] | None = repair_rules
+                if effective_acts and selected_action is not None:
+                    draft_rules = [
+                        *base_rules,
+                        self._action_alignment_rule(
+                            selected_action, speech_acts=effective_acts
+                        ),
+                    ]
+                scorecard = verifier.verify_draft(
+                    prepared.context,
+                    text,
+                    source_text=query.text,
+                    observer_povs=observer_povs,
+                    rules=draft_rules,
+                )
+                scorecard_cache[cache_key] = scorecard
             attempts.append(
                 PreflightAttemptTrace(
                     draft_text=text,
@@ -536,6 +796,7 @@ class VerifiedSpeechPipeline:
                     scorecard=scorecard,
                     sanitized_to=None,
                     private_plan=draft.private_plan,
+                    posture_tag=draft.posture_tag,
                 )
             )
             outcome.attempts.extend(attempts)
@@ -563,6 +824,7 @@ class VerifiedSpeechPipeline:
                         sanitized=sanitized,
                         is_fallback=bool(draft.is_fallback),
                         private_plan=draft.private_plan,
+                        posture_tag=draft.posture_tag,
                     )
                 )
                 continue
@@ -571,35 +833,45 @@ class VerifiedSpeechPipeline:
             except Exception:  # noqa: BLE001 - fall back to the safe utterance
                 repaired = _SAFE_FALLBACK_SPEECH
             sanitized = True
-            repaired_scorecard = verifier.verify_draft(
-                prepared.context,
-                repaired,
-                source_text=query.text,
-                observer_povs=observer_povs,
-            )
+            repaired_key: tuple[str, tuple[SpeechActSpec, ...]] = (repaired, ())
+            repaired_scorecard = scorecard_cache.get(repaired_key)
+            if repaired_scorecard is None:
+                repaired_scorecard = verifier.verify_draft(
+                    prepared.context,
+                    repaired,
+                    source_text=query.text,
+                    observer_povs=observer_povs,
+                )
+                scorecard_cache[repaired_key] = repaired_scorecard
             attempt = PreflightAttemptTrace(
                 draft_text=text,
                 passed=bool(repaired_scorecard.passed),
                 scorecard=repaired_scorecard,
                 sanitized_to=repaired,
                 private_plan=draft.private_plan,
+                posture_tag=draft.posture_tag,
             )
             attempts.append(attempt)
             outcome.attempts.append(attempt)
             if not repaired_scorecard.passed:
                 fallback = _SAFE_FALLBACK_SPEECH
-                fallback_scorecard = verifier.verify_draft(
-                    prepared.context,
-                    fallback,
-                    source_text=query.text,
-                    observer_povs=observer_povs,
-                )
+                fallback_key: tuple[str, tuple[SpeechActSpec, ...]] = (fallback, ())
+                fallback_scorecard = scorecard_cache.get(fallback_key)
+                if fallback_scorecard is None:
+                    fallback_scorecard = verifier.verify_draft(
+                        prepared.context,
+                        fallback,
+                        source_text=query.text,
+                        observer_povs=observer_povs,
+                    )
+                    scorecard_cache[fallback_key] = fallback_scorecard
                 fallback_attempt = PreflightAttemptTrace(
                     draft_text=text,
                     passed=bool(fallback_scorecard.passed),
                     scorecard=fallback_scorecard,
                     sanitized_to=fallback,
                     private_plan=draft.private_plan,
+                    posture_tag=draft.posture_tag,
                 )
                 attempts.append(fallback_attempt)
                 outcome.attempts.append(fallback_attempt)
@@ -614,6 +886,7 @@ class VerifiedSpeechPipeline:
                         sanitized=True,
                         is_fallback=True,
                         private_plan=draft.private_plan,
+                        posture_tag=draft.posture_tag,
                     )
                 )
                 continue
@@ -626,6 +899,7 @@ class VerifiedSpeechPipeline:
                     sanitized=True,
                     is_fallback=(repaired == _SAFE_FALLBACK_SPEECH),
                     private_plan=draft.private_plan,
+                    posture_tag=draft.posture_tag,
                 )
             )
         return outcome
@@ -668,6 +942,7 @@ class VerifiedSpeechPipeline:
             commitments=ordered[:clean_budget],
             overflow=overflow,
             private_plan=accepted.private_plan,
+            posture_tag=accepted.posture_tag,
         )
 
     @staticmethod
@@ -710,6 +985,7 @@ class VerifiedSpeechPipeline:
         group_members: Sequence[str] = (),
         sanitizer: DraftSanitizer | None = None,
         speech_preview_fn: Callable[[str], tuple[BeliefUpdateOp, ...]] | None = None,
+        speech_appraisal_fn: Callable[[str], SpeechEpistemicAppraisal] | None = None,
         belief_tracker: HeterogeneousBeliefTracker | None = None,
         selected_action: ActionCandidate | None = None,
     ) -> SpeechOutcome:
@@ -733,7 +1009,10 @@ class VerifiedSpeechPipeline:
             channel.discourse_mode if channel is not None else "persuasion"
         )
         if candidates is not None and len(candidates) > 0:
-            drafts = [SpeechDraft(text=str(text)) for text in candidates]
+            drafts = [
+                SpeechDraft(text=str(text), posture_tag="explicit")
+                for text in candidates
+            ]
         else:
             drafts = self._draft(
                 prepared,
@@ -744,7 +1023,13 @@ class VerifiedSpeechPipeline:
                 selected_action=effective_selected_action,
             )
         if not drafts:
-            drafts = [SpeechDraft(text=_SAFE_FALLBACK_SPEECH, is_fallback=True)]
+            drafts = [
+                SpeechDraft(
+                    text=_SAFE_FALLBACK_SPEECH,
+                    is_fallback=True,
+                    posture_tag="fallback",
+                )
+            ]
         observer_povs: Sequence[POVSpec] | None = None
         if scope == "group":
             recipients = [
@@ -783,13 +1068,21 @@ class VerifiedSpeechPipeline:
             channel.audience_space_id if channel is not None else "public"
         )
         fragile_labels: tuple[str, ...] = ()
-        if brief is not None and brief.focal_goal is not None:
-            fragile_labels = tuple(brief.focal_goal.fragile_labels)
-        elif brief is not None:
+        if brief is not None:
+            goal_sources: list[GoalOption] = []
+            if brief.focal_goal is not None:
+                goal_sources.append(brief.focal_goal)
+            if len(preflight.accepted) > 1 or brief.focal_goal is None:
+                goal_sources.extend(
+                    goal
+                    for goal in brief.ranked_goals
+                    if (goal.undominated or brief.focal_goal is None)
+                    and goal not in goal_sources
+                )
             fragile_labels = tuple(
                 dict.fromkeys(
                     label
-                    for goal in brief.ranked_goals
+                    for goal in goal_sources
                     for label in goal.fragile_labels
                 )
             )
@@ -807,20 +1100,27 @@ class VerifiedSpeechPipeline:
             )
             observer_shift = 1.0 - epistemic_safety
             appraisal = SpeechEpistemicAppraisal()
-            if speech_preview_fn is not None and belief_tracker is not None:
+            if speech_appraisal_fn is not None or (
+                speech_preview_fn is not None and belief_tracker is not None
+            ):
                 cached_appraisal = appraisal_cache.get(enriched.text)
                 if cached_appraisal is None:
                     try:
-                        preview_ops = speech_preview_fn(enriched.text)
-                        cached_appraisal = (
-                            belief_tracker.appraise_speech_ops(
-                                preview_ops,
-                                audience_space=audience_space,
-                                fragile_labels=fragile_labels,
+                        if speech_appraisal_fn is not None:
+                            cached_appraisal = speech_appraisal_fn(enriched.text)
+                        elif speech_preview_fn is not None and belief_tracker is not None:
+                            preview_ops = speech_preview_fn(enriched.text)
+                            cached_appraisal = (
+                                belief_tracker.appraise_speech_ops(
+                                    preview_ops,
+                                    audience_space=audience_space,
+                                    fragile_labels=fragile_labels,
+                                )
+                                if preview_ops
+                                else SpeechEpistemicAppraisal()
                             )
-                            if preview_ops
-                            else SpeechEpistemicAppraisal()
-                        )
+                        else:
+                            cached_appraisal = SpeechEpistemicAppraisal()
                     except (KeyError, TypeError, ValueError):
                         cached_appraisal = SpeechEpistemicAppraisal()
                     appraisal_cache[enriched.text] = cached_appraisal
@@ -856,12 +1156,14 @@ class VerifiedSpeechPipeline:
                 sanitized=True,
                 is_fallback=True,
                 emitted_commitments=0,
+                winning_posture="",
             )
             return SpeechOutcome(text="", sanitized=True, is_fallback=True, trace=trace)
         best_score = max(score for score, _accepted in evaluated)
         winner = next(
             accepted for score, accepted in evaluated if score == best_score
         )
+        posture_payload["selected_draft_posture"] = winner.posture_tag
         all_attempts = tuple(preflight.attempts)
         episode_id = self.memory.commit_speech(
             step=int(step),
@@ -892,6 +1194,7 @@ class VerifiedSpeechPipeline:
             is_fallback=bool(winner.is_fallback),
             emitted_commitments=len(winner.commitments),
             private_plan=winner.private_plan,
+            winning_posture=winner.posture_tag,
         )
         return SpeechOutcome(
             text=winner.text,
@@ -907,6 +1210,7 @@ class VerifiedSpeechPipeline:
 
 
 __all__ = [
+    "DraftPostureSpec",
     "SpeechDraft",
     "SpeechOutcome",
     "VerifiedSpeechPipeline",
