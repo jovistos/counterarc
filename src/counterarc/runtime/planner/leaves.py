@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
+import numpy as np
 from canonarc.tom import ConstraintSpace
 
 from counterarc.core.epistemic_ir import (
@@ -36,6 +37,7 @@ def leaf_to_dict(
     leaf: PointLeafSpec,
     *,
     fail_probability: float | None = None,
+    expected_info_gain: float = 0.0,
 ) -> dict[str, Any]:
     """Serializes a :class:`PointLeafSpec` into the leaf-evaluator payload dict."""
     features = {str(key): float(value) for key, value in leaf.domain_features.items()}
@@ -50,7 +52,7 @@ def leaf_to_dict(
         "terminal_utility": (
             None if leaf.terminal_utility is None else float(leaf.terminal_utility)
         ),
-        "expected_info_gain": 0.0,
+        "expected_info_gain": bounded_float(expected_info_gain, 0.0, 0.0, 1.0),
         "support_weight": float(2.0 * saturate(leaf.support, 1.0)),
         "domain_features": features,
     }
@@ -245,12 +247,68 @@ def subset_threshold_info_gain(
     return clamp(mi / log_capacity, 0.0, 1.0)
 
 
+def response_branch_kl_gains(
+    world_probs: np.ndarray,
+    likelihood_cols: Sequence[np.ndarray],
+    log_capacity: float,
+) -> tuple[float, tuple[float, ...]]:
+    """Computes normalized response mutual information and per-branch KL gains.
+
+    Returns ``(resp_mi, per_branch_kl_gains)``, each clamped to ``[0.0, 1.0]``.
+    Before clamping, ``sum(p_bar[k] * kl_k) == I(W; R)`` and ``kl_k >= 0``.
+    """
+    n_branches = len(likelihood_cols)
+    if n_branches < 2 or log_capacity <= 0.0:
+        return 0.0, (0.0,) * n_branches
+    w = np.asarray(world_probs, dtype=float)
+    w_sum = float(w.sum())
+    if w_sum <= 0.0:
+        return 0.0, (0.0,) * n_branches
+    w = w / w_sum
+
+    mat = np.stack(
+        [np.maximum(1e-12, np.asarray(col, dtype=float)) for col in likelihood_cols],
+        axis=1,
+    )
+    row_sums = mat.sum(axis=1, keepdims=True)
+    p_resp = mat / np.maximum(row_sums, 1e-12)
+    p_bar = w @ p_resp
+
+    mask_bar = p_bar > 1e-15
+    h_marg = float(-np.sum(p_bar[mask_bar] * np.log(p_bar[mask_bar])))
+    safe_resp = np.where(p_resp > 1e-15, p_resp, 1.0)
+    h_rows = -np.sum(
+        np.where(p_resp > 1e-15, p_resp * np.log(safe_resp), 0.0),
+        axis=1,
+    )
+    h_cond = float(np.sum(w * h_rows))
+    resp_mi = clamp((h_marg - h_cond) / log_capacity, 0.0, 1.0)
+
+    kl_gains: list[float] = []
+    for col_idx in range(n_branches):
+        pk = float(p_bar[col_idx])
+        if pk <= 1e-15:
+            kl_gains.append(0.0)
+            continue
+        col = p_resp[:, col_idx]
+        post = (w * col) / pk
+        mask = (post > 1e-15) & (col > 1e-15)
+        if not np.any(mask):
+            kl_gains.append(0.0)
+            continue
+        kl = float(np.sum(post[mask] * np.log(col[mask] / pk)))
+        kl_gains.append(clamp(kl / log_capacity, 0.0, 1.0))
+
+    return resp_mi, tuple(kl_gains)
+
+
 __all__ = [
     "apply_survival_discount",
     "binary_entropy",
     "bounded_float",
     "leaf_to_dict",
     "resolve_belief_leaf_bounds",
+    "response_branch_kl_gains",
     "subset_threshold_bounds",
     "subset_threshold_info_gain",
     "terminal_utility_bounds",
