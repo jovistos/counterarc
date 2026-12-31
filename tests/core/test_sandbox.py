@@ -3,12 +3,14 @@ from __future__ import annotations
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 
 from counterarc.core.genome import (
     SlotSpec,
+    canonical_genome_hash,
 )
 from counterarc.core.sandbox import (
     ALLOWED_MODULES,
@@ -19,6 +21,7 @@ from counterarc.core.sandbox import (
     SandboxValidation,
     SandboxValidator,
     SandboxViolation,
+    bounded_num,
     clamp,
     extract_slot_params,
     lerp,
@@ -206,6 +209,23 @@ def test_sandbox_math_prelude_helpers() -> None:
     assert num({"x": float("nan")}, "x", 3.0) == pytest.approx(3.0)
     assert num(["not", "a", "mapping"], "x", 7.0) == pytest.approx(7.0)
     assert num({"x": True}, "x", 2.0) == pytest.approx(2.0)
+    assert bounded_num({"x": "2.5"}, "x", 0.0, 5.0) == pytest.approx(2.5)
+    assert bounded_num({"x": 12.0}, "x", 0.0, 5.0) == pytest.approx(5.0)
+    assert bounded_num({"x": -3.0}, "x", 0.0, 5.0) == pytest.approx(0.0)
+    assert bounded_num({"x": 3.0}, "x", 5.0, 1.0) == pytest.approx(3.0)
+    assert bounded_num({"x": 8.0}, "x", 5.0, 1.0) == pytest.approx(5.0)
+    assert bounded_num({}, "x", 0.0, 5.0, default=2.25) == pytest.approx(2.25)
+    assert bounded_num({"x": None}, "x", 0.0, 5.0, default=1.5) == pytest.approx(1.5)
+    assert bounded_num({"x": True}, "x", 0.0, 5.0, default=1.5) == pytest.approx(1.5)
+    assert bounded_num({"x": float("nan")}, "x", 0.0, 5.0, default=1.5) == pytest.approx(1.5)
+    assert bounded_num({"x": float("inf")}, "x", 0.0, 5.0, default=1.5) == pytest.approx(1.5)
+    assert bounded_num({"x": float("-inf")}, "x", 0.0, 5.0, default=1.5) == pytest.approx(1.5)
+    assert bounded_num({"x": "bad"}, "x", 0.0, 5.0, default=1.5) == pytest.approx(1.5)
+    assert bounded_num({}, "x", 0.0, 5.0, default=9.0) == pytest.approx(5.0)
+    assert bounded_num({}, "x", 0.0, 5.0, default=-4.0) == pytest.approx(0.0)
+    assert bounded_num(["not", "a", "mapping"], "x", 1.0, 4.0, default=2.5) == pytest.approx(2.5)
+    assert bounded_num(["not", "a", "mapping"], "x", 1.0, 4.0, default=9.0) == pytest.approx(4.0)
+    assert bounded_num(MappingProxyType({"x": 3.5}), "x", 0.0, 5.0) == pytest.approx(3.5)
     assert saturate(0.0) == pytest.approx(0.0)
     assert saturate(1.0, 1.0) == pytest.approx(0.5)
     assert saturate(-3.0) == pytest.approx(0.0)
@@ -701,3 +721,92 @@ def test_sandbox_tier_b_ipc_unfreezes_mappingproxy_returns() -> None:
     assert res_b["wrapped"][0] == {"inner": {"k": 2.0}}
     assert res_b["wrapped"][1][0] == {"alpha": 1.5}
     assert dict(res_a["label_multipliers"]) == res_b["label_multipliers"]
+
+
+@pytest.mark.parametrize("isolate_process", [False, True])
+def test_sandbox_frozen_container_isinstance_and_prelude_types(isolate_process: bool) -> None:
+    code = (
+        "from typing import Optional, Union\n"
+        "def f(payload):\n"
+        "    actions = payload.get('actions', [])\n"
+        "    if not isinstance(actions, list):\n"
+        "        actions = []\n"
+        "    first = actions[0] if actions else {}\n"
+        "    dom = first.get('domain_features', {})\n"
+        "    if not isinstance(dom, dict):\n"
+        "        dom = {}\n"
+        "    tags = payload.get('tags', set())\n"
+        "    return {\n"
+        "        'dom_strength': bounded_num(dom, 'strength', 0.0, 1.0, 0.25),\n"
+        "        'dom_missing': bounded_num(dom, 'missing', 0.0, 1.0, 2.0),\n"
+        "        'actions_is_list': isinstance(actions, list),\n"
+        "        'str_is_list': isinstance('approve', list),\n"
+        "        'bytes_is_list': isinstance(b'bytes', list),\n"
+        "        'tags_is_set': isinstance(tags, set),\n"
+        "        'nested_tuple_dict': isinstance(dom, (int, (dict, list))),\n"
+        "        'nested_tuple_list': isinstance(actions, (int, (dict, list))),\n"
+        "        'nested_tuple_str': isinstance('approve', (int, (dict, list))),\n"
+        "        'union_dict': isinstance(dom, dict | None),\n"
+        "        'union_none': isinstance(None, dict | None),\n"
+        "        'union_int': isinstance(42, dict | None),\n"
+        "        'typing_optional_dict': isinstance(dom, Optional[dict]),\n"
+        "        'typing_optional_none': isinstance(None, Optional[dict]),\n"
+        "        'typing_optional_int': isinstance(42, Optional[dict]),\n"
+        "        'typing_union_dict': isinstance(dom, Union[dict, list]),\n"
+        "        'typing_union_list': isinstance(actions, Union[dict, list]),\n"
+        "        'typing_union_str': isinstance('approve', Union[dict, list]),\n"
+        "        'prelude_mapping': isinstance(dom, Mapping),\n"
+        "        'prelude_sequence': isinstance(actions, Sequence),\n"
+        "    }\n"
+    )
+    payload = {
+        "actions": [{"action_id": "a", "domain_features": {"strength": 0.75}}],
+        "tags": {"alpha", "beta"},
+    }
+    runner = SandboxedSlotRunner({"s.py": code}, isolate_process=isolate_process, timeout_s=5.0)
+    res = runner.call("s.py", "f", payload)
+    assert res == {
+        "dom_strength": pytest.approx(0.75),
+        "dom_missing": pytest.approx(1.0),
+        "actions_is_list": True,
+        "str_is_list": False,
+        "bytes_is_list": False,
+        "tags_is_set": True,
+        "nested_tuple_dict": True,
+        "nested_tuple_list": True,
+        "nested_tuple_str": False,
+        "union_dict": True,
+        "union_none": True,
+        "union_int": False,
+        "typing_optional_dict": True,
+        "typing_optional_none": True,
+        "typing_optional_int": False,
+        "typing_union_dict": True,
+        "typing_union_list": True,
+        "typing_union_str": False,
+        "prelude_mapping": True,
+        "prelude_sequence": True,
+    }
+
+    explicit_import_code = (
+        "from collections.abc import Mapping, Sequence\n"
+        "def f(payload):\n"
+        "    return isinstance(payload, Mapping) and isinstance(payload['actions'], Sequence)\n"
+    )
+    explicit_runner = SandboxedSlotRunner(
+        {"s.py": explicit_import_code},
+        isolate_process=isolate_process,
+        timeout_s=5.0,
+    )
+    assert explicit_runner.call("s.py", "f", payload) is True
+
+    bad_classinfo_code = "def f(payload):\n    return isinstance(payload, 123)\n"
+    bad_runner = SandboxedSlotRunner(
+        {"s.py": bad_classinfo_code},
+        isolate_process=isolate_process,
+        timeout_s=5.0,
+    )
+    with pytest.raises(SandboxExecutionError, match="TypeError"):
+        bad_runner.call("s.py", "f", payload)
+
+    assert canonical_genome_hash(GEN0_GENOME).startswith("b0435c9c04a4")

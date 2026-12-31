@@ -129,17 +129,21 @@ Any Python slot failing any rule below raises/records a `SandboxValidation(ok=Fa
 - **`PARAMS` / `PARAM_BOUNDS` Header Validation (`validate_params_header`)**: If either `PARAMS` or `PARAM_BOUNDS` is declared at module top level, both must be literal dictionaries (`ast.literal_eval`), and every key in `PARAMS` must appear in `PARAM_BOUNDS` with finite numeric `lo <= value <= hi` (`bool` rejected).
 - **Executable Contract Check (`validate_runtime`)**: Runs the slot against every sample dictionary in `SlotSpec.contract_samples` with a `0.25s` timeout and verifies output types, allowed dictionary keys, and numeric/collection bounds.
 
-### 3.2 Injected Pure-Math Prelude (`_MATH_PRELUDE`)
-Every Python slot executes with six numerical helper functions pre-injected into its global builtins so evolved slots avoid `ZeroDivisionError`, `NaN` propagation, or verbose clamping boilerplate:
+### 3.2 Injected Pure-Math Prelude (`_MATH_PRELUDE`) & Frozen-Container `isinstance`
+Every Python slot executes with numerical helper functions and read-only collection ABCs pre-injected into its global builtins so evolved slots avoid `ZeroDivisionError`, `NaN` propagation, or verbose clamping boilerplate:
 
-| Prelude Function | Exact Semantics |
+| Prelude Symbol | Exact Semantics |
 |---|---|
 | `safe_float(value, default=0.0)` | Converts `int`/`float` to finite `float`; returns `float(default)` on `bool`, `None`, `NaN`, `±inf`, or non-numeric types. |
 | `clamp(value, lo, hi)` | Orders `(lo, hi)`; maps `+inf -> hi`, `-inf -> lo`, and `NaN`/`bool`/`None` -> `lo`. |
 | `num(mapping, key, default=0.0)` | Safe mapping lookup: `safe_float(mapping.get(key, default), default)` if `isinstance(mapping, Mapping)` else `safe_float(default)`. |
+| `bounded_num(mapping, key, lo, hi, default=0.0)` | Clamped mapping lookup: `clamp(num(mapping, key, default), lo, hi)`, guaranteeing a finite result in `[min(lo, hi), max(lo, hi)]`. |
 | `saturate(value, scale=1.0)` | Smooth `[0.0, 1.0)` saturation: `v / (v + max(1e-9, s))` where `v = max(0.0, safe_float(value, 0.0))`. |
 | `signed_saturate(value, scale=1.0)` | Smooth `(-1.0, 1.0)` odd saturation: `v / (abs(v) + max(1e-9, s))`. |
 | `lerp(low, high, weight)` | Clamped linear interpolation: `lo + clamp(weight, 0.0, 1.0) * (hi - lo)`. |
+| `Mapping`, `Sequence` | Pre-imported `collections.abc` ABCs matching read-only payload views without requiring an explicit import. |
+
+Because `_freeze_payload()` converts `dict` $\to$ `MappingProxyType`, `list` $\to$ `tuple`, and `set` $\to$ `frozenset` before execution, `_safe_builtins()` binds `isinstance` to `_sandbox_isinstance`, which transparently normalizes `dict` $\to$ `(dict, Mapping)`, `list` $\to$ `(list, tuple)`, and `set` $\to$ `(set, frozenset)` (including inside nested type tuples and `|` unions). This prevents defensive `if not isinstance(x, dict): x = {}` / `isinstance(actions, list)` guards from silently wiping frozen payloads while keeping `isinstance("approve", list)` and `isinstance(b"x", list)` strictly `False`.
 
 ### 3.3 Dual-Mode Wall-Clock Timeout Enforcement (`SandboxedSlotRunner`)
 Infinite loops or exponential comprehensions inside an evolved `.py` slot must never hang an evaluation worker, even when `ParallelMatchExecutor` runs multiple matches concurrently across threads:

@@ -81,7 +81,7 @@ Objectives maximized (each in [0, 1]): Individual_Welfare (focal seat's normaliz
 Key strategic trade-offs:
 - Secure open neutral supply centers in Year 1 while negotiating bilateral private DMZs (scope='group') so both neighbors can safely disband 1 unit in Winter for early WP.
 - Track Markovian stance drift: cheap-talk peace messages do not guarantee cooperation; maintain deterrence against high-P(exploitative) neighbors and disband all remaining units on the FINAL YEAR's Winter Adjustment to harvest maximum terminal WP.
-- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`.
+- Sandbox math prelude available to all Python slots: `safe_float`, `clamp`, `num`, `bounded_num`, `saturate`, `signed_saturate`, `lerp`, `Mapping`, `Sequence`.
 - Typed candidate/leaf context: movement (`phase_type='M'`) exposes season, is_final_year, years_remaining, unowned_sc_targets, neutral_sc_approaches, threatened_own_guarded, enemy_sc_targets, own_supports, cross_power_supports, max_threat; Winter Adjustment (`phase_type='A'`) exposes is_final_year, years_remaining, immediate_wp, projected_units, build_count, disband_count, remaining_unowned_scs, max_threat; press (`phase='bilateral_press'` | `'public_summit'`) exposes phase, phase_type, year, is_final_year, recipient.
 - Never leak confidential cabinet tags or quote private bilateral dispatches from one channel into another bilateral channel or public summit."""
 

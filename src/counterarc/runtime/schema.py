@@ -473,7 +473,7 @@ _DISCOURSE_SAMPLE = {
     ],
 }
 
-LIKELIHOOD_CONTRACT_DOC = """Pure function `modulate_observation(payload: Mapping) -> dict` (sandboxed: pure math only; payload containers are read-only Mapping/Sequence views, not mutable dict/list; math prelude: safe_float, clamp, num, saturate, signed_saturate, lerp).
+LIKELIHOOD_CONTRACT_DOC = """Pure function `modulate_observation(payload: Mapping) -> dict` (sandboxed: pure math only; payload containers are read-only Mapping/Sequence views, not mutable dict/list; math prelude: safe_float, clamp, num, bounded_num, saturate, signed_saturate, lerp, Mapping, Sequence).
 Core skips forced singleton actions (`choice_count <= 1`) automatically unless forced, and updates L0/L1/L2 actor mixtures using strictly normalized Bayesian evidences.
 Guaranteed payload keys: action, actor_id, observer_id, space_kind, is_self_actor, choice_count, actor_action_count, actor_total_actions, actor_action_share, is_novel_for_actor, table_action_count, table_action_share, last_actor_action, last_table_action, is_repeat_actor, is_repeat_table, likelihood_spread, likelihood_tv_from_uniform, labels, label_likelihoods, actor_prior, actor_reliability, table_reliability, expected_action_likelihood, prior_plausibility, prior_surprise, actor_frequency_excess, table_surprise, consensus_excess, choice_freedom, space_entropy, is_actor_pinned, actor_breach_count, actor_breach_rate, broke_recent_commitment, domain_context.
 Allowed return keys: evidence_sharpness [0,4], strategic_bias [0.25,4], noise_blend [0,0.95], mixture_decay [0,0.5], label_multipliers str -> [0.1,10]."""
@@ -490,7 +490,7 @@ Core supplies focal_audience_divergence [0,1], focal_entropy [0,1], audience_ent
 Returns: plausibility_weight [0,1], goal_priority_scores dict[str,float], assertiveness [0,1], information_density [0,1], commitment_budget int [0,4], observer_shift_penalty [0,2]."""
 
 HARNESS_ARCHITECTURE_OVERVIEW = """CounterArcAgent executes a 6-slot epistemic decision loop on top of CounterArc Core and canonarc.
-Every evolved Python slot runs in the Core sandbox with an identical pure-math prelude (`safe_float`, `clamp`, `num`, `saturate`, `signed_saturate`, `lerp`).
+Every evolved Python slot runs in the Core sandbox with an identical pure-math prelude (`safe_float`, `clamp`, `num`, `bounded_num`, `saturate`, `signed_saturate`, `lerp`, `Mapping`, `Sequence`).
 1. likelihood_modulator.py modulates step-level Bayesian evidence tempering (`evidence_sharpness`, `strategic_bias`, `noise_blend`), prior-mixture decay, and scale-normalized per-label tilts in HeterogeneousBeliefTracker. Core computes action telemetry including P1 opponent commitment-breach counts/rates and passes them in every payload.
 2. leaf_evaluator.py scores Core-normalized, guaranteed non-terminal outcome branches in SpeculativeSignalingPlanner. Core bypasses this slot for terminal actions/branches—folding their declared terminal_utility (default 0.0) directly—and aggregates expected risk/confidence automatically.
 3. frontier_policy.py parameterizes Core's credal-interval Pareto dominance shield (`credal_conservatism`, `dominance_epsilon`, `pareto_axes` subset of `signal`/`continuation`/`safety`/`exploration` including mandatory `continuation`, `terminal_safety_penalty`, `protect_top_priority`, per-action `priority_scores`, and non-emptying `soft_veto_ids`).
